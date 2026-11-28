@@ -1,15 +1,37 @@
-# compte_depot/services.py
-
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import transaction
-from rest_framework.exceptions import ValidationError
 
+from compte_depot.models import CompteDepot, CompteDepotTransaction
 from sale.services.montant_service import ZERO, money_strict
-
-from ..models import CompteDepot, CompteDepotTransaction
 
 _money = money_strict
 
+
+# ============================================================
+# RÉCUPÉRATION ET VERROUILLAGE DU COMPTE
+# ============================================================
+
+def _get_compte_for_update(compte_id):
+
+    try:
+
+        return (
+            CompteDepot.objects
+            .select_for_update()
+            .get(pk=compte_id)
+        )
+
+    except CompteDepot.DoesNotExist:
+
+        raise ValidationError({
+            "compte": "Compte dépôt introuvable."
+        })
+
+
+# ============================================================
+# EFFECTUER UN DÉPÔT
+# ============================================================
 
 @transaction.atomic
 def effectuer_depot(
@@ -19,12 +41,28 @@ def effectuer_depot(
     reference=None,
     commentaire=None,
 ):
-    montant = _money(montant, "montant")
+
+    # ========================================================
+    # 1. VALIDATION DU MONTANT
+    # ========================================================
+
+    montant = _money(
+        montant,
+        field="montant",
+    )
 
     if montant <= ZERO:
-        raise ValidationError(
-            "Le montant du dépôt doit être supérieur à 0."
-        )
+
+        raise ValidationError({
+            "montant": (
+                "Le montant du dépôt doit "
+                "être supérieur à 0."
+            )
+        })
+
+    # ========================================================
+    # 2. MINIMUM DE DÉPÔT
+    # ========================================================
 
     minimum = _money(
         getattr(
@@ -32,56 +70,89 @@ def effectuer_depot(
             "COMPTE_DEPOT_DEPOT_MINIMUM",
             5000,
         ),
-        "minimum_depot",
+        field="minimum_depot",
     )
 
     if minimum <= ZERO:
+
         raise ValidationError(
-            "Configuration invalide : minimum de dépôt."
+            "Configuration invalide : "
+            "minimum de dépôt."
         )
 
     if montant < minimum:
-        raise ValidationError(
-            f"Le dépôt minimum est {minimum} FCFA."
-        )
 
-    compte = (
-        CompteDepot.objects
-        .select_for_update()
-        .get(pk=compte_id)
+        raise ValidationError({
+            "montant": (
+                f"Le dépôt minimum est "
+                f"{minimum} FCFA."
+            )
+        })
+
+    # ========================================================
+    # 3. VERROUILLAGE DU COMPTE
+    # ========================================================
+
+    compte = _get_compte_for_update(
+        compte_id
     )
+
+    # ========================================================
+    # 4. CALCUL DU NOUVEAU SOLDE
+    # ========================================================
 
     solde_avant = _money(
         compte.solde,
-        "solde",
+        field="solde",
     )
 
     solde_apres = _money(
         solde_avant + montant,
-        "solde_apres",
+        field="solde_apres",
     )
 
-    compte.solde = solde_apres
-    compte.full_clean()
-    compte.save(update_fields=["solde"])
+    # ========================================================
+    # 5. MISE À JOUR DU COMPTE
+    # ========================================================
 
-    tx = CompteDepotTransaction(
+    compte.solde = solde_apres
+
+    compte.full_clean()
+
+    compte.save(
+        update_fields=["solde"]
+    )
+
+    # ========================================================
+    # 6. ENREGISTREMENT DE LA TRANSACTION
+    # ========================================================
+
+    tx = CompteDepotTransaction.objects.create(
         compte=compte,
-        type_transaction=CompteDepotTransaction.TYPE_DEPOT,
+        type_transaction=(
+            CompteDepotTransaction.TYPE_DEPOT
+        ),
         montant=montant,
         user=user,
-        statut=CompteDepotTransaction.STAT_TERMINE,
+        statut=(
+            CompteDepotTransaction.STAT_TERMINE
+        ),
         reference=reference,
         commentaire=commentaire,
         solde_avant=solde_avant,
         solde_apres=solde_apres,
     )
 
-    tx.full_clean()
-    tx.save()
+    # ========================================================
+    # 7. RETOUR DE LA TRANSACTION
+    # ========================================================
 
     return tx
 
+
+# ============================================================
+# EFFECTUER UN RETRAIT
+# ============================================================
 
 @transaction.atomic
 def effectuer_retrait(
@@ -91,12 +162,28 @@ def effectuer_retrait(
     reference=None,
     commentaire=None,
 ):
-    montant = _money(montant, "montant")
+
+    # ========================================================
+    # 1. VALIDATION DU MONTANT
+    # ========================================================
+
+    montant = _money(
+        montant,
+        field="montant",
+    )
 
     if montant <= ZERO:
-        raise ValidationError(
-            "Le montant du retrait doit être supérieur à 0."
-        )
+
+        raise ValidationError({
+            "montant": (
+                "Le montant du retrait doit "
+                "être supérieur à 0."
+            )
+        })
+
+    # ========================================================
+    # 2. CONFIGURATION DU RETRAIT
+    # ========================================================
 
     minimum = _money(
         getattr(
@@ -104,7 +191,7 @@ def effectuer_retrait(
             "COMPTE_DEPOT_RETRAIT_MINIMUM",
             5,
         ),
-        "minimum_retrait",
+        field="minimum_retrait",
     )
 
     multiple = _money(
@@ -113,74 +200,126 @@ def effectuer_retrait(
             "COMPTE_DEPOT_RETRAIT_MULTIPLE",
             5,
         ),
-        "multiple_retrait",
+        field="multiple_retrait",
     )
 
+    # ========================================================
+    # 3. VALIDATION DE LA CONFIGURATION
+    # ========================================================
+
     if minimum <= ZERO:
+
         raise ValidationError(
-            "Le minimum de retrait doit être supérieur à 0."
+            "Le minimum de retrait doit "
+            "être supérieur à 0."
         )
 
     if multiple <= ZERO:
+
         raise ValidationError(
-            "Le multiple de retrait doit être supérieur à 0."
+            "Le multiple de retrait doit "
+            "être supérieur à 0."
         )
 
     if minimum < multiple:
+
         raise ValidationError(
-            "Le minimum doit être supérieur ou égal au multiple."
+            "Le minimum doit être supérieur "
+            "ou égal au multiple."
         )
+
+    # ========================================================
+    # 4. VALIDATION DES RÈGLES DE RETRAIT
+    # ========================================================
 
     if montant < minimum:
-        raise ValidationError(
-            f"Le retrait minimum est {minimum} FCFA."
-        )
+
+        raise ValidationError({
+            "montant": (
+                f"Le retrait minimum est "
+                f"{minimum} FCFA."
+            )
+        })
 
     if montant % multiple != ZERO:
-        raise ValidationError(
-            f"Le montant doit être un multiple de {multiple} FCFA."
-        )
 
-    compte = (
-        CompteDepot.objects
-        .select_for_update()
-        .get(pk=compte_id)
+        raise ValidationError({
+            "montant": (
+                f"Le montant doit être un multiple "
+                f"de {multiple} FCFA."
+            )
+        })
+
+    # ========================================================
+    # 5. VERROUILLAGE DU COMPTE
+    # ========================================================
+
+    compte = _get_compte_for_update(
+        compte_id
     )
+
+    # ========================================================
+    # 6. VÉRIFICATION DU SOLDE
+    # ========================================================
 
     solde_avant = _money(
         compte.solde,
-        "solde",
+        field="solde",
     )
 
     if solde_avant < montant:
-        raise ValidationError(
-            "Solde insuffisant pour effectuer ce retrait."
-        )
+
+        raise ValidationError({
+            "montant": (
+                "Solde insuffisant pour "
+                "effectuer ce retrait."
+            )
+        })
+
+    # ========================================================
+    # 7. CALCUL DU NOUVEAU SOLDE
+    # ========================================================
 
     solde_apres = _money(
         solde_avant - montant,
-        "solde_apres",
+        field="solde_apres",
     )
 
-    compte.solde = solde_apres
-    compte.full_clean()
-    compte.save(update_fields=["solde"])
+    # ========================================================
+    # 8. MISE À JOUR DU COMPTE
+    # ========================================================
 
-    tx = CompteDepotTransaction(
+    compte.solde = solde_apres
+
+    compte.full_clean()
+
+    compte.save(
+        update_fields=["solde"]
+    )
+
+    # ========================================================
+    # 9. ENREGISTREMENT DE LA TRANSACTION
+    # ========================================================
+
+    tx = CompteDepotTransaction.objects.create(
         compte=compte,
-        type_transaction=CompteDepotTransaction.TYPE_RETRAIT,
+        type_transaction=(
+            CompteDepotTransaction.TYPE_RETRAIT
+        ),
         montant=montant,
         user=user,
-        statut=CompteDepotTransaction.STAT_TERMINE,
+        statut=(
+            CompteDepotTransaction.STAT_TERMINE
+        ),
         reference=reference,
         commentaire=commentaire,
         solde_avant=solde_avant,
         solde_apres=solde_apres,
     )
 
-    tx.full_clean()
-    tx.save()
+    # ========================================================
+    # 10. RETOUR DE LA TRANSACTION
+    # ========================================================
 
     return tx
-
 

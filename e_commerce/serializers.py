@@ -2,9 +2,12 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from rest_framework import serializers
 
+from backend.bijouteries import get_user_bijouteries
+from backend.roles import is_admin_or_manager
 from e_commerce.models import (CommandeEcommerce, CommandeEcommerceLigne,
                                EcommerceBanner, EcommerceBannerNouveauArrivage,
-                               LivraisonEcommerce, PaiementEcommerce)
+                               EcommerceTopBar, LivraisonEcommerce,
+                               PaiementEcommerce)
 from e_commerce.services.create_order import create_ecommerce_order
 from e_commerce.services.tarification import calculer_totaux_ecommerce
 from purchase.models import ProduitLine
@@ -14,6 +17,192 @@ from store.models import Bijouterie, MarquePurete
 
 TWOPLACES = Decimal("0.01")
 ZERO = Decimal("0.00")
+
+
+##############################################################
+# ============================================================
+# TOP BAR PUBLIC
+# ============================================================
+
+# ============================================================
+# TOP BAR PUBLIC
+# ============================================================
+
+class EcommerceTopBarPublicSerializer(
+    serializers.ModelSerializer
+):
+
+    bijouterie_id = serializers.IntegerField(
+        read_only=True,
+    )
+
+    bijouterie_nom = serializers.CharField(
+        source="bijouterie.nom",
+        read_only=True,
+    )
+
+    telephone = serializers.SerializerMethodField()
+
+    whatsapp = serializers.CharField(
+        source="bijouterie.whatsapp",
+        read_only=True,
+    )
+
+    facebook = serializers.URLField(
+        source="bijouterie.facebook",
+        read_only=True,
+    )
+
+    instagram = serializers.URLField(
+        source="bijouterie.instagram",
+        read_only=True,
+    )
+
+    tiktok = serializers.URLField(
+        source="bijouterie.tiktok",
+        read_only=True,
+    )
+
+    youtube = serializers.URLField(
+        source="bijouterie.youtube",
+        read_only=True,
+    )
+
+    # ========================================================
+    # TELEPHONE PRINCIPAL
+    # ========================================================
+
+    def get_telephone(self, obj):
+
+        bijouterie = obj.bijouterie
+
+        return (
+            bijouterie.telephone_portable_1
+            or bijouterie.telephone_portable_2
+            or bijouterie.telephone_portable_3
+            or bijouterie.telephone_portable_4
+            or bijouterie.telephone_portable_5
+            or bijouterie.telephone_fix
+            or ""
+        )
+
+    # ========================================================
+    # META
+    # ========================================================
+
+    class Meta:
+
+        model = EcommerceTopBar
+
+        fields = [
+            "id",
+            "bijouterie_id",
+            "bijouterie_nom",
+            "message",
+            "telephone",
+            "whatsapp",
+            "facebook",
+            "instagram",
+            "tiktok",
+            "youtube",
+            "afficher_boutiques",
+            "afficher_aide_contact",
+        ]
+
+        read_only_fields = fields
+
+
+# ============================================================
+# TOP BAR ADMIN ET MANAGER
+# ============================================================
+
+class EcommerceTopBarAdminSerializer(
+    serializers.ModelSerializer
+):
+
+    bijouterie = serializers.PrimaryKeyRelatedField(
+        queryset=Bijouterie.objects.none(),
+    )
+
+    bijouterie_nom = serializers.CharField(
+        source="bijouterie.nom",
+        read_only=True,
+    )
+
+    # ========================================================
+    # INITIALISATION
+    # ========================================================
+
+    def __init__(self, *args, **kwargs):
+
+        super().__init__(*args, **kwargs)
+
+        request = self.context.get("request")
+
+        if request is None:
+            return
+
+        user = request.user
+
+        if not is_admin_or_manager(user):
+            return
+
+        self.fields["bijouterie"].queryset = (
+            get_user_bijouteries(user)
+        )
+
+    # ========================================================
+    # VALIDATION BIJOUTERIE
+    # ========================================================
+
+    def validate_bijouterie(self, bijouterie):
+
+        queryset = EcommerceTopBar.objects.filter(
+            bijouterie=bijouterie,
+        )
+
+        if self.instance is not None:
+
+            queryset = queryset.exclude(
+                pk=self.instance.pk,
+            )
+
+        if queryset.exists():
+
+            raise serializers.ValidationError(
+                "Cette bijouterie possède déjà un Top Bar."
+            )
+
+        return bijouterie
+
+    # ========================================================
+    # META
+    # ========================================================
+
+    class Meta:
+
+        model = EcommerceTopBar
+
+        fields = [
+            "id",
+            "bijouterie",
+            "bijouterie_nom",
+            "message",
+            "afficher_boutiques",
+            "afficher_aide_contact",
+            "active",
+            "created_at",
+            "updated_at",
+        ]
+
+        read_only_fields = [
+            "id",
+            "bijouterie_nom",
+            "created_at",
+            "updated_at",
+        ]
+
+
 
 
 class CommandeEcommerceLigneInputSerializer(serializers.Serializer):

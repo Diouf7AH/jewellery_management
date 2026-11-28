@@ -181,6 +181,18 @@ class Bijouterie(models.Model):
         null=True,
         blank=True,
     )
+    
+    whatsapp = models.CharField(
+        max_length=30,
+        null=True,
+        blank=True,
+    )
+
+    youtube = models.URLField(
+        max_length=200,
+        null=True,
+        blank=True,
+    )
 
     # ============================================================
     # DATES
