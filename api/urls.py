@@ -1,10 +1,22 @@
 # backend/api/urls.py
 from django.urls import include, path
+from rest_framework_simplejwt.views import TokenRefreshView
 
 from administration import views as admin_views
 from api import views as api_views
 from compte_depot import views as compte_depot_views
 from e_commerce import views as e_commerce_views
+from e_commerce.views.administration.home_views import (
+    EcommerceAvantageListCreateView, EcommerceAvantageManageView,
+    EcommerceBannerListCreateView, EcommerceBannerManageView,
+    EcommerceCategorieListCreateView, EcommerceCategorieManageView,
+    EcommerceHeaderManageView, EcommerceTopBarManageView)
+from e_commerce.views.public.home_views import (EcommerceAvantageListView,
+                                                EcommerceBannerListView,
+                                                EcommerceCategorieListView,
+                                                EcommerceHeaderView,
+                                                EcommerceHomeView,
+                                                EcommerceTopBarView)
 from finance import views as finance_views
 from inventory import views as inv_views
 from order import views as order_views
@@ -21,48 +33,96 @@ from store import views as store_views
 from userauths import views as userauths_views
 from vendor import views as vendor_views
 
+# ============================================================
+# E-COMMERCE — PUBLIC
+# ============================================================
+
+
+# ============================================================
+# E-COMMERCE — ADMINISTRATION
+# ============================================================
+
+
 urlpatterns = [
     
     # Store API Endpoints
     # path('', userauths_views.getRoutes),
     
-    path("administration/create",admin_views.CreateAdminView.as_view(),name="administration_create",),
-    path("administration/list",admin_views.ListAdminView.as_view(),name="administration_list",),
-    path("administration/<int:admin_id>",admin_views.AdminDetailView.as_view(),name="administration_detail",),
-    path("administration/update/<int:admin_id>",admin_views.UpdateAdminView.as_view(),name="administration_update",),
+    # Liste des administrateurs
+    path("administrateurs/list/",admin_views.AdministratorListAPIView.as_view(),name="administrator_list",),
+    # Détail d'un administrateur
+    path("administrateurs/detail/<int:pk>/",admin_views.AdministratorDetailAPIView.as_view(),name="administrator_detail",),
+    # Création d'un administrateur secondaire
+    path("administrateurs/create/",admin_views.AdministratorCreateAPIView.as_view(),name="administrator_create",),
+    # Modification d'un administrateur secondaire
+    path("administrateurs/update/<int:pk>/",admin_views.AdministratorUpdateAPIView.as_view(),name="administrator_update",),
+    # Désactivation d'un administrateur secondaire
+    path("administrateurs/deactivate/<int:pk>/", admin_views.AdministratorDeactivateAPIView.as_view(),name="administrator_deactivate",),
+    # Réactivation d'un administrateur secondaire
+    path("administrateurs/reactivate/<int:pk>/",admin_views.AdministratorReactivateAPIView.as_view(),name="administrator_reactivate",),
+    # Réinitialisation du mot de passe d'un secondaire
+    path("administrateurs/password/<int:pk>/",admin_views.AdministratorPasswordAPIView.as_view(),name="administrator_password",),
+    # ========================================================
+    # 2. CENTRE DE SÉCURITÉ
+    # ========================================================
+    # Consultation de l'état de sécurité
+    path("security/status/",admin_views.AdminSecurityStateAPIView.as_view(),name="security_status",),
+    # Consultation du journal de sécurité
+    path("security/logs/",admin_views.AdminAuditLogListAPIView.as_view(),name="security_logs",),
 
-    path("administration/deactivate/<int:admin_id>",admin_views.DeactivateAdminView.as_view(),name="administration_deactivate",),
-    path("administration/reactivate/<int:admin_id>",admin_views.ReactivateAdminView.as_view(),name="administration_reactivate",),
+    # ============================================================
+    # AUTHENTIFICATION
+    # ============================================================
 
-    # path('register', userauths_views.UserRegistrationView.as_view(), name='register'),
-    path('login', userauths_views.UserLoginView.as_view(), name='login'),
-    path('logout/', userauths_views.UserLogoutView.as_view(), name='logout'),
-    # path('changepassword/<int:pk>', userauths_views.UserChangePasswordView.as_view(), name='changepassword'),
-    path('user/register', userauths_views.UserRegistrationView.as_view(), name='register'),
-    path("auth/resend-verification/", userauths_views.ResendVerificationEmailView.as_view(), name="resend-verification"),
-    
-    path('verify-email/', userauths_views.EmailVerificationView.as_view(), name='verify-email'),
-    # path('resend-confirmation/', userauths_views.ResendConfirmationView.as_view(), name='resend-confirmation'),
-    path('resend-confirmation-form/', userauths_views.resend_confirmation_form, name='resend-confirmation-form'),
-    path('resend-confirmation-submit/', userauths_views.resend_confirmation_submit, name='resend-confirmation-submit'),
-    
-    path('user/<int:pk>',userauths_views.UserDetailUpdateView.as_view(),name="detail"),
-    path('user/list',userauths_views.UsersView.as_view(),name="users_list"),
-    
-    path('role/list',userauths_views.ListRolesAPIView.as_view(),name="list-roles"),
-    path('role/create',userauths_views.CreateRoleAPIView.as_view(),name="create-role"),
-    path('role/get-one/<int:pk>',userauths_views.GetOneRoleAPIView.as_view(),name="get-one-role"),
-    path('role/update/<int:pk>',userauths_views.UpdateRoleAPIView.as_view(),name="update-role"),
-    path('role/delete/<int:pk>',userauths_views.DeleteRoleAPIView.as_view(),name="delete-role"),
-    
-    # path('user/profile/<user_id>', userauths_views.ProfileView.as_view(), name='profile'),
-    
-    path("me/profile", userauths_views.ProfileView.as_view(), name="my-profile"),
-    path("profiles/<int:user_id>", userauths_views.ProfileDetailAdminView.as_view(), name="profile-detail-admin"),
-    
-    path('password_reset/', include('django_rest_passwordreset.urls')),
-    # Validate Token
-    path('validate-token',userauths_views.ValidateTokenView.as_view(),name="validate_token"),
+    path("login",userauths_views.UserLoginView.as_view(),name="login",),
+    path("logout/",userauths_views.UserLogoutView.as_view(),name="logout",),
+    path("validate-token",userauths_views.ValidateTokenView.as_view(),name="validate_token",),
+
+    # Renouvellement sécurisé du JWT
+    path("token/refresh/",TokenRefreshView.as_view(),name="token_refresh",),
+    # ============================================================
+    # INSCRIPTION PUBLIQUE
+    # ============================================================
+
+    path("user/register",userauths_views.UserRegistrationView.as_view(),name="register",),
+
+    # ============================================================
+    # CONFIRMATION EMAIL
+    # ============================================================
+
+    path("auth/resend-verification/",userauths_views.ResendVerificationEmailView.as_view(),name="resend-verification",),
+    path("verify-email/",userauths_views.EmailVerificationView.as_view(),name="verify-email",),
+
+    # ============================================================
+    # GESTION DES UTILISATEURS
+    # ============================================================
+
+    path("user/list",userauths_views.UsersView.as_view(),name="users_list",),
+    path("user/<int:pk>",userauths_views.UserDetailUpdateView.as_view(),name="detail",),
+
+    # ============================================================
+    # GESTION DES RÔLES
+    # ============================================================
+
+    path("role/list",userauths_views.ListRolesAPIView.as_view(),name="list-roles",),
+    path("role/create",userauths_views.CreateRoleAPIView.as_view(),name="create-role",),
+    path("role/get-one/<int:pk>",userauths_views.GetOneRoleAPIView.as_view(),name="get-one-role",),
+    path("role/update/<int:pk>",userauths_views.UpdateRoleAPIView.as_view(),name="update-role",),
+    path("role/delete/<int:pk>",userauths_views.DeleteRoleAPIView.as_view(),name="delete-role",),
+
+
+    # ============================================================
+    # PROFILS PERSONNELS
+    # ============================================================
+
+    path("me/profile",userauths_views.ProfileView.as_view(),name="my-profile",),
+    path("profiles/<int:user_id>",userauths_views.ProfileDetailAdminView.as_view(),name="profile-detail-admin",),
+
+
+    # ============================================================
+    # RÉINITIALISATION SÉCURISÉE DU MOT DE PASSE
+    # ============================================================
+    path("password_reset/",include("userauths.password_reset_urls"),),
     
     # API Endpoints
     # path("dashboard/manager/", api_views.ManagerDashboardAPIView.as_view(), name="manager-dashboard"),
@@ -99,15 +159,7 @@ urlpatterns = [
     path('modele/create', store_views.ModeleCreateAPIView.as_view(), name='modele_create'),
     path('modele/update/<int:pk>', store_views.ModeleUpdateAPIView.as_view(), name='modele_put'),
     path('modele/delete/<int:pk>', store_views.ModeleDeleteAPIView.as_view(), name='modele_delete'),
-    #categorie-Modeles
-    # path('categorie-modeles/update-modeles/', store_views.CategorieUpdateModelesView.as_view(), name='update-modeles'),
-    # path('categorie-modeles/update-modeles/', store_views.ModeleUpdateView.as_view(), name='Ajouter-de-nouveaux-modeles'),
-    
-    # selecte option
-    # path('marque-par-categorie/', store_views.PureteParCategorieAPIView.as_view(), name='puretes-par-categorie'),
-    # path('marques-par-categorie/', store_views.MarqueParCategorieAPIView.as_view(), name='marques-par-categorie'),
-    # path('modeles-par-marque/', store_views.ModeleParMarqueAPIView.as_view(), name='modeles-par-marque'),
-    
+
     # Produit
     path('produit/list', store_views.ProduitListAPIView.as_view(), name='produit_list'),
     # path("produits/recherche-sku/",store_views.ProduitRechercheSKUAPIView.as_view(),name="produit-recherche-sku",),
@@ -197,7 +249,8 @@ urlpatterns = [
     # PDF
     path("factures/<str:numero_facture>/ticket-58mm/",sale_views.TicketProforma58mmView.as_view(),name="ticket-proforma-58mm",),
     path("factures/<str:numero_facture>/ticket-paiement-80mm/",sale_views.TicketPaiement80mmESCPosView.as_view(),name="ticket-paiement-80mm",),
-    path("factures/<str:numero_facture>/pdf-a5-portrait/", sale_views.FactureA5PortraitView.as_view(),name="facture-a5-portrait",),
+    # path("factures/<str:numero_facture>/pdf-a5-portrait/", sale_views.FactureA5PortraitView.as_view(),name="facture-a5-portrait",),
+    path("factures/<uuid:uuid>/pdf-a5-portrait/",sale_views.FactureA5PortraitView.as_view(),name="facture-a5-portrait",),
     # path("factures/<str:numero_facture>/facture-a5/",sale_views.FactureA5PortraitView.as_view(),name="facture-a5-portrait",),
     path('vente/list-produit', sale_views.VenteListAPIView.as_view(), name='vente-produit-list'),
     # path('vente/rapport-mensuel/', sale_views.RapportVentesMensuelAPIView.as_view(), name='rapport-ventes-mensuel'),
@@ -207,11 +260,13 @@ urlpatterns = [
     # path('facture/recherche-facture/<str:numero_facture>', sale_views.RechercherFactureView.as_view(), name='Recherche-facture-par-numero'),
     path('facture/List-factures-payees', sale_views.ListFacturePayeesView.as_view(), name='list-factures-payées'),
     path("facture/List-factures-a-payer", sale_views.ListFacturesAPayerView.as_view(),name="list_factures_a_payer",),
-    path("factures/<uuid:uuid>/download/",sale_views.FactureDownloadAPIView.as_view(),name="facture-download",),
+    # path("factures/<uuid:uuid>/download/",sale_views.FactureDownloadAPIView.as_view(),name="facture-download",),
     # path('facture/paiement-facture/<str:facture_numero>', sale_views.PaiementFactureView.as_view(), name='Paiement-facture-par-numero'),
     # path("factures/paiement", sale_views.PaiementFactureMultiModeView.as_view(),name="paiement-facture-multi-mode",),
     path("factures/paiement",sale_views.PaiementFactureMultiModeView.as_view(),name="paiement-facture-multi-mode",),
     path("factures/export-comptable", sale_views.ExportComptableView.as_view(), name="export-comptable"),
+    path("operations/a-payer/",sale_views.ListOperationsAPayerView.as_view(),name="operations-a-payer",),
+    path("operations/payees/",sale_views.ListOperationsPayeesView.as_view(),name="operations-payees",),
     # path("ventes/<int:vente_id>/livraison/confirm/", sale_views.ConfirmerLivraisonView.as_view(), name="vente-confirmer-livraison"),
     # END STOCK
     
@@ -233,18 +288,12 @@ urlpatterns = [
     # transactions
     # path("transactions", compte_depot_views.ListerToutesCompteDepotTransactionsAPIView.as_view()),
     path("transactions/export-excel", compte_depot_views.ExportCompteDepotTransactionsExcelAPIView.as_view()),
-    path("compte-depot/soldes/export-excel/",compte_depot_views.ExportCompteDepotSoldesExcelAPIView.as_view(),name="compte-depot-soldes-export-excel",),
+    # path("compte-depot/soldes/export-excel/",compte_depot_views.ExportCompteDepotSoldesExcelAPIView.as_view(),name="compte-depot-soldes-export-excel",),
     # dashboard
     path("dashboard", compte_depot_views.CompteDepotDashboardAPIView.as_view()),
     # reçu POS 80mm
     path("transactions/<int:transaction_id>/receipt/80mm",compte_depot_views.CompteDepotTransactionReceipt80mmPDFAPIView.as_view()),
     # END BANK
-    
-    # path('commande-client/create', order_views.CreateCommandeClientView.as_view(), name='create-commande-client'),
-    # path('commande-client/list', order_views.ListCommandeClientView.as_view(), name='liste-commandes'),
-    # path('commande-client/<str:numero_commande>/modifier', order_views.UpdateCommandeByNumeroView.as_view(), name='modifier-commande-par-numero'),
-    # path('commande-client/<str:numero_commande>/changer-statut', order_views.ChangeCommandeStatusView.as_view(), name='changer-statut-commande'),
-    # path("commande-client/paiement-acompte-bon/<str:numero_bon>/acompte", order_views.PaiementAcompteBonCommandeView.as_view(), name="paiement-acompte-bon")
     
      path("commandes/", order_views.CommandeClientListView.as_view(), name="commande-list"),
     path("commandes/create/", order_views.CommandeClientCreateView.as_view(), name="commande-create"),
@@ -299,13 +348,61 @@ urlpatterns = [
     path("reparation/<int:pk>/ticket-depot/", reparation_views.TicketDepotReparationAPIView.as_view(),name="reparation_ticket_depot",),
     path("reparation/<int:pk>/paiement/", reparation_views.PaiementReparationAPIView.as_view(),name="reparation_paiement",),
     path("reparation/<int:pk>/recu-paiement/",reparation_views.RecuPaiementReparationAPIView.as_view(),name="reparation_recu_paiement",),
-    # e-cmmerce
-    path("ecommerce/home/",e_commerce_views.EcommerceHomeView.as_view(),name="ecommerce-home",),
-    path("ecommerce/banner/manage/<int:pk>/",e_commerce_views.EcommerceBannerManageView.as_view(),name="ecommerce-banner-manage",),
-    path("ecommerce/commandes/",e_commerce_views.CommandeEcommerceCreateView.as_view(),name="ecommerce-commande-create",),
-    path("ecommerce/commandes/<uuid:uuid>/",e_commerce_views.CommandeEcommerceDetailView.as_view(),name="ecommerce-commande-detail",),
-    path("ecommerce/paiements/initier/",e_commerce_views.EcommercePaymentInitiateView.as_view(),name="ecommerce-payment-initiate",),
-    path("ecommerce/paiements/confirmation_paiement/",e_commerce_views.ConfirmationPaiementEcommerceView.as_view(),name="ecommerce-payment-confirmation_paiement",),
-    path("ecommerce/commandes/<uuid:uuid>/facture/",e_commerce_views.EcommerceInvoiceView.as_view(),name="ecommerce-invoice",),
-    path("ecommerce/produits/<slug:slug>/",e_commerce_views.EcommerceProduitDetailView.as_view(),name="ecommerce-produit-detail",),
+    # e-commerce
+    path("ecommerce/home/",EcommerceHomeView.as_view(),name="ecommerce-home",),
+    path("ecommerce/top-bar/",EcommerceTopBarView.as_view(),name="ecommerce-top-bar",),
+    path("ecommerce/header/",EcommerceHeaderView.as_view(),name="ecommerce-header",),
+    path("ecommerce/staff/top-bar/",EcommerceTopBarManageView.as_view(),name="ecommerce-top-bar-staff",),
+    path("ecommerce/banners/",EcommerceBannerListView.as_view(),name="ecommerce-banners",),
+    # ============================================================
+    # TOP BAR — ADMINISTRATION
+    # ============================================================
+    path("ecommerce/staff/top-bar/",EcommerceTopBarManageView.as_view(),name="ecommerce-top-bar-staff",),
+
+    # ============================================================
+    # HEADER — ADMINISTRATION
+    # ============================================================
+    path("ecommerce/staff/header/",EcommerceHeaderManageView.as_view(),name="ecommerce-header-staff",),
+    # ============================================================
+    # E-COMMERCE — HEADER PUBLIC
+    # ============================================================
+
+    # ============================================================
+    # E-COMMERCE — ADMINISTRATION DES BANNIÈRES
+    # ============================================================
+
+    path("ecommerce/staff/banners/",EcommerceBannerListCreateView.as_view(),name="ecommerce-banners-staff",),
+    path("ecommerce/staff/banners/<int:pk>/",EcommerceBannerManageView.as_view(),name="ecommerce-banner-detail-staff",),
+
+    path("ecommerce/header/",EcommerceHeaderView.as_view(),name="ecommerce-header",),
+    
+    # ============================================================
+    # E-COMMERCE — AVANTAGES PUBLICS
+    # ============================================================
+
+    path("ecommerce/avantages/",EcommerceAvantageListView.as_view(),name="ecommerce-avantages",),
+
+    # ============================================================
+    # E-COMMERCE — ADMINISTRATION DES AVANTAGES
+    # ============================================================
+    path("ecommerce/staff/avantages/",EcommerceAvantageListCreateView.as_view(),name="ecommerce-avantages-staff",),
+    path("ecommerce/staff/avantages/<int:pk>/",EcommerceAvantageManageView.as_view(),name="ecommerce-avantage-detail-staff",),
+    
+    # ============================================================
+    # E-COMMERCE — CATÉGORIES PUBLIQUES
+    # ============================================================
+    path("ecommerce/categories/",EcommerceCategorieListView.as_view(),name="ecommerce-categories",),
+
+    # ============================================================
+    # E-COMMERCE — ADMINISTRATION DES CATÉGORIES
+    # ============================================================
+    path("ecommerce/staff/categories/",EcommerceCategorieListCreateView.as_view(),name="ecommerce-categories-staff",),
+    path("ecommerce/staff/categories/<int:pk>/",EcommerceCategorieManageView.as_view(),name="ecommerce-categorie-detail-staff",),
+    # path("ecommerce/banner/manage/<int:pk>/",e_commerce_views.EcommerceBannerManageView.as_view(),name="ecommerce-banner-manage",),
+    # path("ecommerce/commandes/",e_commerce_views.CommandeEcommerceCreateView.as_view(),name="ecommerce-commande-create",),
+    # path("ecommerce/commandes/<uuid:uuid>/",e_commerce_views.CommandeEcommerceDetailView.as_view(),name="ecommerce-commande-detail",),
+    # path("ecommerce/paiements/initier/",e_commerce_views.EcommercePaymentInitiateView.as_view(),name="ecommerce-payment-initiate",),
+    # path("ecommerce/paiements/confirmation_paiement/",e_commerce_views.ConfirmationPaiementEcommerceView.as_view(),name="ecommerce-payment-confirmation_paiement",),
+    # path("ecommerce/commandes/<uuid:uuid>/facture/",e_commerce_views.EcommerceInvoiceView.as_view(),name="ecommerce-invoice",),
+    # path("ecommerce/produits/<slug:slug>/",e_commerce_views.EcommerceProduitDetailView.as_view(),name="ecommerce-produit-detail",),
 ]

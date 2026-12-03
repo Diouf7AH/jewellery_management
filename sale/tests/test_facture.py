@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 
+from django.core.exceptions import ValidationError
 from django.test import SimpleTestCase
 
 from sale.models import Facture
@@ -23,8 +24,8 @@ class TestCalculFacture(SimpleTestCase):
 
         facture.recalculer_totaux()
 
-        self.assertIsNone(facture.taux_tva)
-        self.assertIsNone(facture.montant_tva)
+        self.assertEqual(facture.taux_tva, Decimal("0.00"))
+        self.assertEqual(facture.montant_tva, Decimal("0.00"))
         self.assertEqual(
             facture.montant_total,
             Decimal("150000.00"),
@@ -93,8 +94,8 @@ class TestCalculFacture(SimpleTestCase):
 
         facture.recalculer_totaux()
 
-        self.assertIsNone(facture.taux_tva)
-        self.assertIsNone(facture.montant_tva)
+        self.assertEqual(facture.taux_tva, Decimal("0.00"))
+        self.assertEqual(facture.montant_tva, Decimal("0.00"))
 
     def test_tva_activee_sans_taux(self):
         facture = Facture(
@@ -104,20 +105,12 @@ class TestCalculFacture(SimpleTestCase):
             frais_transaction=Decimal("0.00"),
         )
 
-        facture.recalculer_totaux()
+        with self.assertRaises(ValidationError) as ctx:
+            facture.recalculer_totaux()
 
-        # Le modèle utilise ZERO lorsque taux_tva=None.
-        self.assertEqual(
-            facture.taux_tva,
-            Decimal("0.00"),
-        )
-        self.assertEqual(
-            facture.montant_tva,
-            Decimal("0.00"),
-        )
-        self.assertEqual(
-            facture.montant_total,
-            Decimal("100000.00"),
+        self.assertIn(
+            "taux_tva",
+            ctx.exception.message_dict,
         )
 
     def test_arrondi_tva_half_up(self):

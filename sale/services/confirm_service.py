@@ -6,7 +6,7 @@ from django.db import transaction
 from inventory.models import InventoryMovement, MovementType
 from inventory.services.inventory_audit_service import \
     create_sale_out_consumption
-from sale.models import Facture, VenteProduit
+from sale.models import Facture, Vente, VenteProduit
 from sale.services.vendor_stock_service import consume_vendor_stock
 
 
@@ -17,39 +17,89 @@ def confirm_sale_out_from_vendor(
     by_user,
 ) -> dict:
     """
-    Consomme le stock vendeur après paiement intégral.
+    Consomme le stock vendeur uniquement après
+    paiement intégral de la facture.
 
     Règles :
+    - Aucune réservation de bijoux.
     - Facture entièrement payée.
-    - Une seule consommation par facture.
+    - Une seule consommation par vente.
     - ProduitLine exacte sélectionnée lors de la vente.
     - Aucun FIFO.
     - Vérification vendeur / bijouterie.
     - Vérification des quantités consommées.
     - Création des mouvements SALE_OUT.
     - Aucun changement de ProduitLine.quantite.
+    - Annulation de toutes les modifications en cas d'erreur.
     """
 
     # ========================================================
-    # 1. VERROUILLAGE DE LA FACTURE
+    # 1. VERROUILLAGE DE LA VENTE ET DE LA FACTURE
     # ========================================================
+
+    if not facture.pk:
+        raise ValidationError(
+            "La facture doit être enregistrée."
+        )
+
+    facture_id = facture.pk
+
+    facture_initiale = (
+        Facture.objects
+        .filter(pk=facture_id)
+        .values("vente_id")
+        .first()
+    )
+
+    if facture_initiale is None:
+        raise ValidationError(
+            "Facture introuvable."
+        )
+
+    vente_id = facture_initiale["vente_id"]
+
+    if not vente_id:
+        raise ValidationError(
+            "Facture sans vente liée."
+        )
+
+    # Verrouillage de la vente en premier.
+
+    vente = (
+        Vente.objects
+        .select_for_update()
+        .filter(pk=vente_id)
+        .first()
+    )
+
+    if vente is None:
+        raise ValidationError(
+            "Vente introuvable."
+        )
+
+    # Verrouillage de la facture en second.
 
     facture = (
         Facture.objects
         .select_for_update()
-        .select_related(
-            "vente",
-            "vente__vendor",
-            "bijouterie",
-        )
-        .get(pk=facture.pk)
+        .filter(pk=facture_id)
+        .first()
     )
 
-    vente = facture.vente
-
-    if vente is None:
+    if facture is None:
         raise ValidationError(
-            "Facture sans vente liée."
+            "Facture introuvable."
+        )
+
+    if facture.vente_id != vente.pk:
+        raise ValidationError(
+            "La facture ne correspond pas à la vente."
+        )
+
+    if vente.is_cancelled:
+        raise ValidationError(
+            "Impossible de consommer le stock "
+            "d'une vente annulée."
         )
 
     if vente.bijouterie_id != facture.bijouterie_id:
@@ -68,6 +118,14 @@ def confirm_sale_out_from_vendor(
             "uniquement lorsque la facture est payée."
         )
 
+    # Ne pas se fier uniquement au statut.
+    # Vérifier également les paiements enregistrés.
+
+    if not facture.est_reglee():
+        raise ValidationError(
+            "La facture n'est pas intégralement réglée."
+        )
+
     # ========================================================
     # 3. PROTECTION CONTRE DOUBLE CONSOMMATION
     # ========================================================
@@ -79,10 +137,31 @@ def confirm_sale_out_from_vendor(
             "lines_done": 0,
         }
 
+    # Vérification des autres factures de la même vente.
+
+    autre_facture_consommee = (
+        Facture.objects
+        .filter(
+            vente_id=vente.pk,
+            stock_consumed=True,
+        )
+        .exclude(pk=facture.pk)
+        .exists()
+    )
+
+    if autre_facture_consommee:
+        raise ValidationError(
+            "Le stock de cette vente a déjà été consommé "
+            "par une autre facture."
+        )
+
+    # Vérification des mouvements de toute la vente,
+    # et non uniquement de la facture actuelle.
+
     existing_sale_out = (
         InventoryMovement.objects
         .filter(
-            facture=facture,
+            vente_id=vente.pk,
             movement_type=MovementType.SALE_OUT,
         )
         .exists()
@@ -91,14 +170,14 @@ def confirm_sale_out_from_vendor(
     if existing_sale_out:
         raise ValidationError(
             "Des mouvements SALE_OUT existent déjà "
-            "pour cette facture alors que "
+            "pour cette vente alors que "
             "stock_consumed=False. "
             "Une vérification manuelle du stock "
             "est nécessaire."
         )
 
     # ========================================================
-    # 4. CHARGER LES LIGNES DE VENTE
+    # 4. CHARGEMENT DES LIGNES DE VENTE
     # ========================================================
 
     lignes = list(
@@ -113,7 +192,11 @@ def confirm_sale_out_from_vendor(
         .filter(
             vente_id=vente.pk,
         )
-        .order_by("id")
+        .order_by(
+            "vendor_id",
+            "produit_line_id",
+            "id",
+        )
     )
 
     if not lignes:
@@ -167,8 +250,6 @@ def confirm_sale_out_from_vendor(
                 "aucun produit associé à la ProduitLine."
             )
 
-        # Le produit vient de ProduitLine.
-        # VenteProduit n'a pas de champ produit_id.
         produit = produit_line.produit
 
         if produit is None:
@@ -228,12 +309,24 @@ def confirm_sale_out_from_vendor(
         produit_line = ligne.produit_line
         quantite = int(ligne.quantite)
 
+        # Le service verrouille le VendorStock,
+        # vérifie la disponibilité réelle et
+        # incrémente quantite_vendue.
+
         consumptions = consume_vendor_stock(
             vendor=ligne.vendor,
             bijouterie=facture.bijouterie,
             produit_line=produit_line,
             quantite=quantite,
         )
+
+        # Une seule ProduitLine exacte doit être consommée.
+
+        if len(consumptions) != 1:
+            raise ValidationError(
+                f"Ligne de vente {ligne.pk} : "
+                "résultat de consommation incohérent."
+            )
 
         total_consumed = sum(
             int(item.get("qty") or 0)
@@ -249,6 +342,7 @@ def confirm_sale_out_from_vendor(
             )
 
         # Vérification de la ProduitLine exacte.
+
         for item in consumptions:
 
             consumed_pl_id = int(
@@ -303,10 +397,17 @@ def confirm_sale_out_from_vendor(
                 )
             )
 
-            if movement_created:
-                created += 1
-            else:
-                already += 1
+            # Si le mouvement n'est pas créé,
+            # annuler toute la consommation.
+
+            if not movement_created:
+                raise ValidationError(
+                    f"Ligne de vente {ligne.pk} : "
+                    "impossible de créer le mouvement "
+                    "SALE_OUT."
+                )
+
+            created += 1
 
         lines_done += 1
 
@@ -318,6 +419,13 @@ def confirm_sale_out_from_vendor(
         raise ValidationError(
             "Toutes les lignes de vente "
             "n'ont pas été consommées."
+        )
+
+    if created != len(lignes):
+        raise ValidationError(
+            "Le nombre de mouvements SALE_OUT "
+            "ne correspond pas au nombre "
+            "de lignes de vente."
         )
 
     # ========================================================
@@ -340,5 +448,4 @@ def confirm_sale_out_from_vendor(
         "lines_done": lines_done,
     }
     
-    
-    
+

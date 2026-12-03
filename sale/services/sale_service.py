@@ -18,8 +18,7 @@ from sale.models import (Client, ClientBijouterie, Facture, Vente, VenteAutre,
 from sale.services.client_bijouterie_service import verifier_client_associe
 from sale.services.sale_context_service import \
     resolve_vendor_and_bijouterie_for_sale
-from sale.services.vendor_stock_service import (consume_vendor_stock,
-                                                ensure_vendor_stock_available)
+from sale.services.vendor_stock_service import ensure_vendor_stock_available
 from store.models import MarquePurete
 from vendor.services.qr_scan_service import decode_etiquette_qr
 
@@ -478,7 +477,6 @@ def resolve_produit_line_for_sale(
 
     return ligne
 
-
 # ============================================================
 # 7. CRÉATION D'UNE VENTE
 # ============================================================
@@ -491,7 +489,7 @@ def create_sale_one_vendor(
     payload: Dict,
 ) -> tuple[Vente, Facture | None, int]:
     """
-    Crée une vente Rio-Gold.
+    Crée une vente Rio-Gold pour un seul vendeur.
 
     Bijoux seuls :
         Vente + VenteProduit + Facture proforma.
@@ -504,8 +502,12 @@ def create_sale_one_vendor(
         Vente + VenteAutre.
         Aucune facture.
 
-    Stock :
-        Consommation à la création de la vente.
+    Règles de stock :
+        - Vérification de la disponibilité.
+        - Aucune réservation.
+        - Aucune consommation à la création.
+        - Aucun mouvement SALE_OUT à la création.
+        - Consommation uniquement après paiement intégral.
 
     Retour :
         (vente, facture_ou_none, 0)
@@ -750,6 +752,10 @@ def create_sale_one_vendor(
         prix_vente = data["prix_vente_grammes"]
         remise = data["remise"]
 
+        # ----------------------------------------------------
+        # PRIX DE VENTE AU GRAMME
+        # ----------------------------------------------------
+
         if prix_vente <= ZERO:
 
             prix_vente = tarifs.get(
@@ -763,9 +769,13 @@ def create_sale_one_vendor(
         if prix_vente <= ZERO:
             raise ValidationError({
                 f"produit_line_{line_id}": (
-                    "Prix de vente au gramme manquant."
+                    "Prix de vente au gramme invalide."
                 )
             })
+
+        # ----------------------------------------------------
+        # POIDS DU BIJOU
+        # ----------------------------------------------------
 
         poids = sale_decimal(
             produit_line.poids_unitaire_achat,
@@ -838,6 +848,10 @@ def create_sale_one_vendor(
                     "État du bijou invalide."
                 )
             })
+
+        # ----------------------------------------------------
+        # CONTRÔLE DE LA REMISE
+        # ----------------------------------------------------
 
         montant_brut = money(
             prix_vente * poids * quantite
@@ -914,9 +928,14 @@ def create_sale_one_vendor(
     # 8. VÉRIFICATION DU STOCK VENDEUR
     # ========================================================
 
-    # Contrôle préalable sans modification.
-    # La disponibilité sera vérifiée à nouveau
-    # sous verrou par consume_vendor_stock().
+    # Vérification préalable uniquement.
+    #
+    # Aucune réservation.
+    # Aucune modification de VendorStock.
+    # Aucune consommation du stock.
+    #
+    # Le stock sera vérifié à nouveau sous verrou
+    # au moment du paiement intégral.
 
     for data in sorted(
         lignes_preparees,
@@ -996,7 +1015,7 @@ def create_sale_one_vendor(
     )
 
     # ========================================================
-    # 11. CRÉATION DES BIJOUX ET CONSOMMATION DU STOCK
+    # 11. CRÉATION DES BIJOUX SANS CONSOMMATION DU STOCK
     # ========================================================
 
     for data in sorted(
@@ -1006,9 +1025,6 @@ def create_sale_one_vendor(
 
         produit_line = data["produit_line"]
         quantite = data["quantite"]
-
-        # Création de la ligne de vente.
-        # VenteProduit.save() ne déduit pas le stock.
 
         VenteProduit.objects.create(
             vente=vente,
@@ -1021,24 +1037,16 @@ def create_sale_one_vendor(
             remise=data["remise"],
         )
 
-        # Consommation réelle du stock vendeur.
-        # Le service utilise select_for_update()
-        # et incrémente quantite_vendue.
-
-        consume_vendor_stock(
-            vendor=vendor,
-            bijouterie=bijouterie,
-            produit_line=produit_line,
-            quantite=quantite,
-        )
-
-        # INTÉGRATION RESTANTE :
-        # Enregistrer ici InventoryMovement.SALE_OUT
-        # avec le modèle/service réel du projet.
+        # IMPORTANT :
         #
-        # Ne pas créer un mouvement fictif :
-        # il doit être sauvegardé en base dans
-        # cette même transaction atomique.
+        # Aucun appel à consume_vendor_stock().
+        #
+        # Aucun mouvement SALE_OUT.
+        #
+        # Aucun changement de quantite_vendue.
+        #
+        # Le stock reste disponible jusqu'au
+        # paiement intégral de la facture.
 
     # ========================================================
     # 12. CRÉATION DES PRESTATIONS
@@ -1113,15 +1121,20 @@ def create_sale_one_vendor(
         taux_tva=taux_tva,
         status=Facture.STAT_NON_PAYE,
         type_facture=Facture.TYPE_PROFORMA,
-        stock_consumed=True,
+
+        # Le stock n'est pas encore consommé.
+        stock_consumed=False,
     )
 
     # ========================================================
     # 17. RÉSULTAT
     # ========================================================
 
-    return vente, facture, 0
+    # Aucun mouvement d'inventaire créé.
+    # Le troisième élément reste à zéro pour
+    # conserver la compatibilité avec les vues.
 
+    return vente, facture, 0
 
 # ============================================================
 # 8. VALIDATION FACTURE PAYABLE

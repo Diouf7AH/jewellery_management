@@ -7,6 +7,7 @@ from typing import Dict, List
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import F
+from django.utils import timezone
 
 from stock.models import VendorStock
 
@@ -437,7 +438,8 @@ def consume_vendor_stock(
         .update(
             quantite_vendue=(
                 F("quantite_vendue") + q
-            )
+            ),
+            updated_at=timezone.now(),
         )
     )
 

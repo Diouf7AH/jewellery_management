@@ -44,36 +44,6 @@ class VendorSerializer(serializers.ModelSerializer):
         ref_name = "VendorOutLight"
 # ----End vendor serializer light ----
 
-class ClientInSerializer(serializers.Serializer):
-    """
-    Informations du client au moment du paiement.
-
-    La validation métier est effectuée
-    dans PaiementMultiModeSerializer.
-    """
-
-    nom = serializers.CharField(
-        required=False,
-        allow_blank=True,
-        allow_null=True,
-        trim_whitespace=True,
-    )
-
-    prenom = serializers.CharField(
-        required=False,
-        allow_blank=True,
-        allow_null=True,
-        trim_whitespace=True,
-    )
-
-    telephone = serializers.CharField(
-        required=False,
-        allow_blank=True,
-        allow_null=True,
-        trim_whitespace=True,
-    )
-
-
 class ClientOptionalInSerializer(serializers.Serializer):
     """
     Informations facultatives du client
@@ -2086,29 +2056,35 @@ class VenteOutWrapperSerializer(serializers.Serializer):
         
         
 # -----Serializers de sortie avec HT/TTC, vendor et bijouterie-----------
-
 class ClientInSerializer(serializers.Serializer):
     """
-    Client transmis lors du paiement.
+    Informations du client transmises au paiement.
 
-    Sans compte dépôt :
-        nom et prénom obligatoires si la vente
-        n'a pas déjà un client identifié.
-
-    Avec compte dépôt :
-        téléphone obligatoire.
-        Nom et prénom récupérés du compte.
+    - Client facultatif si déjà associé à la vente.
+    - Téléphone facultatif pour un paiement ordinaire.
+    - Identification du compte dépôt par son numéro.
+    - Association automatique du titulaire si la vente
+      ne possède pas encore de client.
+    - Contrôles métier effectués par le service.
     """
+
+    id = serializers.IntegerField(
+        required=False,
+        min_value=1,
+        help_text="Identifiant d'un client existant.",
+    )
 
     nom = serializers.CharField(
         required=False,
         allow_blank=True,
+        allow_null=True,
         trim_whitespace=True,
     )
 
     prenom = serializers.CharField(
         required=False,
         allow_blank=True,
+        allow_null=True,
         trim_whitespace=True,
     )
 
@@ -2118,20 +2094,27 @@ class ClientInSerializer(serializers.Serializer):
         allow_null=True,
         trim_whitespace=True,
     )
-
+# ============================================================
+# 1. LIGNE DE PAIEMENT MULTIMODE
+# ============================================================
 
 class PaiementModeItemSerializer(serializers.Serializer):
     """
-    Une ligne de paiement.
+    Une ligne de paiement d'une facture Rio-Gold.
 
-    telephone et numero_compte ne figurent
-    pas dans les lignes.
+    Le mode et le montant conservent les noms
+    utilisés dans le contrat API Angular.
+
+    Le numéro de compte dépôt est obligatoire
+    pour un paiement par compte dépôt.
     """
 
     mode = serializers.CharField(
         required=True,
         allow_blank=False,
+        max_length=50,
         trim_whitespace=True,
+        help_text="Code du mode de paiement.",
     )
 
     montant = serializers.DecimalField(
@@ -2139,6 +2122,7 @@ class PaiementModeItemSerializer(serializers.Serializer):
         decimal_places=2,
         min_value=Decimal("0.01"),
         required=True,
+        help_text="Montant du paiement en FCFA.",
     )
 
     reference = serializers.CharField(
@@ -2146,40 +2130,131 @@ class PaiementModeItemSerializer(serializers.Serializer):
         allow_blank=True,
         allow_null=True,
         trim_whitespace=True,
+        max_length=255,
+        help_text="Référence de paiement.",
     )
+
+    provider_reference = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        trim_whitespace=True,
+        max_length=255,
+        help_text="Référence du fournisseur de paiement.",
+    )
+
+    numero_compte_depot = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=30,
+        trim_whitespace=True,
+        help_text="Numéro du compte dépôt à débiter.",
+    )
+
+    # ========================================================
+    # NORMALISATION DU MODE
+    # ========================================================
 
     def validate_mode(self, value):
         return value.strip().lower()
 
-    def validate_reference(self, value):
-        return value.strip() or None if value else None
+    # ========================================================
+    # VALIDATION DU MONTANT
+    # ========================================================
+
+    def validate_montant(self, value):
+
+        if not value.is_finite() or value <= Decimal("0.00"):
+            raise serializers.ValidationError(
+                "Le montant doit être strictement positif."
+            )
+
+        return value
+
+    # ========================================================
+    # VALIDATION GLOBALE
+    # ========================================================
+
+    def validate(self, attrs):
+
+        attrs = super().validate(attrs)
+
+        attrs["reference"] = (
+            attrs.get("reference") or ""
+        ).strip()
+
+        attrs["provider_reference"] = (
+            attrs.get("provider_reference") or ""
+        ).strip()
+
+        attrs["numero_compte_depot"] = (
+            attrs.get("numero_compte_depot") or ""
+        ).strip()
+
+        return attrs
+    
+    
+# ============================================================
+# 2. PAIEMENT MULTIMODE D'UNE FACTURE
+# ============================================================
 
 class PaiementMultiModeSerializer(serializers.Serializer):
     """
-    Paiement multimode Rio-Gold.
+    Paiement multimode d'une facture Rio-Gold.
 
-    - Administrateur, manager ou caissier autorisé.
-    - Vérification des droits d'accès à la bijouterie.
-    - Identification unique de la facture.
-    - Client facultatif à la création de vente.
-    - Nom/prénom requis au paiement ordinaire.
-    - Téléphone requis pour le compte dépôt.
-    - Référence requise selon ModePaiement.
-    - Référence dépôt générée par le backend.
-    - Un seul passage par mode de paiement.
-    - Paiement partiel ou intégral.
+    Pour les ventes de bijoux et les ventes mixtes
+    réalisées en magasin :
+
+    - Paiement intégral du reste à payer.
+    - Aucun nouveau paiement partiel.
+    - Plusieurs modes de paiement autorisés.
+    - Clé d'idempotence obligatoire.
+    - Consommation du stock au paiement intégral.
+
+    Ce serializer valide les données d'entrée.
+
+    Les permissions métier, les contrôles financiers,
+    les verrouillages et l'idempotence sont gérés
+    par le service de paiement.
     """
+
+    # ========================================================
+    # 1. IDENTIFICATION DE LA FACTURE
+    # ========================================================
 
     numero_facture = serializers.CharField(
         required=True,
         allow_blank=False,
         trim_whitespace=True,
+        help_text="Numéro de la facture à régler.",
     )
+
+    # ========================================================
+    # 2. IDEMPOTENCE
+    # ========================================================
+
+    idempotency_key = serializers.UUIDField(
+        required=True,
+        help_text=(
+            "Clé UUID unique de l'opération de paiement. "
+            "Réutiliser la même clé en cas de nouvelle "
+            "tentative de la même opération."
+        ),
+    )
+
+    # ========================================================
+    # 3. INFORMATIONS DU CLIENT
+    # ========================================================
 
     client = ClientInSerializer(
         required=False,
         allow_null=True,
     )
+
+    # ========================================================
+    # 4. LIGNES DE PAIEMENT
+    # ========================================================
 
     lignes = PaiementModeItemSerializer(
         many=True,
@@ -2187,425 +2262,69 @@ class PaiementMultiModeSerializer(serializers.Serializer):
         required=True,
     )
 
-    # ====================================================
-    # VALIDATION DU NUMÉRO DE FACTURE
-    # ====================================================
-
-    def validate_numero_facture(self, value):
-
-        return value.strip()
-
-    # ====================================================
-    # VALIDATION GLOBALE
-    # ====================================================
+    # ========================================================
+    # 5. VALIDATION GLOBALE
+    # ========================================================
 
     def validate(self, attrs):
 
         attrs = super().validate(attrs)
 
-        # ====================================================
-        # 1. AUTHENTIFICATION
-        # ====================================================
-
-        request = self.context.get("request")
-
-        user = getattr(request, "user", None)
-
-        if not (
-            user
-            and user.is_authenticated
-            and user.is_active
-        ):
-            raise serializers.ValidationError({
-                "detail": (
-                    "Authentification obligatoire."
-                )
-            })
-
-        # ====================================================
-        # 2. AUTORISATION
-        # ====================================================
-
-        role = (
-            get_role_name(user) or ""
-        ).lower().strip()
-
-        if role not in {
-            ROLE_ADMIN,
-            ROLE_MANAGER,
-            ROLE_CASHIER,
-        }:
-            raise serializers.ValidationError({
-                "detail": (
-                    "Vous n'êtes pas autorisé "
-                    "à effectuer un paiement."
-                )
-            })
-
-        # ====================================================
-        # 3. RECHERCHE DE LA FACTURE
-        # ====================================================
-
-        numero_facture = attrs["numero_facture"]
-
-        factures = (
-            Facture.objects
-            .select_related(
-                "bijouterie",
-                "vente",
-                "vente__client",
-            )
-            .filter(
-                numero_facture__iexact=numero_facture
-            )
-        )
-
-        factures_accessibles = []
-
-        for facture_candidate in factures:
-
-            if user_can_access_bijouterie(
-                user,
-                facture_candidate.bijouterie,
-            ):
-
-                factures_accessibles.append(
-                    facture_candidate
-                )
-
-                if len(factures_accessibles) > 1:
-                    break
-
-        # ----------------------------------------------------
-        # FACTURE INTROUVABLE OU INACCESSIBLE
-        # ----------------------------------------------------
-
-        if not factures_accessibles:
-
-            raise serializers.ValidationError({
-                "numero_facture": (
-                    "Facture introuvable ou inaccessible."
-                )
-            })
-
-        # ----------------------------------------------------
-        # NUMÉRO DE FACTURE AMBIGU
-        # ----------------------------------------------------
-
-        if len(factures_accessibles) > 1:
-
-            raise serializers.ValidationError({
-                "numero_facture": (
-                    "Plusieurs factures accessibles "
-                    "possèdent ce numéro. "
-                    "Impossible d'identifier "
-                    "la facture de manière unique."
-                )
-            })
-
-        facture = factures_accessibles[0]
-
-        # ====================================================
-        # 4. VÉRIFICATION DE LA FACTURE
-        # ====================================================
-
-        if not facture.vente_id:
-
-            raise serializers.ValidationError({
-                "numero_facture": (
-                    "Aucune vente associée "
-                    "à cette facture."
-                )
-            })
-
-        if facture.status == Facture.STAT_PAYE:
-
-            raise serializers.ValidationError({
-                "numero_facture": (
-                    "Cette facture est déjà "
-                    "intégralement payée."
-                )
-            })
-
-        # ====================================================
-        # 5. INFORMATIONS DU CLIENT
-        # ====================================================
-
-        client_data = attrs.get("client") or {}
-
-        client_existant = facture.vente.client
-
-        telephone_client = str(
-            client_data.get("telephone") or ""
-        ).strip()
-
-        # ====================================================
-        # 6. INITIALISATION
-        # ====================================================
-
-        total_paiement = Decimal("0.00")
+        lignes = attrs["lignes"]
 
         modes_utilises = set()
 
-        lignes_normalisees = []
-
-        paiement_avec_depot = False
+        total_paiement = Decimal("0.00")
 
         # ====================================================
-        # 7. VALIDATION DES LIGNES DE PAIEMENT
+        # VALIDATION DES LIGNES
         # ====================================================
 
-        for index, ligne in enumerate(
-            attrs["lignes"],
-            start=1,
-        ):
+        for index, ligne in enumerate(lignes, start=1):
 
-            mode_code = str(
-                ligne["mode"]
-            ).lower().strip()
+            mode = ligne["mode"]
 
             montant = ligne["montant"]
 
-            reference = (
-                str(
-                    ligne.get("reference") or ""
-                ).strip()
-                or None
-            )
-
             # ------------------------------------------------
-            # 7.1. VALIDATION DU MONTANT
+            # INTERDIRE LES MODES EN DOUBLE
             # ------------------------------------------------
 
-            if (
-                not montant.is_finite()
-                or montant <= Decimal("0.00")
-            ):
+            if mode in modes_utilises:
 
                 raise serializers.ValidationError({
                     "lignes": (
-                        f"Montant invalide "
-                        f"à la ligne {index}."
-                    )
-                })
-
-            # ------------------------------------------------
-            # 7.2. MODE EN DOUBLE
-            # ------------------------------------------------
-
-            if mode_code in modes_utilises:
-
-                raise serializers.ValidationError({
-                    "lignes": (
-                        f"Le mode '{mode_code}' apparaît "
+                        f"Le mode '{mode}' apparaît "
                         "plusieurs fois."
                     )
                 })
 
-            modes_utilises.add(mode_code)
+            modes_utilises.add(mode)
 
             # ------------------------------------------------
-            # 7.3. RECHERCHE DU MODE DE PAIEMENT
-            # ------------------------------------------------
-
-            mode_obj = (
-                ModePaiement.objects
-                .filter(
-                    code__iexact=mode_code,
-                    active=True,
-                )
-                .first()
-            )
-
-            if mode_obj is None:
-
-                raise serializers.ValidationError({
-                    "lignes": (
-                        f"Mode invalide ou inactif "
-                        f"à la ligne {index} : "
-                        f"{mode_code}."
-                    )
-                })
-
-            # ------------------------------------------------
-            # 7.4. PAIEMENT PAR COMPTE DÉPÔT
-            # ------------------------------------------------
-
-            if mode_obj.est_mode_depot:
-
-                paiement_avec_depot = True
-
-                if not telephone_client:
-
-                    raise serializers.ValidationError({
-                        "client": {
-                            "telephone": (
-                                "Téléphone obligatoire "
-                                "pour le compte dépôt."
-                            )
-                        }
-                    })
-
-                if reference:
-
-                    raise serializers.ValidationError({
-                        "lignes": (
-                            "Ne saisissez pas de référence "
-                            "pour le compte dépôt."
-                        )
-                    })
-
-            # ------------------------------------------------
-            # 7.5. AUTRES MODES DE PAIEMENT
-            # ------------------------------------------------
-
-            elif (
-                mode_obj.necessite_reference
-                and not reference
-            ):
-
-                raise serializers.ValidationError({
-                    "lignes": (
-                        f"Référence obligatoire pour "
-                        f"le mode '{mode_obj.nom}'."
-                    )
-                })
-
-            # ------------------------------------------------
-            # 7.6. CALCUL DU TOTAL
+            # CALCUL DU TOTAL
             # ------------------------------------------------
 
             total_paiement += montant
 
-            # ------------------------------------------------
-            # 7.7. NORMALISATION DE LA LIGNE
-            # ------------------------------------------------
-
-            lignes_normalisees.append({
-                "mode": mode_obj.code,
-                "montant": montant,
-                "reference": reference,
-            })
-
         # ====================================================
-        # 8. VALIDATION DU MONTANT TOTAL
+        # VALIDATION DU TOTAL
         # ====================================================
 
         if total_paiement <= Decimal("0.00"):
 
             raise serializers.ValidationError({
                 "lignes": (
-                    "Le montant total du paiement "
-                    "doit être strictement positif."
+                    "Le montant total doit être "
+                    "strictement positif."
                 )
             })
 
         # ====================================================
-        # 9. VÉRIFICATION DU RESTE À PAYER
+        # RESULTAT
         # ====================================================
-
-        reste_a_payer = facture.reste_a_payer
-
-        if reste_a_payer <= Decimal("0.00"):
-
-            raise serializers.ValidationError({
-                "numero_facture": (
-                    "Aucun montant ne reste à payer."
-                )
-            })
-
-        if total_paiement > reste_a_payer:
-
-            raise serializers.ValidationError({
-                "lignes": (
-                    "Le montant du paiement dépasse "
-                    "le reste à payer de la facture."
-                )
-            })
-
-        # ====================================================
-        # 10. VALIDATION DU CLIENT
-        # ====================================================
-
-        if not paiement_avec_depot:
-
-            # ------------------------------------------------
-            # CLIENT TRANSMIS DANS LE JSON
-            # ------------------------------------------------
-
-            if client_data:
-
-                nom = str(
-                    client_data.get("nom") or ""
-                ).strip()
-
-                prenom = str(
-                    client_data.get("prenom") or ""
-                ).strip()
-
-            # ------------------------------------------------
-            # CLIENT DÉJÀ ASSOCIÉ À LA VENTE
-            # ------------------------------------------------
-
-            else:
-
-                nom = str(
-                    getattr(
-                        client_existant,
-                        "nom",
-                        "",
-                    ) or ""
-                ).strip()
-
-                prenom = str(
-                    getattr(
-                        client_existant,
-                        "prenom",
-                        "",
-                    ) or ""
-                ).strip()
-
-            # ------------------------------------------------
-            # CONTRÔLE DU NOM ET DU PRÉNOM
-            # ------------------------------------------------
-
-            erreurs = {}
-
-            if not nom:
-
-                erreurs["nom"] = (
-                    "Nom obligatoire au paiement."
-                )
-
-            if not prenom:
-
-                erreurs["prenom"] = (
-                    "Prénom obligatoire au paiement."
-                )
-
-            if erreurs:
-
-                raise serializers.ValidationError({
-                    "client": erreurs
-                })
-
-        # ====================================================
-        # 11. RÉSULTAT FINAL
-        # ====================================================
-
-        attrs["facture_id"] = facture.pk
-
-        attrs["numero_facture"] = (
-            facture.numero_facture
-        )
-
-        attrs["lignes"] = lignes_normalisees
 
         attrs["total_paiement"] = total_paiement
-
-        attrs["paiement_avec_depot"] = (
-            paiement_avec_depot
-        )
 
         return attrs
     
@@ -2892,3 +2611,64 @@ class RetourVenteProduitSerializer(serializers.Serializer):
 
 
 
+# ============================================================
+# LISTE COMMUNE — FACTURES ET PRESTATIONS
+# ============================================================
+
+class OperationAPayerSerializer(serializers.Serializer):
+
+    id = serializers.IntegerField()
+
+    type_operation = serializers.ChoiceField(
+        choices=[
+            "facture",
+            "prestation",
+        ],
+    )
+
+    numero_operation = serializers.CharField()
+
+    numero_facture = serializers.CharField(
+        allow_null=True,
+    )
+
+    numero_prestation = serializers.CharField(
+        allow_null=True,
+    )
+
+    vente_id = serializers.IntegerField()
+
+    facture_uuid = serializers.UUIDField(
+        allow_null=True,
+    )
+
+    client = serializers.DictField(
+        allow_null=True,
+    )
+
+    bijouterie = serializers.DictField()
+
+    montant_total = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+    )
+
+    total_paye = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+    )
+
+    reste_a_payer = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+    )
+
+    status = serializers.ChoiceField(
+        choices=[
+            "non_paye",
+            "partiel",
+            "paye",
+        ],
+    )
+
+    date_creation = serializers.DateTimeField()

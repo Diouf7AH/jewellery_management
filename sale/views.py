@@ -8,11 +8,15 @@ from io import BytesIO
 from uuid import UUID
 
 from django.core.paginator import EmptyPage, Paginator
-from django.db.models import (DecimalField, Exists, OuterRef, Prefetch, Q,
+from django.db.models import (DecimalField, Exists, F, OuterRef, Prefetch, Q,
                               Subquery, Sum, Value, prefetch_related_objects)
+from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
+from drf_yasg import openapi
+from drf_yasg.utils import swagger_auto_schema
 from rest_framework import generics, status
 from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -20,9 +24,15 @@ from rest_framework.views import APIView
 
 from backend.bijouteries import (get_user_bijouteries,
                                  user_has_bijouterie_access)
+from backend.pagination import OperationPaiementPagination
 from backend.permissions import (ALLOWED_PAYMENT_ROLES, CanCreateSale,
-                                 CanProcessInvoicePayment)
-from sale.models import Vente, VenteAutre, VenteProduit
+                                 CanProcessInvoicePayment,
+                                 CanViewPaymentOperations)
+from backend.roles import (ROLE_ADMIN, ROLE_CASHIER, ROLE_MANAGER, ROLE_VENDOR,
+                           get_role_name)
+from sale.models import Facture, PaiementLigne, Vente, VenteAutre, VenteProduit
+from sale.serializers import OperationAPayerSerializer
+from sale.services.paiement_service import effectuer_paiement_vente
 from staff.models import Manager
 from store.models import Bijouterie
 
@@ -913,6 +923,7 @@ class VenteProduitCreateView(APIView):
 
         facture_response = {
             "facture_id": facture.pk,
+            "uuid": str(facture.uuid),
             "numero_facture": facture.numero_facture,
             "type_facture": facture.type_facture,
             "status_facture": facture.status,
@@ -1023,7 +1034,7 @@ class PrestationCreateAPIView(APIView):
                 description="Accès refusé."
             ),
         },
-        tags=["Prestations"],
+        tags=["Gestion des prestations"],
     )
     @transaction.atomic
     def post(self, request):
@@ -1330,7 +1341,7 @@ class PrestationListAPIView(generics.ListAPIView):
                 description="Accès refusé."
             ),
         },
-        tags=["Prestations"],
+        tags=["Gestion des prestations"],
     )
     def get(self, request, *args, **kwargs):
         return super().get(request, *args, **kwargs)
@@ -1778,7 +1789,6 @@ class PaiementPrestationAPIView(APIView):
             "- Dépôt client indisponible tant que "
             "le service de débit n'est pas raccordé."
         ),
-        tags=["Prestations"],
         request_body=PaiementPrestationSerializer,
         responses={
             201: openapi.Response(
@@ -1848,6 +1858,7 @@ class PaiementPrestationAPIView(APIView):
             401: "Authentification requise.",
             403: "Accès interdit.",
         },
+        tags=["Gestion des prestations"],
     )
     @transaction.atomic
     def post(self, request):
@@ -2151,922 +2162,6 @@ class PaiementPrestationAPIView(APIView):
             status=status.HTTP_201_CREATED,
         )
         
-
-# class VenteListAPIView(APIView):
-#     """
-#     Liste générale et paginée des ventes Rio-Gold.
-
-#     TYPES DE VENTES
-#     ----------------
-#     - tous : toutes les ventes.
-#     - bijoux : bijoux uniquement.
-#     - mixte : bijoux + prestations.
-#     - prestations : prestations uniquement.
-
-#     PÉRIODES
-#     --------
-#     - jour : journée en cours.
-#     - semaine : semaine en cours.
-#     - mois : mois en cours.
-#     - annee : année en cours.
-
-#     ACCÈS
-#     -----
-#     - Admin : toutes les bijouteries.
-#     - Manager : ses bijouteries.
-#     - Cashier : toutes les ventes de sa bijouterie.
-#     - Vendor : ses propres ventes dans sa bijouterie.
-#     - Buyer : interdit.
-#     """
-
-#     permission_classes = [IsAuthenticated]
-
-#     http_method_names = ["get", "head", "options"]
-
-#     DEFAULT_PAGE_SIZE = 20
-#     MAX_PAGE_SIZE = 100
-
-#     # =====================================================
-#     # PÉRIODES
-#     # =====================================================
-
-#     PERIODE_JOUR = "jour"
-#     PERIODE_SEMAINE = "semaine"
-#     PERIODE_MOIS = "mois"
-#     PERIODE_ANNEE = "annee"
-
-#     PERIODES_AUTORISEES = {
-#         PERIODE_JOUR,
-#         PERIODE_SEMAINE,
-#         PERIODE_MOIS,
-#         PERIODE_ANNEE,
-#     }
-
-#     # =====================================================
-#     # TYPES DE VENTES
-#     # =====================================================
-
-#     TYPE_TOUS = "tous"
-#     TYPE_BIJOUX = "bijoux"
-#     TYPE_MIXTE = "mixte"
-#     TYPE_PRESTATIONS = "prestations"
-
-#     TYPES_VENTES_AUTORISES = {
-#         TYPE_TOUS,
-#         TYPE_BIJOUX,
-#         TYPE_MIXTE,
-#         TYPE_PRESTATIONS,
-#     }
-
-#     # =====================================================
-#     # HELPERS
-#     # =====================================================
-
-#     @staticmethod
-#     def parse_positive_int(value, default=None):
-#         """
-#         Convertit une valeur en entier strictement positif.
-#         """
-
-#         if value in (None, ""):
-#             return default
-
-#         try:
-#             value = int(value)
-
-#         except (TypeError, ValueError):
-#             return None
-
-#         return value if value > 0 else None
-
-#     @classmethod
-#     def get_period_dates(cls, periode):
-#         """
-#         Retourne les dates de début et de fin
-#         de la période sélectionnée.
-#         """
-
-#         if settings.USE_TZ:
-#             today = timezone.localdate()
-#         else:
-#             today = timezone.now().date()
-
-#         # Journée en cours.
-#         if periode == cls.PERIODE_JOUR:
-
-#             date_debut = today
-#             date_fin = today
-
-#         # Semaine en cours : lundi à dimanche.
-#         elif periode == cls.PERIODE_SEMAINE:
-
-#             date_debut = today - timedelta(
-#                 days=today.weekday()
-#             )
-
-#             date_fin = date_debut + timedelta(days=6)
-
-#         # Mois en cours.
-#         elif periode == cls.PERIODE_MOIS:
-
-#             date_debut = today.replace(day=1)
-
-#             mois_suivant = (
-#                 date_debut + timedelta(days=32)
-#             ).replace(day=1)
-
-#             date_fin = mois_suivant - timedelta(days=1)
-
-#         # Année en cours.
-#         elif periode == cls.PERIODE_ANNEE:
-
-#             date_debut = today.replace(
-#                 month=1,
-#                 day=1,
-#             )
-
-#             date_fin = today.replace(
-#                 month=12,
-#                 day=31,
-#             )
-
-#         else:
-
-#             raise ValueError("Période invalide.")
-
-#         return date_debut, date_fin
-
-#     @staticmethod
-#     def get_datetime_bounds(date_debut, date_fin):
-#         """
-#         Construit les bornes datetime de la période.
-
-#         La borne de début est inclusive.
-#         La borne de fin est exclusive.
-
-#         Évite la conversion SQL created_at__date.
-#         """
-
-#         debut = datetime.combine(
-#             date_debut,
-#             time.min,
-#         )
-
-#         fin = datetime.combine(
-#             date_fin + timedelta(days=1),
-#             time.min,
-#         )
-
-#         if settings.USE_TZ:
-
-#             tz = timezone.get_current_timezone()
-
-#             debut = timezone.make_aware(
-#                 debut,
-#                 timezone=tz,
-#             )
-
-#             fin = timezone.make_aware(
-#                 fin,
-#                 timezone=tz,
-#             )
-
-#         return debut, fin
-
-#     # =====================================================
-#     # DOCUMENTATION SWAGGER
-#     # =====================================================
-
-#     @swagger_auto_schema(
-#         operation_id="liste_ventes_rio_gold",
-#         operation_summary="Lister toutes les ventes",
-#         operation_description="""
-#         Liste générale et paginée des ventes.
-
-#         TYPES DE VENTES
-#         ----------------
-#         - tous : toutes les ventes (par défaut).
-#         - bijoux : bijoux uniquement.
-#         - mixte : bijoux + prestations.
-#         - prestations : prestations uniquement.
-
-#         PÉRIODES
-#         --------
-#         - jour : journée en cours (par défaut).
-#         - semaine : semaine en cours.
-#         - mois : mois en cours.
-#         - annee : année en cours.
-
-#         ACCÈS
-#         -----
-#         - Admin : toutes les bijouteries.
-#         - Manager : ses bijouteries.
-#         - Cashier : toutes les ventes de sa bijouterie.
-#         - Vendor : uniquement ses propres ventes.
-#         - Buyer : interdit.
-
-#         Les prestations seules sont incluses,
-#         même lorsqu'elles ne possèdent pas de facture.
-
-#         Le filtre status_facture concerne uniquement
-#         les ventes possédant une facture.
-#         """,
-#         manual_parameters=[
-#             openapi.Parameter(
-#                 "periode",
-#                 openapi.IN_QUERY,
-#                 description="Période des ventes.",
-#                 type=openapi.TYPE_STRING,
-#                 enum=[
-#                     "jour",
-#                     "semaine",
-#                     "mois",
-#                     "annee",
-#                 ],
-#                 default="jour",
-#             ),
-#             openapi.Parameter(
-#                 "type_vente",
-#                 openapi.IN_QUERY,
-#                 description="Type de vente à afficher.",
-#                 type=openapi.TYPE_STRING,
-#                 enum=[
-#                     "tous",
-#                     "bijoux",
-#                     "mixte",
-#                     "prestations",
-#                 ],
-#                 default="tous",
-#             ),
-#             openapi.Parameter(
-#                 "bijouterie_id",
-#                 openapi.IN_QUERY,
-#                 description=(
-#                     "Filtrer par bijouterie autorisée."
-#                 ),
-#                 type=openapi.TYPE_INTEGER,
-#             ),
-#             openapi.Parameter(
-#                 "numero_vente",
-#                 openapi.IN_QUERY,
-#                 description=(
-#                     "Recherche par numéro de vente."
-#                 ),
-#                 type=openapi.TYPE_STRING,
-#             ),
-#             openapi.Parameter(
-#                 "client_q",
-#                 openapi.IN_QUERY,
-#                 description=(
-#                     "Recherche par nom, prénom "
-#                     "ou téléphone du client."
-#                 ),
-#                 type=openapi.TYPE_STRING,
-#             ),
-#             openapi.Parameter(
-#                 "vendor_id",
-#                 openapi.IN_QUERY,
-#                 description="Filtrer par vendeur.",
-#                 type=openapi.TYPE_INTEGER,
-#             ),
-#             openapi.Parameter(
-#                 "status_facture",
-#                 openapi.IN_QUERY,
-#                 description=(
-#                     "Statut de la facture. "
-#                     "Ne concerne pas les prestations seules."
-#                 ),
-#                 type=openapi.TYPE_STRING,
-#                 enum=[
-#                     "non_paye",
-#                     "partiel",
-#                     "paye",
-#                 ],
-#             ),
-#             openapi.Parameter(
-#                 "page",
-#                 openapi.IN_QUERY,
-#                 description="Numéro de page.",
-#                 type=openapi.TYPE_INTEGER,
-#                 default=1,
-#             ),
-#             openapi.Parameter(
-#                 "page_size",
-#                 openapi.IN_QUERY,
-#                 description=(
-#                     "Nombre de ventes par page. "
-#                     "Maximum : 100."
-#                 ),
-#                 type=openapi.TYPE_INTEGER,
-#                 default=20,
-#             ),
-#         ],
-#         responses={
-#             200: "Liste paginée des ventes.",
-#             400: "Paramètres invalides.",
-#             401: "Authentification requise.",
-#             403: "Accès refusé.",
-#             404: "Page introuvable.",
-#         },
-#         tags=["Ventes"],
-#     )
-#     def get(self, request):
-
-#         # =================================================
-#         # 1. UTILISATEUR ET RÔLE
-#         # =================================================
-
-#         user = request.user
-
-#         role = (
-#             get_role_name(user) or ""
-#         ).lower().strip()
-
-#         allowed_roles = {
-#             ROLE_ADMIN,
-#             ROLE_MANAGER,
-#             ROLE_VENDOR,
-#             ROLE_CASHIER,
-#         }
-
-#         if role not in allowed_roles:
-
-#             return error_response(
-#                 code="SALE_LIST_ACCESS_DENIED",
-#                 message="Accès refusé.",
-#                 status_code=status.HTTP_403_FORBIDDEN,
-#             )
-
-#         if not user.is_active:
-
-#             return error_response(
-#                 code="INACTIVE_USER",
-#                 message="Compte utilisateur désactivé.",
-#                 status_code=status.HTTP_403_FORBIDDEN,
-#             )
-
-#         # =================================================
-#         # 2. INITIALISATION DES PROFILS
-#         # =================================================
-
-#         manager = None
-#         vendor = None
-#         cashier = None
-
-#         # =================================================
-#         # 3. VÉRIFICATION DU MANAGER
-#         # =================================================
-
-#         if role == ROLE_MANAGER:
-
-#             manager = getattr(
-#                 user,
-#                 "staff_manager_profile",
-#                 None,
-#             )
-
-#             if not (
-#                 manager
-#                 and manager.is_active_staff
-#             ):
-
-#                 return error_response(
-#                     code="INVALID_MANAGER_PROFILE",
-#                     message=(
-#                         "Profil manager introuvable "
-#                         "ou désactivé."
-#                     ),
-#                     status_code=status.HTTP_403_FORBIDDEN,
-#                 )
-
-#         # =================================================
-#         # 4. VÉRIFICATION DU VENDEUR
-#         # =================================================
-
-#         elif role == ROLE_VENDOR:
-
-#             vendor = getattr(
-#                 user,
-#                 "staff_vendor_profile",
-#                 None,
-#             )
-
-#             if not (
-#                 vendor
-#                 and vendor.is_active_staff
-#                 and vendor.bijouterie_id
-#             ):
-
-#                 return error_response(
-#                     code="INVALID_VENDOR_PROFILE",
-#                     message=(
-#                         "Profil vendeur introuvable, "
-#                         "désactivé ou sans bijouterie."
-#                     ),
-#                     status_code=status.HTTP_403_FORBIDDEN,
-#                 )
-
-#         # =================================================
-#         # 5. VÉRIFICATION DU CAISSIER
-#         # =================================================
-
-#         elif role == ROLE_CASHIER:
-
-#             cashier = getattr(
-#                 user,
-#                 "staff_cashier_profile",
-#                 None,
-#             )
-
-#             if not (
-#                 cashier
-#                 and cashier.is_active_staff
-#                 and cashier.bijouterie_id
-#             ):
-
-#                 return error_response(
-#                     code="INVALID_CASHIER_PROFILE",
-#                     message=(
-#                         "Profil caissier introuvable, "
-#                         "désactivé ou sans bijouterie."
-#                     ),
-#                     status_code=status.HTTP_403_FORBIDDEN,
-#                 )
-
-#         # =================================================
-#         # 6. QUERYSET PRINCIPAL
-#         # =================================================
-
-#         # Toutes les ventes sont incluses :
-#         # - Bijoux uniquement.
-#         # - Bijoux + prestations.
-#         # - Prestations uniquement.
-
-#         qs = (
-#             Vente.objects
-
-#             .select_related(
-#                 "client",
-#                 "vendor",
-#                 "vendor__user",
-#                 "bijouterie",
-#                 "facture_vente",
-#             )
-
-#             .prefetch_related(
-#                 "lignes",
-#                 "lignes__produit_line",
-#                 "lignes__produit_line__produit",
-#                 "lignes__produit_line__lot",
-#                 "lignes__vendor",
-#                 "lignes__vendor__user",
-#                 "autres",
-#             )
-
-#             .order_by(
-#                 "-created_at",
-#                 "-id",
-#             )
-#         )
-
-#         # =================================================
-#         # 7. FILTRAGE SELON LE RÔLE
-#         # =================================================
-
-#         if role == ROLE_ADMIN:
-
-#             # Toutes les ventes de toutes les bijouteries.
-#             pass
-
-#         elif role == ROLE_MANAGER:
-
-#             # Toutes les ventes de ses bijouteries.
-#             qs = qs.filter(
-#                 bijouterie_id__in=(
-#                     manager.bijouteries.values_list(
-#                         "pk",
-#                         flat=True,
-#                     )
-#                 )
-#             )
-
-#         elif role == ROLE_CASHIER:
-
-#             # Toutes les ventes de sa bijouterie.
-#             qs = qs.filter(
-#                 bijouterie_id=cashier.bijouterie_id,
-#             )
-
-#         elif role == ROLE_VENDOR:
-
-#             # Uniquement ses propres ventes
-#             # dans sa bijouterie.
-#             qs = qs.filter(
-#                 bijouterie_id=vendor.bijouterie_id,
-#                 vendor_id=vendor.pk,
-#             )
-
-#         else:
-
-#             qs = qs.none()
-
-#         # =================================================
-#         # 8. FILTRE BIJOUTERIE
-#         # =================================================
-
-#         bijouterie_id_raw = request.query_params.get(
-#             "bijouterie_id"
-#         )
-
-#         if bijouterie_id_raw not in (None, ""):
-
-#             bijouterie_id = self.parse_positive_int(
-#                 bijouterie_id_raw
-#             )
-
-#             if bijouterie_id is None:
-
-#                 return error_response(
-#                     code="INVALID_BIJOUTERIE_ID",
-#                     message=(
-#                         "bijouterie_id doit être "
-#                         "un entier positif."
-#                     ),
-#                     status_code=status.HTTP_400_BAD_REQUEST,
-#                 )
-
-#             # Vérifier les droits du manager.
-#             if role == ROLE_MANAGER:
-
-#                 if not manager.bijouteries.filter(
-#                     pk=bijouterie_id
-#                 ).exists():
-
-#                     return error_response(
-#                         code="BIJOUTERIE_ACCESS_DENIED",
-#                         message="Bijouterie non autorisée.",
-#                         status_code=status.HTTP_403_FORBIDDEN,
-#                     )
-
-#             # Vérifier les droits du vendeur.
-#             elif role == ROLE_VENDOR:
-
-#                 if bijouterie_id != vendor.bijouterie_id:
-
-#                     return error_response(
-#                         code="BIJOUTERIE_ACCESS_DENIED",
-#                         message="Bijouterie non autorisée.",
-#                         status_code=status.HTTP_403_FORBIDDEN,
-#                     )
-
-#             # Vérifier les droits du caissier.
-#             elif role == ROLE_CASHIER:
-
-#                 if bijouterie_id != cashier.bijouterie_id:
-
-#                     return error_response(
-#                         code="BIJOUTERIE_ACCESS_DENIED",
-#                         message="Bijouterie non autorisée.",
-#                         status_code=status.HTTP_403_FORBIDDEN,
-#                     )
-
-#             qs = qs.filter(
-#                 bijouterie_id=bijouterie_id
-#             )
-
-#         # =================================================
-#         # 9. FILTRE PÉRIODE
-#         # =================================================
-
-#         periode = (
-#             request.query_params.get(
-#                 "periode",
-#                 self.PERIODE_JOUR,
-#             ) or self.PERIODE_JOUR
-#         ).strip().lower()
-
-#         if periode not in self.PERIODES_AUTORISEES:
-
-#             return error_response(
-#                 code="INVALID_PERIOD",
-#                 message=(
-#                     "La période doit être : "
-#                     "jour, semaine, mois ou annee."
-#                 ),
-#                 status_code=status.HTTP_400_BAD_REQUEST,
-#             )
-
-#         date_debut, date_fin = self.get_period_dates(
-#             periode
-#         )
-
-#         debut, fin = self.get_datetime_bounds(
-#             date_debut,
-#             date_fin,
-#         )
-
-#         qs = qs.filter(
-#             created_at__gte=debut,
-#             created_at__lt=fin,
-#         )
-
-#         # =================================================
-#         # 10. FILTRE TYPE DE VENTE
-#         # =================================================
-
-#         type_vente = (
-#             request.query_params.get(
-#                 "type_vente",
-#                 self.TYPE_TOUS,
-#             ) or self.TYPE_TOUS
-#         ).strip().lower()
-
-#         if type_vente not in self.TYPES_VENTES_AUTORISES:
-
-#             return error_response(
-#                 code="INVALID_SALE_TYPE",
-#                 message=(
-#                     "Le type de vente doit être : "
-#                     "tous, bijoux, mixte ou prestations."
-#                 ),
-#                 status_code=status.HTTP_400_BAD_REQUEST,
-#             )
-
-#         bijoux = VenteProduit.objects.filter(
-#             vente_id=OuterRef("pk")
-#         )
-
-#         prestations = VenteAutre.objects.filter(
-#             vente_id=OuterRef("pk")
-#         )
-
-#         # Bijoux uniquement.
-#         if type_vente == self.TYPE_BIJOUX:
-
-#             qs = qs.filter(
-#                 Exists(bijoux),
-#                 ~Exists(prestations),
-#             )
-
-#         # Bijoux + prestations.
-#         elif type_vente == self.TYPE_MIXTE:
-
-#             qs = qs.filter(
-#                 Exists(bijoux),
-#                 Exists(prestations),
-#             )
-
-#         # Prestations uniquement.
-#         elif type_vente == self.TYPE_PRESTATIONS:
-
-#             qs = qs.filter(
-#                 ~Exists(bijoux),
-#                 Exists(prestations),
-#             )
-
-#         # TYPE_TOUS :
-#         # Aucun filtre supplémentaire.
-
-#         # =================================================
-#         # 11. RECHERCHE PAR NUMÉRO DE VENTE
-#         # =================================================
-
-#         numero_vente = (
-#             request.query_params.get(
-#                 "numero_vente",
-#                 "",
-#             ) or ""
-#         ).strip()
-
-#         if numero_vente:
-
-#             qs = qs.filter(
-#                 numero_vente__icontains=numero_vente
-#             )
-
-#         # =================================================
-#         # 12. RECHERCHE CLIENT
-#         # =================================================
-
-#         client_q = (
-#             request.query_params.get(
-#                 "client_q",
-#                 "",
-#             ) or ""
-#         ).strip()
-
-#         if client_q:
-
-#             qs = qs.filter(
-#                 Q(client__nom__icontains=client_q)
-#                 | Q(client__prenom__icontains=client_q)
-#                 | Q(client__telephone__icontains=client_q)
-#             )
-
-#         # =================================================
-#         # 13. FILTRE VENDEUR
-#         # =================================================
-
-#         vendor_id_raw = request.query_params.get(
-#             "vendor_id"
-#         )
-
-#         if vendor_id_raw not in (None, ""):
-
-#             vendor_id = self.parse_positive_int(
-#                 vendor_id_raw
-#             )
-
-#             if vendor_id is None:
-
-#                 return error_response(
-#                     code="INVALID_VENDOR_ID",
-#                     message=(
-#                         "vendor_id doit être "
-#                         "un entier positif."
-#                     ),
-#                     status_code=status.HTTP_400_BAD_REQUEST,
-#                 )
-
-#             if (
-#                 role == ROLE_VENDOR
-#                 and vendor_id != vendor.pk
-#             ):
-
-#                 return error_response(
-#                     code="VENDOR_SCOPE_FORBIDDEN",
-#                     message=(
-#                         "Un vendeur ne peut consulter "
-#                         "que ses propres ventes."
-#                     ),
-#                     status_code=status.HTTP_403_FORBIDDEN,
-#                 )
-
-#             qs = qs.filter(
-#                 vendor_id=vendor_id
-#             )
-
-#         # =================================================
-#         # 14. FILTRE STATUT FACTURE
-#         # =================================================
-
-#         status_facture = (
-#             request.query_params.get(
-#                 "status_facture",
-#                 "",
-#             ) or ""
-#         ).strip().lower()
-
-#         allowed_invoice_statuses = {
-#             Facture.STAT_NON_PAYE,
-#             Facture.STAT_PARTIEL,
-#             Facture.STAT_PAYE,
-#         }
-
-#         if status_facture:
-
-#             if status_facture not in allowed_invoice_statuses:
-
-#                 return error_response(
-#                     code="INVALID_INVOICE_STATUS",
-#                     message=(
-#                         "Utiliser non_paye, "
-#                         "partiel ou paye."
-#                     ),
-#                     status_code=status.HTTP_400_BAD_REQUEST,
-#                 )
-
-#             # Ce filtre ne concerne que les ventes
-#             # possédant une facture.
-#             qs = qs.filter(
-#                 facture_vente__status=status_facture
-#             )
-
-#         # =================================================
-#         # 15. PAGINATION
-#         # =================================================
-
-#         page = self.parse_positive_int(
-#             request.query_params.get("page"),
-#             default=1,
-#         )
-
-#         page_size = self.parse_positive_int(
-#             request.query_params.get("page_size"),
-#             default=self.DEFAULT_PAGE_SIZE,
-#         )
-
-#         if page is None:
-
-#             return error_response(
-#                 code="INVALID_PAGE",
-#                 message=(
-#                     "page doit être un entier positif."
-#                 ),
-#                 status_code=status.HTTP_400_BAD_REQUEST,
-#             )
-
-#         if page_size is None:
-
-#             return error_response(
-#                 code="INVALID_PAGE_SIZE",
-#                 message=(
-#                     "page_size doit être "
-#                     "un entier positif."
-#                 ),
-#                 status_code=status.HTTP_400_BAD_REQUEST,
-#             )
-
-#         page_size = min(
-#             page_size,
-#             self.MAX_PAGE_SIZE,
-#         )
-
-#         paginator = Paginator(
-#             qs,
-#             page_size,
-#         )
-
-#         # =================================================
-#         # 16. AUCUN RÉSULTAT
-#         # =================================================
-
-#         if paginator.count == 0:
-
-#             if page != 1:
-
-#                 return error_response(
-#                     code="PAGE_NOT_FOUND",
-#                     message=(
-#                         "La page demandée n'existe pas."
-#                     ),
-#                     status_code=status.HTTP_404_NOT_FOUND,
-#                 )
-
-#             return Response(
-#                 {
-#                     "count": 0,
-#                     "page": 1,
-#                     "page_size": page_size,
-#                     "num_pages": 0,
-#                     "periode": periode,
-#                     "type_vente": type_vente,
-#                     "date_debut": date_debut.isoformat(),
-#                     "date_fin": date_fin.isoformat(),
-#                     "results": [],
-#                 },
-#                 status=status.HTTP_200_OK,
-#             )
-
-#         # =================================================
-#         # 17. PAGE DEMANDÉE
-#         # =================================================
-
-#         try:
-
-#             page_obj = paginator.page(page)
-
-#         except EmptyPage:
-
-#             return error_response(
-#                 code="PAGE_NOT_FOUND",
-#                 message=(
-#                     "La page demandée n'existe pas."
-#                 ),
-#                 status_code=status.HTTP_404_NOT_FOUND,
-#             )
-
-#         # =================================================
-#         # 18. SERIALIZATION
-#         # =================================================
-
-#         serializer = VenteListSerializer(
-#             page_obj.object_list,
-#             many=True,
-#             context={
-#                 "request": request,
-#             },
-#         )
-
-#         # =================================================
-#         # 19. RÉPONSE FINALE
-#         # =================================================
-
-#         return Response(
-#             {
-#                 "count": paginator.count,
-#                 "page": page_obj.number,
-#                 "page_size": page_size,
-#                 "num_pages": paginator.num_pages,
-#                 "periode": periode,
-#                 "type_vente": type_vente,
-#                 "date_debut": date_debut.isoformat(),
-#                 "date_fin": date_fin.isoformat(),
-#                 "results": serializer.data,
-#             },
-#             status=status.HTTP_200_OK,
-#         )
-
 
 class VenteListAPIView(APIView):
     """
@@ -3876,7 +2971,7 @@ class ListFacturesAPayerView(APIView):
             400: "Filtre invalide",
             403: "Accès refusé",
         },
-        tags=["Factures"],
+        tags=["Gestion des paiements"],
     )
     def get(self, request):
 
@@ -4338,7 +3433,7 @@ class ListFacturePayeesView(APIView):
             400: "Filtre invalide",
             403: "Accès refusé",
         },
-        tags=["Factures"],
+        tags=["Gestion des paiements"],
     )
     def get(self, request):
 
@@ -4753,948 +3848,2026 @@ class ListFacturePayeesView(APIView):
         )
         
 
-# class PaiementFactureMultiModeView(APIView):
-#     """
-#     Encaissement multimode d'une facture Rio-Gold.
-
-#     - Manager ou caissier autorisé.
-#     - Vérification de la bijouterie.
-#     - Paiement partiel ou intégral.
-#     - Un mode une seule fois par requête.
-#     - Référence obligatoire selon le mode.
-#     - Compte dépôt recherché par client.telephone.
-#     - Client du dépôt récupéré automatiquement.
-#     - Retrait dépôt et paiement sous transaction.
-#     - Stock consommé après paiement intégral.
-#     - Conversion proforma en facture définitive.
-#     - Génération du hash, QR et PDF.
-#     """
-
-#     permission_classes = [
-#         IsAuthenticated,
-#         CanProcessInvoicePayment,
-#     ]
-
-#     @staticmethod
-#     def _validation_error_detail(exc):
-#         if hasattr(exc, "message_dict"):
-#             return exc.message_dict
-
-#         if hasattr(exc, "messages"):
-#             return exc.messages
-
-#         if hasattr(exc, "detail"):
-#             return exc.detail
-
-#         return str(exc)
-
-#     @swagger_auto_schema(
-#         operation_summary="Paiement facture multimode",
-#         operation_description=(
-#             "Paiement partiel ou intégral d'une facture "
-#             "par un manager ou un caissier. "
-#             "Le compte dépôt est recherché avec "
-#             "client.telephone. "
-#             "Les références des retraits sont générées "
-#             "automatiquement. La facture définitive "
-#             "et la consommation du stock interviennent "
-#             "après paiement intégral."
-#         ),
-#         request_body=PaiementMultiModeSerializer,
-#         responses={
-#             201: "Paiement effectué avec succès.",
-#             400: "Données invalides ou solde insuffisant.",
-#             403: "Accès refusé.",
-#             404: "Facture ou compte dépôt introuvable.",
-#         },
-#         tags=["Paiements"],
-#     )
-#     @transaction.atomic
-#     def post(self, request):
-
-#         # ============================================================
-#         # 1. AUTORISATION
-#         # ============================================================
-
-#         user = request.user
-
-#         role = (
-#             get_role_name(user) or ""
-#         ).lower().strip()
-
-#         if role not in ALLOWED_PAYMENT_ROLES:
-
-#             return error_response(
-#                 code="ROLE_NOT_ALLOWED",
-#                 message=(
-#                     "Seuls les administrateurs, "
-#                     "managers et caissiers peuvent "
-#                     "effectuer un paiement."
-#                 ),
-#                 status_code=status.HTTP_403_FORBIDDEN,
-#             )
-
-#         # ====================================================
-#         # 2. VALIDATION DU JSON
-#         # ====================================================
-
-#         serializer = PaiementMultiModeSerializer(
-#             data=request.data,
-#             context={"request": request},
-#         )
-
-#         serializer.is_valid(raise_exception=True)
-
-#         data = serializer.validated_data
-
-#         numero_facture = data["numero_facture"]
-#         client_data = data.get("client") or {}
-#         lignes_data = data["lignes"]
-
-#         total_paiement = data["total_paiement"]
-
-#         telephone_client = str(
-#             client_data.get("telephone") or ""
-#         ).strip()
-
-#         # ====================================================
-#         # 3. VERROUILLAGE DE LA FACTURE
-#         # ====================================================
-
-#         facture = (
-#             Facture.objects
-#             .select_for_update()
-#             .select_related(
-#                 "vente",
-#                 "vente__client",
-#                 "vente__vendor",
-#                 "bijouterie",
-#             )
-#             .filter(
-#                 numero_facture__iexact=numero_facture
-#             )
-#             .first()
-#         )
-
-#         if facture is None:
-#             return error_response(
-#                 code="FACTURE_NOT_FOUND",
-#                 message="Facture introuvable.",
-#                 status_code=status.HTTP_404_NOT_FOUND,
-#             )
-
-#         # ====================================================
-#         # 4. ACCÈS À LA BIJOUTERIE
-#         # ====================================================
-
-#         if not user_can_access_bijouterie(
-#             user,
-#             facture.bijouterie,
-#         ):
-#             return error_response(
-#                 code="FACTURE_OUT_OF_SCOPE",
-#                 message=(
-#                     "Vous n'avez pas accès à la "
-#                     "bijouterie de cette facture."
-#                 ),
-#                 status_code=status.HTTP_403_FORBIDDEN,
-#             )
-
-#         # ====================================================
-#         # 5. FACTURE PAYABLE
-#         # ====================================================
-
-#         try:
-#             validate_facture_payable(facture)
-
-#         except DjangoValidationError as exc:
-#             return error_response(
-#                 code="FACTURE_NOT_PAYABLE",
-#                 message=(
-#                     "Cette facture ne peut pas "
-#                     "être encaissée."
-#                 ),
-#                 details=self._validation_error_detail(exc),
-#             )
-
-#         if facture.status == Facture.STAT_PAYE:
-#             return error_response(
-#                 code="FACTURE_ALREADY_PAID",
-#                 message="Cette facture est déjà payée.",
-#             )
-
-#         vente = facture.vente
-
-#         if vente is None:
-#             return error_response(
-#                 code="SALE_NOT_FOUND",
-#                 message="Aucune vente liée à la facture.",
-#             )
-
-#         if vente.bijouterie_id != facture.bijouterie_id:
-#             return error_response(
-#                 code="SALE_SHOP_MISMATCH",
-#                 message=(
-#                     "La vente et la facture "
-#                     "n'appartiennent pas à la "
-#                     "même bijouterie."
-#                 ),
-#             )
-
-#         if not VenteProduit.objects.filter(
-#             vente_id=vente.pk
-#         ).exists():
-#             return error_response(
-#                 code="SALE_WITHOUT_JEWELRY",
-#                 message=(
-#                     "Le paiement par facture est réservé "
-#                     "aux ventes contenant des bijoux."
-#                 ),
-#             )
-
-#         reste_a_payer = Decimal(
-#             str(facture.reste_a_payer or "0.00")
-#         )
-
-#         if reste_a_payer <= Decimal("0.00"):
-#             return error_response(
-#                 code="NOTHING_TO_PAY",
-#                 message="Aucun montant ne reste à payer.",
-#             )
-
-#         # ====================================================
-#         # 6. PROFIL CAISSIER
-#         # ====================================================
-
-#         cashier = None
-
-#         if role == ROLE_CASHIER:
-
-#             cashier = (
-#                 Cashier.objects
-#                 .select_related("bijouterie", "user")
-#                 .filter(
-#                     user=user,
-#                     verifie=True,
-#                 )
-#                 .first()
-#             )
-
-#             if cashier is None:
-#                 return error_response(
-#                     code="CASHIER_PROFILE_INVALID",
-#                     message=(
-#                         "Profil caissier introuvable "
-#                         "ou désactivé."
-#                     ),
-#                     status_code=status.HTTP_403_FORBIDDEN,
-#                 )
-
-#             if cashier.bijouterie_id != facture.bijouterie_id:
-#                 return error_response(
-#                     code="CASHIER_OUT_OF_SCOPE",
-#                     message=(
-#                         "Cette facture n'appartient pas "
-#                         "à la bijouterie du caissier."
-#                     ),
-#                     status_code=status.HTTP_403_FORBIDDEN,
-#                 )
-
-#         # ====================================================
-#         # 7. CONTRÔLE DES LIGNES APRÈS VERROUILLAGE
-#         # ====================================================
-
-#         normalized_lignes = []
-#         modes_utilises = set()
-#         total_verifie = Decimal("0.00")
-
-#         # Recherche et verrouillage du compte dépôt
-#         # uniquement si une ligne utilise ce mode.
-#         compte_depot = None
-
-#         for index, item in enumerate(
-#             lignes_data,
-#             start=1,
-#         ):
-
-#             mode_code = str(
-#                 item["mode"]
-#             ).lower().strip()
-
-#             montant = Decimal(
-#                 str(item["montant"])
-#             )
-
-#             reference = item.get("reference")
-
-#             if mode_code in modes_utilises:
-#                 return error_response(
-#                     code="DUPLICATE_PAYMENT_MODE",
-#                     message=(
-#                         f"Le mode '{mode_code}' "
-#                         "apparaît plusieurs fois."
-#                     ),
-#                 )
-
-#             modes_utilises.add(mode_code)
-
-#             mode_obj = (
-#                 ModePaiement.objects
-#                 .filter(
-#                     code__iexact=mode_code,
-#                     active=True,
-#                 )
-#                 .first()
-#             )
-
-#             if mode_obj is None:
-#                 return error_response(
-#                     code="INVALID_PAYMENT_MODE",
-#                     message=(
-#                         f"Mode invalide ou inactif : "
-#                         f"{mode_code}."
-#                     ),
-#                 )
-
-#             if montant <= Decimal("0.00"):
-#                 return error_response(
-#                     code="INVALID_AMOUNT",
-#                     message=(
-#                         f"Montant invalide "
-#                         f"à la ligne {index}."
-#                     ),
-#                 )
-
-#             # ================================================
-#             # 7.1. RÉFÉRENCE DES MODES ORDINAIRES
-#             # ================================================
-
-#             if not mode_obj.est_mode_depot:
-
-#                 if (
-#                     mode_obj.necessite_reference
-#                     and not reference
-#                 ):
-#                     return error_response(
-#                         code="PAYMENT_REFERENCE_REQUIRED",
-#                         message=(
-#                             "Une référence est obligatoire "
-#                             f"pour le mode '{mode_obj.nom}'."
-#                         ),
-#                     )
-
-#                 compte = None
-
-#             # ================================================
-#             # 7.2. COMPTE DÉPÔT PAR TÉLÉPHONE
-#             # ================================================
-
-#             else:
-
-#                 if reference:
-#                     return error_response(
-#                         code="DEPOT_REFERENCE_NOT_ALLOWED",
-#                         message=(
-#                             "La référence du compte dépôt "
-#                             "est générée automatiquement."
-#                         ),
-#                     )
-
-#                 if not telephone_client:
-#                     return error_response(
-#                         code="DEPOT_PHONE_REQUIRED",
-#                         message=(
-#                             "Le numéro de téléphone est "
-#                             "obligatoire pour le compte dépôt."
-#                         ),
-#                     )
-
-#                 if compte_depot is None:
-
-#                     comptes = list(
-#                         CompteDepot.objects
-#                         .select_for_update()
-#                         .select_related(
-#                             "client",
-#                             "client__bijouterie",
-#                         )
-#                         .filter(
-#                             client__telephone=telephone_client,
-#                             client__bijouterie_id=(
-#                                 facture.bijouterie_id
-#                             ),
-#                         )
-#                         .order_by("pk")[:2]
-#                     )
-
-#                     if not comptes:
-#                         return error_response(
-#                             code="DEPOT_ACCOUNT_NOT_FOUND",
-#                             message=(
-#                                 "Aucun compte dépôt trouvé "
-#                                 "pour ce numéro de téléphone."
-#                             ),
-#                             status_code=(
-#                                 status.HTTP_404_NOT_FOUND
-#                             ),
-#                         )
-
-#                     if len(comptes) > 1:
-#                         return error_response(
-#                             code="DEPOT_ACCOUNT_AMBIGUOUS",
-#                             message=(
-#                                 "Plusieurs comptes dépôts "
-#                                 "correspondent à ce numéro."
-#                             ),
-#                         )
-
-#                     compte_depot = comptes[0]
-
-#                 compte = compte_depot
-
-#                 if not compte.client_id:
-#                     return error_response(
-#                         code="DEPOT_ACCOUNT_WITHOUT_CLIENT",
-#                         message=(
-#                             "Le compte dépôt n'est associé "
-#                             "à aucun client."
-#                         ),
-#                     )
-
-#                 if (
-#                     compte.client.bijouterie_id
-#                     != facture.bijouterie_id
-#                 ):
-#                     return error_response(
-#                         code="DEPOT_ACCOUNT_OUT_OF_SCOPE",
-#                         message=(
-#                             "Le compte dépôt n'appartient "
-#                             "pas à cette bijouterie."
-#                         ),
-#                         status_code=(
-#                             status.HTTP_403_FORBIDDEN
-#                         ),
-#                     )
-
-#                 solde_disponible = Decimal(
-#                     str(compte.solde or "0.00")
-#                 )
-
-#                 if montant > solde_disponible:
-#                     return error_response(
-#                         code="SOLDE_COMPTE_DEPOT_INSUFFISANT",
-#                         message=(
-#                             "Solde du compte dépôt "
-#                             "insuffisant."
-#                         ),
-#                         details={
-#                             "solde_disponible": str(
-#                                 solde_disponible
-#                             ),
-#                             "montant_demande": str(montant),
-#                         },
-#                     )
-
-#             total_verifie += montant
-
-#             normalized_lignes.append({
-#                 "mode_obj": mode_obj,
-#                 "montant": montant,
-#                 "reference": reference,
-#                 "compte": compte,
-#             })
-
-#         # ====================================================
-#         # 8. CONTRÔLE DU MONTANT TOTAL
-#         # ====================================================
-
-#         if total_verifie != total_paiement:
-#             return error_response(
-#                 code="PAYMENT_TOTAL_MISMATCH",
-#                 message=(
-#                     "Le montant total validé est "
-#                     "incohérent."
-#                 ),
-#             )
-
-#         if total_paiement > reste_a_payer:
-#             return error_response(
-#                 code="PAYMENT_EXCEEDS_BALANCE",
-#                 message=(
-#                     "Le montant reçu dépasse "
-#                     "le reste à payer."
-#                 ),
-#                 details={
-#                     "reste_a_payer": str(reste_a_payer),
-#                     "montant_recu": str(total_paiement),
-#                     "depassement": str(
-#                         total_paiement - reste_a_payer
-#                     ),
-#                 },
-#             )
-
-#         # ====================================================
-#         # 9. IDENTIFICATION DU CLIENT
-#         # ====================================================
-
-#         client_existant = vente.client
-
-#         if compte_depot is not None:
-
-#             # Le compte dépôt détermine le titulaire.
-#             client = compte_depot.client
-
-#             if (
-#                 client_existant is not None
-#                 and client_existant.pk != client.pk
-#             ):
-#                 return error_response(
-#                     code="DEPOT_CLIENT_MISMATCH",
-#                     message=(
-#                         "Le compte dépôt n'appartient pas "
-#                         "au client de cette vente."
-#                     ),
-#                 )
-
-#             # Vérifier les informations éventuellement
-#             # transmises en plus du téléphone.
-
-#             nom_saisi = str(
-#                 client_data.get("nom") or ""
-#             ).strip()
-
-#             prenom_saisi = str(
-#                 client_data.get("prenom") or ""
-#             ).strip()
-
-#             if nom_saisi and (
-#                 nom_saisi.casefold()
-#                 != str(client.nom or "").strip().casefold()
-#             ):
-#                 return error_response(
-#                     code="DEPOT_CLIENT_MISMATCH",
-#                     message=(
-#                         "Le nom saisi ne correspond pas "
-#                         "au titulaire du compte dépôt."
-#                     ),
-#                 )
-
-#             if prenom_saisi and (
-#                 prenom_saisi.casefold()
-#                 != str(client.prenom or "").strip().casefold()
-#             ):
-#                 return error_response(
-#                     code="DEPOT_CLIENT_MISMATCH",
-#                     message=(
-#                         "Le prénom saisi ne correspond pas "
-#                         "au titulaire du compte dépôt."
-#                     ),
-#                 )
-
-#         else:
-
-#             # Paiement ordinaire :
-#             # conserver le client existant ou
-#             # créer/mettre à jour selon le service.
-
-#             if client_data:
-
-#                 try:
-#                     client = upsert_client_for_payment(
-#                         facture=facture,
-#                         client_data=client_data,
-#                     )
-
-#                 except DjangoValidationError as exc:
-#                     transaction.set_rollback(True)
-
-#                     return error_response(
-#                         code="CLIENT_INVALID",
-#                         message=(
-#                             "Informations client invalides."
-#                         ),
-#                         details=(
-#                             self._validation_error_detail(exc)
-#                         ),
-#                     )
-
-#             else:
-#                 client = client_existant
-
-#         # ====================================================
-#         # 9.1. VALIDATION FINALE DU CLIENT
-#         # ====================================================
-
-#         if client is None:
-#             transaction.set_rollback(True)
-
-#             return error_response(
-#                 code="CLIENT_REQUIRED",
-#                 message=(
-#                     "Le nom et le prénom du client "
-#                     "sont obligatoires au paiement."
-#                 ),
-#             )
-
-#         if (
-#             not str(client.nom or "").strip()
-#             or not str(client.prenom or "").strip()
-#         ):
-#             transaction.set_rollback(True)
-
-#             return error_response(
-#                 code="CLIENT_INCOMPLETE",
-#                 message=(
-#                     "Le nom et le prénom du client "
-#                     "doivent être renseignés."
-#                 ),
-#             )
-
-#         if vente.client_id != client.pk:
-#             vente.client = client
-#             vente.save(update_fields=["client"])
-
-#         # ====================================================
-#         # 10. CRÉATION DU PAIEMENT
-#         # ====================================================
-
-#         paiement = Paiement.objects.create(
-#             facture=facture,
-#             vente=vente,
-#             created_by=user,
-#             cashier=cashier,
-#         )
-
-#         lignes_creees = []
-
-#         # ====================================================
-#         # 11. CRÉATION DES LIGNES ET RETRAITS
-#         # ====================================================
-
-#         for item in normalized_lignes:
-
-#             mode_obj = item["mode_obj"]
-#             montant = item["montant"]
-#             reference = item["reference"]
-
-#             if mode_obj.est_mode_depot:
-
-#                 compte = item["compte"]
-
-#                 # Le compte a été verrouillé.
-#                 # Nouvelle lecture avant le retrait.
-#                 compte.refresh_from_db()
-
-#                 solde_actuel = Decimal(
-#                     str(compte.solde or "0.00")
-#                 )
-
-#                 if montant > solde_actuel:
-#                     transaction.set_rollback(True)
-
-#                     return error_response(
-#                         code="SOLDE_COMPTE_DEPOT_INSUFFISANT",
-#                         message=(
-#                             "Le solde du compte dépôt "
-#                             "est devenu insuffisant."
-#                         ),
-#                     )
-
-#                 # Référence interne unique au paiement.
-#                 reference_retrait = (
-#                     f"FACTURE-{facture.numero_facture}"
-#                     f"-PAIEMENT-{paiement.pk}"
-#                 )
-
-#                 try:
-#                     tx = effectuer_retrait(
-#                         compte_id=compte.pk,
-#                         montant=montant,
-#                         user=user,
-#                         reference=reference_retrait,
-#                         commentaire=(
-#                             "Paiement de la facture "
-#                             f"{facture.numero_facture}"
-#                         ),
-#                     )
-
-#                 except DjangoValidationError as exc:
-#                     transaction.set_rollback(True)
-
-#                     return error_response(
-#                         code="DEPOT_WITHDRAWAL_FAILED",
-#                         message=(
-#                             "Le retrait du compte dépôt "
-#                             "a échoué."
-#                         ),
-#                         details=(
-#                             self._validation_error_detail(exc)
-#                         ),
-#                     )
-
-#                 # Référence automatiquement générée
-#                 # et rattachée au retrait.
-#                 reference_depot = (
-#                     f"COMPTE_DEPOT-{tx.pk}"
-#                 )
-
-#                 ligne = PaiementLigne.objects.create(
-#                     paiement=paiement,
-#                     mode_paiement=mode_obj,
-#                     montant_paye=montant,
-#                     reference=reference_depot,
-#                     compte_depot=compte,
-#                     transaction_depot=tx,
-#                 )
-
-#                 transaction.on_commit(
-#                     lambda tx=tx: (
-#                         send_compte_depot_facture_notification(tx)
-#                     )
-#                 )
-
-#             else:
-
-#                 ligne = PaiementLigne.objects.create(
-#                     paiement=paiement,
-#                     mode_paiement=mode_obj,
-#                     montant_paye=montant,
-#                     reference=reference,
-#                 )
-
-#             lignes_creees.append(ligne)
-
-#         # ====================================================
-#         # 12. RECALCUL DU STATUT DE LA FACTURE
-#         # ====================================================
-
-#         Facture.recompute_facture_status(facture)
-
-#         facture.refresh_from_db()
-
-#         # ====================================================
-#         # 13. PROFORMA -> FACTURE DÉFINITIVE
-#         # ====================================================
-
-#         if (
-#             facture.type_facture == Facture.TYPE_PROFORMA
-#             and facture.status == Facture.STAT_PAYE
-#         ):
-#             facture.type_facture = Facture.TYPE_FACTURE
-
-#             facture.save(
-#                 update_fields=["type_facture"]
-#             )
-
-#         # ====================================================
-#         # 14. CONSOMMATION DU STOCK VENDEUR
-#         # ====================================================
-
-#         audit = {
-#             "created": 0,
-#             "already": 0,
-#             "lines_done": 0,
-#         }
-
-#         if (
-#             facture.status == Facture.STAT_PAYE
-#             and not facture.stock_consumed
-#         ):
-
-#             try:
-#                 audit = confirm_sale_out_from_vendor(
-#                     facture=facture,
-#                     by_user=user,
-#                 )
-
-#                 facture.refresh_from_db()
-
-#             except DjangoValidationError as exc:
-#                 transaction.set_rollback(True)
-
-#                 return error_response(
-#                     code="STOCK_CONSUMPTION_FAILED",
-#                     message=(
-#                         "La consommation du stock "
-#                         "vendeur a échoué."
-#                     ),
-#                     details=(
-#                         self._validation_error_detail(exc)
-#                     ),
-#                 )
-
-#         # ====================================================
-#         # 15. GÉNÉRATION DE LA FACTURE PDF
-#         # ====================================================
-
-#         facture_pdf_url = None
-
-#         if facture.status == Facture.STAT_PAYE:
-
-#             if not facture.facture_pdf:
-
-#                 if not facture.integrity_hash:
-#                     generate_facture_hash(facture)
-
-#                 if not facture.qr_code_image:
-#                     generate_facture_qr(facture)
-
-#                 generate_facture_pdf(facture)
-
-#                 facture.refresh_from_db()
-
-#                 if not facture.facture_pdf:
-#                     raise APIException(
-#                         "Erreur lors de la génération "
-#                         "du PDF de la facture."
-#                     )
-
-#             try:
-#                 facture_pdf_url = (
-#                     request.build_absolute_uri(
-#                         facture.facture_pdf.url
-#                     )
-#                 )
-
-#             except (AttributeError, ValueError):
-#                 facture_pdf_url = None
-
-#         # ====================================================
-#         # 16. VERROUILLAGE DE LA FACTURE PAYÉE
-#         # ====================================================
-
-#         if facture.status == Facture.STAT_PAYE:
-
-#             if not facture.is_locked:
-
-#                 facture.is_locked = True
-#                 facture.locked_at = timezone.now()
-
-#                 facture.save(
-#                     update_fields=[
-#                         "is_locked",
-#                         "locked_at",
-#                     ]
-#                 )
-
-#         # ====================================================
-#         # 17. URL DE TÉLÉCHARGEMENT
-#         # ====================================================
-
-#         facture_download_url = request.build_absolute_uri(
-#             reverse(
-#                 "facture-a5-portrait",
-#                 kwargs={
-#                     "numero_facture": facture.numero_facture,
-#                 },
-#             )
-#         )
-
-#         # ====================================================
-#         # 18. RÉPONSE HTTP 201
-#         # ====================================================
-
-#         return Response(
-#             {
-#                 "status": "success",
-#                 "message": (
-#                     "Paiement effectué avec succès."
-#                 ),
-#                 "paiement_id": paiement.pk,
-
-#                 "vente": {
-#                     "id": vente.pk,
-#                     "numero_vente": vente.numero_vente,
-#                     "montant_total": str(
-#                         vente.montant_total
-#                     ),
-#                 },
-
-#                 "facture": {
-#                     "id": facture.pk,
-#                     "numero_facture": (
-#                         facture.numero_facture
-#                     ),
-#                     "type_facture": facture.type_facture,
-#                     "status": facture.status,
-#                     "montant_total": str(
-#                         facture.montant_total
-#                     ),
-#                     "total_paye": str(
-#                         facture.total_paye
-#                     ),
-#                     "reste_a_payer": str(
-#                         facture.reste_a_payer
-#                     ),
-#                     "stock_consumed": (
-#                         facture.stock_consumed
-#                     ),
-#                 },
-
-#                 "client": {
-#                     "id": client.pk,
-#                     "nom": client.nom,
-#                     "prenom": client.prenom,
-#                     "telephone": client.telephone,
-#                 },
-
-#                 "lignes": [
-#                     {
-#                         "id": ligne.pk,
-#                         "mode_paiement": (
-#                             ligne.mode_paiement.code
-#                         ),
-#                         "montant_paye": str(
-#                             ligne.montant_paye
-#                         ),
-#                         "reference": ligne.reference,
-#                         "provider_reference": (
-#                             ligne.provider_reference
-#                         ),
-#                         "numero_compte": (
-#                             ligne.compte_depot.numero_compte
-#                             if ligne.compte_depot_id
-#                             else None
-#                         ),
-#                     }
-#                     for ligne in lignes_creees
-#                 ],
-
-#                 "stock": audit,
-
-#                 "facture_pdf_url": (
-#                     facture_pdf_url
-#                 ),
-
-#                 "facture_download_url": (
-#                     facture_download_url
-#                 ),
-#             },
-#             status=status.HTTP_201_CREATED,
-#         )
-
+# ============================================================
+# LISTE DES OPÉRATIONS À PAYER
+# FACTURES + PRESTATIONS SEULES
+# ============================================================
+
+class ListOperationsAPayerView(APIView):
+    """
+    Liste commune des opérations à payer.
+
+    Types d'opérations :
+    - Factures de vente de bijoux.
+    - Factures de ventes mixtes.
+    - Prestations seules sans facture.
+
+    Statuts autorisés :
+    - non_paye
+    - partiel
+
+    Règles d'accès :
+    - Admin : toutes les bijouteries.
+    - Manager : ses bijouteries.
+    - Caissier : sa bijouterie.
+    - Vendeur : ses propres opérations dans sa bijouterie.
+
+    Le vendeur dispose uniquement d'un droit de consultation.
+
+    Les prestations incluses dans une facture ne sont
+    jamais comptabilisées séparément.
+    """
+
+    permission_classes = [
+        IsAuthenticated,
+        CanViewPaymentOperations,
+    ]
+
+    http_method_names = [
+        "get",
+        "head",
+        "options",
+    ]
+
+    pagination_class = OperationPaiementPagination
+
+    ALLOWED_ROLES = {
+        ROLE_ADMIN,
+        ROLE_MANAGER,
+        ROLE_CASHIER,
+        ROLE_VENDOR,
+    }
+
+    ZERO = Decimal("0.00")
+
+    # ========================================================
+    # SWAGGER
+    # ========================================================
+
+    @swagger_auto_schema(
+        operation_id="listOperationsAPayer",
+
+        operation_summary=(
+            "Lister les factures et prestations à payer"
+        ),
+
+        operation_description=(
+            "Retourne une liste paginée des factures "
+            "et prestations non payées ou "
+            "partiellement payées.\n\n"
+
+            "### Types d'opérations\n"
+            "- Factures de vente de bijoux.\n"
+            "- Factures de ventes mixtes.\n"
+            "- Prestations seules sans facture.\n\n"
+
+            "### Règles d'accès\n"
+            "- Admin : toutes les bijouteries.\n"
+            "- Manager : ses bijouteries.\n"
+            "- Caissier : sa bijouterie.\n"
+            "- Vendeur : ses propres opérations "
+            "dans sa bijouterie.\n"
+            "- Acheteur : accès interdit.\n\n"
+
+            "Le vendeur dispose uniquement "
+            "d'un droit de consultation."
+        ),
+
+        manual_parameters=[
+
+            openapi.Parameter(
+                "type_operation",
+                openapi.IN_QUERY,
+                description="Type d'opération",
+                type=openapi.TYPE_STRING,
+                enum=[
+                    "tous",
+                    "facture",
+                    "prestation",
+                ],
+                default="tous",
+                required=False,
+            ),
+
+            openapi.Parameter(
+                "status",
+                openapi.IN_QUERY,
+                description="État du paiement",
+                type=openapi.TYPE_STRING,
+                enum=[
+                    "non_paye",
+                    "partiel",
+                ],
+                required=False,
+            ),
+
+            openapi.Parameter(
+                "bijouterie_id",
+                openapi.IN_QUERY,
+                description="Identifiant de la bijouterie",
+                type=openapi.TYPE_INTEGER,
+                required=False,
+            ),
+
+            openapi.Parameter(
+                "search",
+                openapi.IN_QUERY,
+                description=(
+                    "Numéro de facture, numéro de prestation, "
+                    "nom, prénom ou téléphone du client"
+                ),
+                type=openapi.TYPE_STRING,
+                required=False,
+            ),
+
+            openapi.Parameter(
+                "page",
+                openapi.IN_QUERY,
+                description="Numéro de page",
+                type=openapi.TYPE_INTEGER,
+                default=1,
+                required=False,
+            ),
+
+            openapi.Parameter(
+                "page_size",
+                openapi.IN_QUERY,
+                description=(
+                    "Nombre d'opérations par page. "
+                    "Par défaut : 20. Maximum : 100."
+                ),
+                type=openapi.TYPE_INTEGER,
+                default=20,
+                required=False,
+            ),
+        ],
+
+        responses={
+            200: openapi.Response(
+                description="Liste des opérations à payer",
+                schema=openapi.Schema(
+                    type=openapi.TYPE_OBJECT,
+                    properties={
+                        "count": openapi.Schema(
+                            type=openapi.TYPE_INTEGER,
+                        ),
+                        "next": openapi.Schema(
+                            type=openapi.TYPE_STRING,
+                            x_nullable=True,
+                        ),
+                        "previous": openapi.Schema(
+                            type=openapi.TYPE_STRING,
+                            x_nullable=True,
+                        ),
+                        "results": openapi.Schema(
+                            type=openapi.TYPE_ARRAY,
+                            items=openapi.Schema(
+                                type=openapi.TYPE_OBJECT,
+                            ),
+                        ),
+                    },
+                ),
+            ),
+            400: "Paramètres invalides",
+            401: "Authentification obligatoire",
+            403: "Accès refusé",
+            404: "Page introuvable",
+        },
+
+        tags=["Gestion des paiements"],
+    )
+    def get(self, request):
+
+        # ====================================================
+        # 1. UTILISATEUR CONNECTÉ
+        # ====================================================
+
+        user = request.user
+
+        role = (
+            get_role_name(user) or ""
+        ).strip().lower()
+
+        if (
+            not user.is_active
+            or role not in self.ALLOWED_ROLES
+        ):
+
+            raise PermissionDenied(
+                "Accès refusé."
+            )
+
+        # ====================================================
+        # 2. BIJOUTERIES ET VENDEUR CONNECTÉ
+        # ====================================================
+
+        vendor = None
+
+        # ----------------------------------------------------
+        # ADMIN — TOUTES LES BIJOUTERIES
+        # ----------------------------------------------------
+
+        if role == ROLE_ADMIN:
+
+            bijouteries = get_user_bijouteries(
+                user
+            )
+
+        # ----------------------------------------------------
+        # MANAGER — SES BIJOUTERIES
+        # ----------------------------------------------------
+
+        elif role == ROLE_MANAGER:
+
+            manager = getattr(
+                user,
+                "staff_manager_profile",
+                None,
+            )
+
+            if not (
+                manager
+                and manager.verifie
+            ):
+
+                raise PermissionDenied(
+                    "Profil manager invalide "
+                    "ou désactivé."
+                )
+
+            bijouteries = (
+                manager.bijouteries.all()
+            )
+
+        # ----------------------------------------------------
+        # CAISSIER — SA BIJOUTERIE
+        # ----------------------------------------------------
+
+        elif role == ROLE_CASHIER:
+
+            cashier = getattr(
+                user,
+                "staff_cashier_profile",
+                None,
+            )
+
+            if not (
+                cashier
+                and cashier.verifie
+                and cashier.bijouterie_id
+            ):
+
+                raise PermissionDenied(
+                    "Profil caissier invalide, "
+                    "désactivé ou sans bijouterie."
+                )
+
+            bijouteries = (
+                Bijouterie.objects.filter(
+                    pk=cashier.bijouterie_id,
+                )
+            )
+
+        # ----------------------------------------------------
+        # VENDEUR — SA BIJOUTERIE
+        # ----------------------------------------------------
+
+        elif role == ROLE_VENDOR:
+
+            vendor = getattr(
+                user,
+                "staff_vendor_profile",
+                None,
+            )
+
+            if not (
+                vendor
+                and vendor.verifie
+                and vendor.bijouterie_id
+            ):
+
+                raise PermissionDenied(
+                    "Profil vendeur invalide, "
+                    "désactivé ou sans bijouterie."
+                )
+
+            bijouteries = (
+                Bijouterie.objects.filter(
+                    pk=vendor.bijouterie_id,
+                )
+            )
+
+        # ----------------------------------------------------
+        # AUTRES RÔLES
+        # ----------------------------------------------------
+
+        else:
+
+            raise PermissionDenied(
+                "Vous n'êtes pas autorisé à consulter "
+                "les opérations financières."
+            )
+
+        # ----------------------------------------------------
+        # VÉRIFICATION DES BIJOUTERIES ACCESSIBLES
+        # ----------------------------------------------------
+
+        if not bijouteries.exists():
+
+            raise PermissionDenied(
+                "Aucune bijouterie accessible."
+            )
+
+        # ====================================================
+        # 3. RÉCUPÉRATION DES FILTRES
+        # ====================================================
+
+        type_operation = (
+            request.query_params.get(
+                "type_operation",
+                "tous",
+            ) or "tous"
+        ).strip().lower()
+
+        statut = (
+            request.query_params.get(
+                "status"
+            ) or ""
+        ).strip().lower()
+
+        bijouterie_id = (
+            request.query_params.get(
+                "bijouterie_id"
+            ) or ""
+        ).strip()
+
+        search = (
+            request.query_params.get(
+                "search"
+            ) or ""
+        ).strip()
+
+        # ====================================================
+        # 4. VALIDATION DU TYPE D'OPÉRATION
+        # ====================================================
+
+        if type_operation not in {
+            "tous",
+            "facture",
+            "prestation",
+        }:
+
+            raise DRFValidationError({
+                "type_operation": (
+                    "Valeurs autorisées : "
+                    "tous, facture, prestation."
+                )
+            })
+
+        # ====================================================
+        # 5. VALIDATION DU STATUT
+        # ====================================================
+
+        if statut and statut not in {
+            "non_paye",
+            "partiel",
+        }:
+
+            raise DRFValidationError({
+                "status": (
+                    "Valeurs autorisées : "
+                    "non_paye, partiel."
+                )
+            })
+
+        # ====================================================
+        # 6. FILTRE PAR BIJOUTERIE
+        # ====================================================
+
+        if bijouterie_id:
+
+            try:
+
+                bijouterie_id = int(
+                    bijouterie_id
+                )
+
+                if bijouterie_id <= 0:
+                    raise ValueError
+
+            except (ValueError, TypeError):
+
+                raise DRFValidationError({
+                    "bijouterie_id": (
+                        "Identifiant de bijouterie invalide."
+                    )
+                })
+
+            bijouteries = bijouteries.filter(
+                pk=bijouterie_id,
+            )
+
+            if not bijouteries.exists():
+
+                raise PermissionDenied(
+                    "Vous n'avez pas accès "
+                    "à cette bijouterie."
+                )
+
+        # ====================================================
+        # 7. INITIALISATION DE LA LISTE COMMUNE
+        # ====================================================
+
+        operations = []
+
+        # ====================================================
+        # 8. FACTURES À PAYER
+        # ====================================================
+
+        if type_operation in {
+            "tous",
+            "facture",
+        }:
+
+            factures = self.get_factures_a_payer(
+                bijouteries=bijouteries,
+                vendor=vendor,
+                search=search,
+                statut=statut,
+            )
+
+            for facture in factures.iterator(
+                chunk_size=1000,
+            ):
+
+                montant_total = (
+                    facture.montant_total
+                )
+
+                total_paye = (
+                    facture.total_paye_calcule
+                )
+
+                reste_a_payer = (
+                    montant_total - total_paye
+                )
+
+                if reste_a_payer <= self.ZERO:
+                    continue
+
+                status_paiement = (
+                    "non_paye"
+                    if total_paye == self.ZERO
+                    else "partiel"
+                )
+
+                operations.append({
+
+                    "id": facture.pk,
+
+                    "type_operation": "facture",
+
+                    "numero_operation": (
+                        facture.numero_facture
+                    ),
+
+                    "numero_facture": (
+                        facture.numero_facture
+                    ),
+
+                    "numero_prestation": None,
+
+                    "vente_id": facture.vente_id,
+
+                    "facture_uuid": facture.uuid,
+
+                    "client": self.get_client_data(
+                        facture.vente.client,
+                    ),
+
+                    "bijouterie": (
+                        self.get_bijouterie_data(
+                            facture.bijouterie,
+                        )
+                    ),
+
+                    "montant_total": montant_total,
+
+                    "total_paye": total_paye,
+
+                    "reste_a_payer": reste_a_payer,
+
+                    "status": status_paiement,
+
+                    "date_creation": (
+                        facture.date_creation
+                    ),
+                })
+
+        # ====================================================
+        # 9. PRESTATIONS SEULES À PAYER
+        # ====================================================
+
+        if type_operation in {
+            "tous",
+            "prestation",
+        }:
+
+            prestations = (
+                self.get_prestations_a_payer(
+                    bijouteries=bijouteries,
+                    vendor=vendor,
+                    search=search,
+                    statut=statut,
+                )
+            )
+
+            for vente in prestations.iterator(
+                chunk_size=1000,
+            ):
+
+                montant_total = (
+                    vente.montant_total
+                )
+
+                total_paye = (
+                    vente.total_paye_calcule
+                )
+
+                reste_a_payer = (
+                    montant_total - total_paye
+                )
+
+                if reste_a_payer <= self.ZERO:
+                    continue
+
+                status_paiement = (
+                    "non_paye"
+                    if total_paye == self.ZERO
+                    else "partiel"
+                )
+
+                operations.append({
+
+                    "id": vente.pk,
+
+                    "type_operation": "prestation",
+
+                    "numero_operation": (
+                        vente.numero_vente
+                    ),
+
+                    "numero_facture": None,
+
+                    "numero_prestation": (
+                        vente.numero_vente
+                    ),
+
+                    "vente_id": vente.pk,
+
+                    "facture_uuid": None,
+
+                    "client": self.get_client_data(
+                        vente.client,
+                    ),
+
+                    "bijouterie": (
+                        self.get_bijouterie_data(
+                            vente.bijouterie,
+                        )
+                    ),
+
+                    "montant_total": montant_total,
+
+                    "total_paye": total_paye,
+
+                    "reste_a_payer": reste_a_payer,
+
+                    "status": status_paiement,
+
+                    "date_creation": (
+                        vente.created_at
+                    ),
+                })
+
+        # ====================================================
+        # 10. TRI GLOBAL DES OPÉRATIONS
+        # ====================================================
+
+        operations.sort(
+            key=lambda operation: (
+                operation["date_creation"],
+                operation["type_operation"],
+                operation["id"],
+            ),
+            reverse=True,
+        )
+
+        # ====================================================
+        # 11. PAGINATION
+        # ====================================================
+
+        paginator = self.pagination_class()
+
+        page = paginator.paginate_queryset(
+            operations,
+            request,
+            view=self,
+        )
+
+        # ====================================================
+        # 12. SÉRIALISATION
+        # ====================================================
+
+        serializer = OperationAPayerSerializer(
+            page,
+            many=True,
+            context={
+                "request": request,
+            },
+        )
+
+        # ====================================================
+        # 13. RÉPONSE HTTP
+        # ====================================================
+
+        response = paginator.get_paginated_response(
+            serializer.data,
+        )
+
+        response["Cache-Control"] = (
+            "private, no-store, max-age=0"
+        )
+
+        return response
+
+    # ========================================================
+    # 14. EXPRESSION COMMUNE DU TOTAL PAYÉ
+    # ========================================================
+
+    def get_total_paye_expression(
+        self,
+        sous_requete,
+    ):
+
+        return Coalesce(
+
+            Subquery(
+                sous_requete,
+                output_field=DecimalField(
+                    max_digits=24,
+                    decimal_places=2,
+                ),
+            ),
+
+            Value(
+                self.ZERO,
+                output_field=DecimalField(
+                    max_digits=24,
+                    decimal_places=2,
+                ),
+            ),
+
+            output_field=DecimalField(
+                max_digits=24,
+                decimal_places=2,
+            ),
+        )
+
+    # ========================================================
+    # 15. RÉCUPÉRATION DES FACTURES À PAYER
+    # ========================================================
+
+    def get_factures_a_payer(
+        self,
+        *,
+        bijouteries,
+        vendor,
+        search,
+        statut,
+    ):
+
+        # ----------------------------------------------------
+        # TOTAL DES PAIEMENTS ASSOCIÉS À LA FACTURE
+        # ----------------------------------------------------
+
+        paiements_facture = (
+            PaiementLigne.objects
+            .filter(
+                paiement__facture_id=OuterRef(
+                    "pk"
+                ),
+            )
+            .order_by()
+            .values(
+                "paiement__facture_id",
+            )
+            .annotate(
+                total=Sum("montant_paye"),
+            )
+            .values("total")[:1]
+        )
+
+        # ----------------------------------------------------
+        # QUERYSET PRINCIPAL
+        # ----------------------------------------------------
+
+        factures = (
+            Facture.objects
+            .select_related(
+                "vente",
+                "vente__client",
+                "vente__vendor",
+                "bijouterie",
+            )
+            .filter(
+
+                bijouterie__in=bijouteries,
+
+                vente__isnull=False,
+
+                vente__is_cancelled=False,
+
+                vente__bijouterie_id=F(
+                    "bijouterie_id"
+                ),
+
+                montant_total__gt=self.ZERO,
+
+                status__in=[
+                    "non_paye",
+                    "partiel",
+                ],
+            )
+            .filter(
+
+                # Une facture doit correspondre
+                # à une vente contenant des bijoux.
+
+                Exists(
+                    VenteProduit.objects.filter(
+                        vente_id=OuterRef(
+                            "vente_id"
+                        ),
+                    )
+                ),
+            )
+            .annotate(
+
+                total_paye_calcule=(
+                    self.get_total_paye_expression(
+                        paiements_facture,
+                    )
+                ),
+            )
+            .filter(
+
+                # Exclusion des factures entièrement payées.
+
+                total_paye_calcule__lt=F(
+                    "montant_total"
+                ),
+            )
+        )
+
+        # ----------------------------------------------------
+        # VENDEUR — UNIQUEMENT SES PROPRES FACTURES
+        # ----------------------------------------------------
+
+        if vendor is not None:
+
+            factures = factures.filter(
+
+                vente__vendor_id=vendor.pk,
+
+                vente__bijouterie_id=(
+                    vendor.bijouterie_id
+                ),
+
+                bijouterie_id=(
+                    vendor.bijouterie_id
+                ),
+            )
+
+        # ----------------------------------------------------
+        # FILTRE PAR STATUT
+        # ----------------------------------------------------
+
+        if statut == "non_paye":
+
+            factures = factures.filter(
+                total_paye_calcule=self.ZERO,
+            )
+
+        elif statut == "partiel":
+
+            factures = factures.filter(
+                total_paye_calcule__gt=self.ZERO,
+            )
+
+        # ----------------------------------------------------
+        # RECHERCHE FACULTATIVE
+        # ----------------------------------------------------
+
+        if search:
+
+            factures = factures.filter(
+
+                Q(
+                    numero_facture__icontains=search
+                )
+
+                | Q(
+                    vente__numero_vente__icontains=search
+                )
+
+                | Q(
+                    vente__client__nom__icontains=search
+                )
+
+                | Q(
+                    vente__client__prenom__icontains=search
+                )
+
+                | Q(
+                    vente__client__telephone__icontains=search
+                )
+            )
+
+        return factures
+
+    # ========================================================
+    # 16. RÉCUPÉRATION DES PRESTATIONS À PAYER
+    # ========================================================
+
+    def get_prestations_a_payer(
+        self,
+        *,
+        bijouteries,
+        vendor,
+        search,
+        statut,
+    ):
+
+        # ----------------------------------------------------
+        # TOTAL DES PAIEMENTS DIRECTS SANS FACTURE
+        # ----------------------------------------------------
+
+        paiements_prestation = (
+            PaiementLigne.objects
+            .filter(
+
+                paiement__vente_id=OuterRef(
+                    "pk"
+                ),
+
+                paiement__facture__isnull=True,
+            )
+            .order_by()
+            .values(
+                "paiement__vente_id",
+            )
+            .annotate(
+                total=Sum("montant_paye"),
+            )
+            .values("total")[:1]
+        )
+
+        # ----------------------------------------------------
+        # QUERYSET PRINCIPAL
+        # ----------------------------------------------------
+
+        prestations = (
+            Vente.objects
+            .select_related(
+                "client",
+                "vendor",
+                "bijouterie",
+            )
+            .filter(
+
+                bijouterie__in=bijouteries,
+
+                is_cancelled=False,
+
+                montant_total__gt=self.ZERO,
+            )
+            .filter(
+
+                # Présence obligatoire de prestations.
+
+                Exists(
+                    VenteAutre.objects.filter(
+                        vente_id=OuterRef("pk"),
+                    )
+                ),
+
+                # Aucun bijou dans cette vente.
+
+                ~Exists(
+                    VenteProduit.objects.filter(
+                        vente_id=OuterRef("pk"),
+                    )
+                ),
+
+                # Aucune facture associée.
+
+                ~Exists(
+                    Facture.objects.filter(
+                        vente_id=OuterRef("pk"),
+                    )
+                ),
+            )
+            .annotate(
+
+                total_paye_calcule=(
+                    self.get_total_paye_expression(
+                        paiements_prestation,
+                    )
+                ),
+            )
+            .filter(
+
+                # Exclusion des prestations entièrement payées.
+
+                total_paye_calcule__lt=F(
+                    "montant_total"
+                ),
+            )
+        )
+
+        # ----------------------------------------------------
+        # VENDEUR — UNIQUEMENT SES PROPRES PRESTATIONS
+        # ----------------------------------------------------
+
+        if vendor is not None:
+
+            prestations = prestations.filter(
+
+                vendor_id=vendor.pk,
+
+                bijouterie_id=(
+                    vendor.bijouterie_id
+                ),
+            )
+
+        # ----------------------------------------------------
+        # FILTRE PAR STATUT
+        # ----------------------------------------------------
+
+        if statut == "non_paye":
+
+            prestations = prestations.filter(
+                total_paye_calcule=self.ZERO,
+            )
+
+        elif statut == "partiel":
+
+            prestations = prestations.filter(
+                total_paye_calcule__gt=self.ZERO,
+            )
+
+        # ----------------------------------------------------
+        # RECHERCHE FACULTATIVE
+        # ----------------------------------------------------
+
+        if search:
+
+            prestations = prestations.filter(
+
+                Q(
+                    numero_vente__icontains=search
+                )
+
+                | Q(
+                    client__nom__icontains=search
+                )
+
+                | Q(
+                    client__prenom__icontains=search
+                )
+
+                | Q(
+                    client__telephone__icontains=search
+                )
+            )
+
+        return prestations
+
+    # ========================================================
+    # 17. INFORMATIONS DU CLIENT
+    # ========================================================
+
+    @staticmethod
+    def get_client_data(client):
+
+        if client is None:
+            return None
+
+        return {
+            "id": client.pk,
+            "nom": client.nom,
+            "prenom": client.prenom,
+            "telephone": client.telephone,
+        }
+
+    # ========================================================
+    # 18. INFORMATIONS DE LA BIJOUTERIE
+    # ========================================================
+
+    @staticmethod
+    def get_bijouterie_data(bijouterie):
+
+        return {
+            "id": bijouterie.pk,
+            "nom": bijouterie.nom,
+        }
+
+
+# ============================================================
+# LISTE DES OPÉRATIONS PAYÉES
+# FACTURES + PRESTATIONS SEULES
+# ============================================================
+
+class ListOperationsPayeesView(APIView):
+    """
+    Liste commune des opérations entièrement payées.
+
+    Types d'opérations :
+    - Factures de vente de bijoux.
+    - Factures de ventes mixtes.
+    - Prestations seules sans facture.
+
+    Statut :
+    - paye
+
+    Règles d'accès :
+    - Admin : toutes les bijouteries.
+    - Manager : ses bijouteries.
+    - Caissier : sa bijouterie.
+    - Vendeur : ses propres opérations dans sa bijouterie.
+
+    Le vendeur dispose uniquement d'un droit de consultation.
+
+    Les prestations incluses dans une facture ne sont
+    jamais comptabilisées séparément.
+
+    Les ventes annulées sont exclues.
+    """
+
+    permission_classes = [
+        IsAuthenticated,
+        CanViewPaymentOperations,
+    ]
+
+    http_method_names = [
+        "get",
+        "head",
+        "options",
+    ]
+
+    pagination_class = OperationPaiementPagination
+
+    ALLOWED_ROLES = {
+        ROLE_ADMIN,
+        ROLE_MANAGER,
+        ROLE_CASHIER,
+        ROLE_VENDOR,
+    }
+
+    ZERO = Decimal("0.00")
+
+    # ========================================================
+    # SWAGGER
+    # ========================================================
+
+    @swagger_auto_schema(
+        operation_id="listOperationsPayees",
+
+        operation_summary=(
+            "Lister les factures et prestations payées"
+        ),
+
+        operation_description=(
+            "Retourne une liste paginée des factures "
+            "et prestations entièrement payées.\n\n"
+
+            "### Types d'opérations\n"
+            "- Factures de vente de bijoux.\n"
+            "- Factures de ventes mixtes.\n"
+            "- Prestations seules sans facture.\n\n"
+
+            "### Statut\n"
+            "- paye\n\n"
+
+            "### Règles d'accès\n"
+            "- Admin : toutes les bijouteries.\n"
+            "- Manager : ses bijouteries.\n"
+            "- Caissier : sa bijouterie.\n"
+            "- Vendeur : ses propres opérations "
+            "dans sa bijouterie.\n"
+            "- Acheteur : accès interdit.\n\n"
+
+            "Les opérations partiellement payées "
+            "et les ventes annulées sont exclues."
+        ),
+
+        manual_parameters=[
+
+            openapi.Parameter(
+                "type_operation",
+                openapi.IN_QUERY,
+                description="Type d'opération",
+                type=openapi.TYPE_STRING,
+                enum=[
+                    "tous",
+                    "facture",
+                    "prestation",
+                ],
+                default="tous",
+                required=False,
+            ),
+
+            openapi.Parameter(
+                "bijouterie_id",
+                openapi.IN_QUERY,
+                description="Identifiant de la bijouterie",
+                type=openapi.TYPE_INTEGER,
+                required=False,
+            ),
+
+            openapi.Parameter(
+                "search",
+                openapi.IN_QUERY,
+                description=(
+                    "Numéro de facture, numéro de prestation, "
+                    "nom, prénom ou téléphone du client"
+                ),
+                type=openapi.TYPE_STRING,
+                required=False,
+            ),
+
+            openapi.Parameter(
+                "page",
+                openapi.IN_QUERY,
+                description="Numéro de page",
+                type=openapi.TYPE_INTEGER,
+                default=1,
+                required=False,
+            ),
+
+            openapi.Parameter(
+                "page_size",
+                openapi.IN_QUERY,
+                description=(
+                    "Nombre d'opérations par page. "
+                    "Par défaut : 20. Maximum : 100."
+                ),
+                type=openapi.TYPE_INTEGER,
+                default=20,
+                required=False,
+            ),
+        ],
+
+        responses={
+            200: openapi.Response(
+                description="Liste des opérations payées",
+                schema=openapi.Schema(
+                    type=openapi.TYPE_OBJECT,
+                    properties={
+                        "count": openapi.Schema(
+                            type=openapi.TYPE_INTEGER,
+                        ),
+                        "next": openapi.Schema(
+                            type=openapi.TYPE_STRING,
+                            x_nullable=True,
+                        ),
+                        "previous": openapi.Schema(
+                            type=openapi.TYPE_STRING,
+                            x_nullable=True,
+                        ),
+                        "results": openapi.Schema(
+                            type=openapi.TYPE_ARRAY,
+                            items=openapi.Schema(
+                                type=openapi.TYPE_OBJECT,
+                            ),
+                        ),
+                    },
+                ),
+            ),
+            400: "Paramètres invalides",
+            401: "Authentification obligatoire",
+            403: "Accès refusé",
+            404: "Page introuvable",
+        },
+
+        tags=["Gestion des paiements"],
+    )
+    def get(self, request):
+
+        # ====================================================
+        # 1. UTILISATEUR CONNECTÉ
+        # ====================================================
+
+        user = request.user
+
+        role = (
+            get_role_name(user) or ""
+        ).strip().lower()
+
+        if (
+            not user.is_active
+            or role not in self.ALLOWED_ROLES
+        ):
+
+            raise PermissionDenied(
+                "Accès refusé."
+            )
+
+        # ====================================================
+        # 2. BIJOUTERIES ET VENDEUR CONNECTÉ
+        # ====================================================
+
+        vendor = None
+
+        # ----------------------------------------------------
+        # ADMIN — TOUTES LES BIJOUTERIES
+        # ----------------------------------------------------
+
+        if role == ROLE_ADMIN:
+
+            bijouteries = get_user_bijouteries(
+                user
+            )
+
+        # ----------------------------------------------------
+        # MANAGER — SES BIJOUTERIES
+        # ----------------------------------------------------
+
+        elif role == ROLE_MANAGER:
+
+            manager = getattr(
+                user,
+                "staff_manager_profile",
+                None,
+            )
+
+            if not (
+                manager
+                and manager.verifie
+            ):
+
+                raise PermissionDenied(
+                    "Profil manager invalide "
+                    "ou désactivé."
+                )
+
+            bijouteries = (
+                manager.bijouteries.all()
+            )
+
+        # ----------------------------------------------------
+        # CAISSIER — SA BIJOUTERIE
+        # ----------------------------------------------------
+
+        elif role == ROLE_CASHIER:
+
+            cashier = getattr(
+                user,
+                "staff_cashier_profile",
+                None,
+            )
+
+            if not (
+                cashier
+                and cashier.verifie
+                and cashier.bijouterie_id
+            ):
+
+                raise PermissionDenied(
+                    "Profil caissier invalide, "
+                    "désactivé ou sans bijouterie."
+                )
+
+            bijouteries = (
+                Bijouterie.objects.filter(
+                    pk=cashier.bijouterie_id,
+                )
+            )
+
+        # ----------------------------------------------------
+        # VENDEUR — SA BIJOUTERIE
+        # ----------------------------------------------------
+
+        elif role == ROLE_VENDOR:
+
+            vendor = getattr(
+                user,
+                "staff_vendor_profile",
+                None,
+            )
+
+            if not (
+                vendor
+                and vendor.verifie
+                and vendor.bijouterie_id
+            ):
+
+                raise PermissionDenied(
+                    "Profil vendeur invalide, "
+                    "désactivé ou sans bijouterie."
+                )
+
+            bijouteries = (
+                Bijouterie.objects.filter(
+                    pk=vendor.bijouterie_id,
+                )
+            )
+
+        # ----------------------------------------------------
+        # AUTRES RÔLES
+        # ----------------------------------------------------
+
+        else:
+
+            raise PermissionDenied(
+                "Vous n'êtes pas autorisé à consulter "
+                "les opérations financières."
+            )
+
+        # ----------------------------------------------------
+        # VÉRIFICATION DES BIJOUTERIES ACCESSIBLES
+        # ----------------------------------------------------
+
+        if not bijouteries.exists():
+
+            raise PermissionDenied(
+                "Aucune bijouterie accessible."
+            )
+
+        # ====================================================
+        # 3. RÉCUPÉRATION DES FILTRES
+        # ====================================================
+
+        type_operation = (
+            request.query_params.get(
+                "type_operation",
+                "tous",
+            ) or "tous"
+        ).strip().lower()
+
+        bijouterie_id = (
+            request.query_params.get(
+                "bijouterie_id"
+            ) or ""
+        ).strip()
+
+        search = (
+            request.query_params.get(
+                "search"
+            ) or ""
+        ).strip()
+
+        # ====================================================
+        # 4. VALIDATION DU TYPE D'OPÉRATION
+        # ====================================================
+
+        if type_operation not in {
+            "tous",
+            "facture",
+            "prestation",
+        }:
+
+            raise DRFValidationError({
+                "type_operation": (
+                    "Valeurs autorisées : "
+                    "tous, facture, prestation."
+                )
+            })
+
+        # ====================================================
+        # 5. FILTRE PAR BIJOUTERIE
+        # ====================================================
+
+        if bijouterie_id:
+
+            try:
+
+                bijouterie_id = int(
+                    bijouterie_id
+                )
+
+                if bijouterie_id <= 0:
+                    raise ValueError
+
+            except (ValueError, TypeError):
+
+                raise DRFValidationError({
+                    "bijouterie_id": (
+                        "Identifiant de bijouterie invalide."
+                    )
+                })
+
+            bijouteries = bijouteries.filter(
+                pk=bijouterie_id,
+            )
+
+            if not bijouteries.exists():
+
+                raise PermissionDenied(
+                    "Vous n'avez pas accès "
+                    "à cette bijouterie."
+                )
+
+        # ====================================================
+        # 6. INITIALISATION DE LA LISTE COMMUNE
+        # ====================================================
+
+        operations = []
+
+        # ====================================================
+        # 7. FACTURES PAYÉES
+        # ====================================================
+
+        if type_operation in {
+            "tous",
+            "facture",
+        }:
+
+            factures = self.get_factures_payees(
+                bijouteries=bijouteries,
+                vendor=vendor,
+                search=search,
+            )
+
+            for facture in factures.iterator(
+                chunk_size=1000,
+            ):
+
+                montant_total = (
+                    facture.montant_total
+                )
+
+                total_paye = (
+                    facture.total_paye_calcule
+                )
+
+                reste_a_payer = (
+                    montant_total - total_paye
+                )
+
+                # Une facture payée doit avoir
+                # un solde exactement égal à zéro.
+
+                if reste_a_payer != self.ZERO:
+                    continue
+
+                operations.append({
+
+                    "id": facture.pk,
+
+                    "type_operation": "facture",
+
+                    "numero_operation": (
+                        facture.numero_facture
+                    ),
+
+                    "numero_facture": (
+                        facture.numero_facture
+                    ),
+
+                    "numero_prestation": None,
+
+                    "vente_id": facture.vente_id,
+
+                    "facture_uuid": facture.uuid,
+
+                    "client": self.get_client_data(
+                        facture.vente.client,
+                    ),
+
+                    "bijouterie": (
+                        self.get_bijouterie_data(
+                            facture.bijouterie,
+                        )
+                    ),
+
+                    "montant_total": montant_total,
+
+                    "total_paye": total_paye,
+
+                    "reste_a_payer": reste_a_payer,
+
+                    "status": "paye",
+
+                    "date_creation": (
+                        facture.date_creation
+                    ),
+                })
+
+        # ====================================================
+        # 8. PRESTATIONS SEULES PAYÉES
+        # ====================================================
+
+        if type_operation in {
+            "tous",
+            "prestation",
+        }:
+
+            prestations = (
+                self.get_prestations_payees(
+                    bijouteries=bijouteries,
+                    vendor=vendor,
+                    search=search,
+                )
+            )
+
+            for vente in prestations.iterator(
+                chunk_size=1000,
+            ):
+
+                montant_total = (
+                    vente.montant_total
+                )
+
+                total_paye = (
+                    vente.total_paye_calcule
+                )
+
+                reste_a_payer = (
+                    montant_total - total_paye
+                )
+
+                # Une prestation payée doit avoir
+                # un solde exactement égal à zéro.
+
+                if reste_a_payer != self.ZERO:
+                    continue
+
+                operations.append({
+
+                    "id": vente.pk,
+
+                    "type_operation": "prestation",
+
+                    "numero_operation": (
+                        vente.numero_vente
+                    ),
+
+                    "numero_facture": None,
+
+                    "numero_prestation": (
+                        vente.numero_vente
+                    ),
+
+                    "vente_id": vente.pk,
+
+                    "facture_uuid": None,
+
+                    "client": self.get_client_data(
+                        vente.client,
+                    ),
+
+                    "bijouterie": (
+                        self.get_bijouterie_data(
+                            vente.bijouterie,
+                        )
+                    ),
+
+                    "montant_total": montant_total,
+
+                    "total_paye": total_paye,
+
+                    "reste_a_payer": reste_a_payer,
+
+                    "status": "paye",
+
+                    "date_creation": (
+                        vente.created_at
+                    ),
+                })
+
+        # ====================================================
+        # 9. TRI GLOBAL DES OPÉRATIONS
+        # ====================================================
+
+        operations.sort(
+            key=lambda operation: (
+                operation["date_creation"],
+                operation["type_operation"],
+                operation["id"],
+            ),
+            reverse=True,
+        )
+
+        # ====================================================
+        # 10. PAGINATION
+        # ====================================================
+
+        paginator = self.pagination_class()
+
+        page = paginator.paginate_queryset(
+            operations,
+            request,
+            view=self,
+        )
+
+        # ====================================================
+        # 11. SÉRIALISATION
+        # ====================================================
+
+        serializer = OperationAPayerSerializer(
+            page,
+            many=True,
+            context={
+                "request": request,
+            },
+        )
+
+        # ====================================================
+        # 12. RÉPONSE HTTP
+        # ====================================================
+
+        response = paginator.get_paginated_response(
+            serializer.data,
+        )
+
+        response["Cache-Control"] = (
+            "private, no-store, max-age=0"
+        )
+
+        return response
+
+    # ========================================================
+    # 13. EXPRESSION COMMUNE DU TOTAL PAYÉ
+    # ========================================================
+
+    def get_total_paye_expression(
+        self,
+        sous_requete,
+    ):
+
+        return Coalesce(
+
+            Subquery(
+                sous_requete,
+                output_field=DecimalField(
+                    max_digits=24,
+                    decimal_places=2,
+                ),
+            ),
+
+            Value(
+                self.ZERO,
+                output_field=DecimalField(
+                    max_digits=24,
+                    decimal_places=2,
+                ),
+            ),
+
+            output_field=DecimalField(
+                max_digits=24,
+                decimal_places=2,
+            ),
+        )
+
+    # ========================================================
+    # 14. RÉCUPÉRATION DES FACTURES PAYÉES
+    # ========================================================
+
+    def get_factures_payees(
+        self,
+        *,
+        bijouteries,
+        vendor,
+        search,
+    ):
+
+        # ----------------------------------------------------
+        # TOTAL DES PAIEMENTS ASSOCIÉS À LA FACTURE
+        # ----------------------------------------------------
+
+        paiements_facture = (
+            PaiementLigne.objects
+            .filter(
+                paiement__facture_id=OuterRef(
+                    "pk"
+                ),
+            )
+            .order_by()
+            .values(
+                "paiement__facture_id",
+            )
+            .annotate(
+                total=Sum("montant_paye"),
+            )
+            .values("total")[:1]
+        )
+
+        # ----------------------------------------------------
+        # QUERYSET PRINCIPAL
+        # ----------------------------------------------------
+
+        factures = (
+            Facture.objects
+            .select_related(
+                "vente",
+                "vente__client",
+                "vente__vendor",
+                "bijouterie",
+            )
+            .filter(
+
+                bijouterie__in=bijouteries,
+
+                vente__isnull=False,
+
+                vente__is_cancelled=False,
+
+                vente__bijouterie_id=F(
+                    "bijouterie_id"
+                ),
+
+                montant_total__gt=self.ZERO,
+
+                status=Facture.STAT_PAYE,
+
+                type_facture__in=[
+                    Facture.TYPE_FACTURE,
+                    Facture.TYPE_FINALE,
+                ],
+            )
+            .filter(
+
+                # La facture doit correspondre
+                # à une vente contenant des bijoux.
+
+                Exists(
+                    VenteProduit.objects.filter(
+                        vente_id=OuterRef(
+                            "vente_id"
+                        ),
+                    )
+                ),
+            )
+            .annotate(
+
+                total_paye_calcule=(
+                    self.get_total_paye_expression(
+                        paiements_facture,
+                    )
+                ),
+            )
+            .filter(
+
+                # Paiement intégral obligatoire.
+
+                total_paye_calcule=F(
+                    "montant_total"
+                ),
+            )
+        )
+
+        # ----------------------------------------------------
+        # VENDEUR — UNIQUEMENT SES PROPRES FACTURES
+        # ----------------------------------------------------
+
+        if vendor is not None:
+
+            factures = factures.filter(
+
+                vente__vendor_id=vendor.pk,
+
+                vente__bijouterie_id=(
+                    vendor.bijouterie_id
+                ),
+
+                bijouterie_id=(
+                    vendor.bijouterie_id
+                ),
+            )
+
+        # ----------------------------------------------------
+        # RECHERCHE FACULTATIVE
+        # ----------------------------------------------------
+
+        if search:
+
+            factures = factures.filter(
+
+                Q(
+                    numero_facture__icontains=search
+                )
+
+                | Q(
+                    vente__numero_vente__icontains=search
+                )
+
+                | Q(
+                    vente__client__nom__icontains=search
+                )
+
+                | Q(
+                    vente__client__prenom__icontains=search
+                )
+
+                | Q(
+                    vente__client__telephone__icontains=search
+                )
+            )
+
+        return factures
+
+    # ========================================================
+    # 15. RÉCUPÉRATION DES PRESTATIONS PAYÉES
+    # ========================================================
+
+    def get_prestations_payees(
+        self,
+        *,
+        bijouteries,
+        vendor,
+        search,
+    ):
+
+        # ----------------------------------------------------
+        # TOTAL DES PAIEMENTS DIRECTS SANS FACTURE
+        # ----------------------------------------------------
+
+        paiements_prestation = (
+            PaiementLigne.objects
+            .filter(
+
+                paiement__vente_id=OuterRef(
+                    "pk"
+                ),
+
+                paiement__facture__isnull=True,
+            )
+            .order_by()
+            .values(
+                "paiement__vente_id",
+            )
+            .annotate(
+                total=Sum("montant_paye"),
+            )
+            .values("total")[:1]
+        )
+
+        # ----------------------------------------------------
+        # QUERYSET PRINCIPAL
+        # ----------------------------------------------------
+
+        prestations = (
+            Vente.objects
+            .select_related(
+                "client",
+                "vendor",
+                "bijouterie",
+            )
+            .filter(
+
+                bijouterie__in=bijouteries,
+
+                is_cancelled=False,
+
+                montant_total__gt=self.ZERO,
+            )
+            .filter(
+
+                # Présence obligatoire de prestations.
+
+                Exists(
+                    VenteAutre.objects.filter(
+                        vente_id=OuterRef("pk"),
+                    )
+                ),
+
+                # Aucun bijou dans cette vente.
+
+                ~Exists(
+                    VenteProduit.objects.filter(
+                        vente_id=OuterRef("pk"),
+                    )
+                ),
+
+                # Aucune facture associée.
+
+                ~Exists(
+                    Facture.objects.filter(
+                        vente_id=OuterRef("pk"),
+                    )
+                ),
+            )
+            .annotate(
+
+                total_paye_calcule=(
+                    self.get_total_paye_expression(
+                        paiements_prestation,
+                    )
+                ),
+            )
+            .filter(
+
+                # Paiement intégral obligatoire.
+
+                total_paye_calcule=F(
+                    "montant_total"
+                ),
+            )
+        )
+
+        # ----------------------------------------------------
+        # VENDEUR — UNIQUEMENT SES PROPRES PRESTATIONS
+        # ----------------------------------------------------
+
+        if vendor is not None:
+
+            prestations = prestations.filter(
+
+                vendor_id=vendor.pk,
+
+                bijouterie_id=(
+                    vendor.bijouterie_id
+                ),
+            )
+
+        # ----------------------------------------------------
+        # RECHERCHE FACULTATIVE
+        # ----------------------------------------------------
+
+        if search:
+
+            prestations = prestations.filter(
+
+                Q(
+                    numero_vente__icontains=search
+                )
+
+                | Q(
+                    client__nom__icontains=search
+                )
+
+                | Q(
+                    client__prenom__icontains=search
+                )
+
+                | Q(
+                    client__telephone__icontains=search
+                )
+            )
+
+        return prestations
+
+    # ========================================================
+    # 16. INFORMATIONS DU CLIENT
+    # ========================================================
+
+    @staticmethod
+    def get_client_data(client):
+
+        if client is None:
+            return None
+
+        return {
+            "id": client.pk,
+            "nom": client.nom,
+            "prenom": client.prenom,
+            "telephone": client.telephone,
+        }
+
+    # ========================================================
+    # 17. INFORMATIONS DE LA BIJOUTERIE
+    # ========================================================
+
+    @staticmethod
+    def get_bijouterie_data(bijouterie):
+
+        return {
+            "id": bijouterie.pk,
+            "nom": bijouterie.nom,
+        }
+
+# ============================================================
+# PAIEMENT MULTIMODE D'UNE FACTURE
+# ============================================================
 
 class PaiementFactureMultiModeView(APIView):
     """
     Encaissement multimode d'une facture Rio-Gold.
 
-    - Administrateur, manager ou caissier autorisé.
-    - Vérification de la bijouterie.
-    - Paiement partiel ou intégral.
-    - Un mode une seule fois par requête.
-    - Référence obligatoire selon le mode.
-    - Compte dépôt recherché par client.telephone.
-    - Client du dépôt récupéré automatiquement.
-    - Retrait dépôt et paiement sous transaction.
-    - Stock consommé après paiement intégral.
-    - Conversion proforma en facture définitive.
-    - Génération du hash, QR et PDF.
-    - Téléchargement sécurisé par UUID.
+    La vue délègue toutes les opérations financières
+    au service effectuer_paiement_vente().
     """
 
     permission_classes = [
         IsAuthenticated,
         CanProcessInvoicePayment,
+    ]
+
+    http_method_names = [
+        "post",
+        "options",
     ]
 
     @staticmethod
@@ -5712,12 +5885,31 @@ class PaiementFactureMultiModeView(APIView):
         return str(exc)
 
     @swagger_auto_schema(
-        operation_summary="Paiement multimode d'une facture",
+
+        operation_id="paiementFactureMultiMode",
+
+        operation_summary=(
+            "Paiement multimode d'une facture"
+        ),
 
         operation_description=(
-            "Encaissement partiel ou intégral "
-            "d'une facture avec un ou plusieurs "
-            "modes de paiement."
+            "Encaissement d'une facture avec un ou "
+            "plusieurs modes de paiement.\n\n"
+
+            "### Règles métier\n"
+            "- Paiement intégral obligatoire pour "
+            "les ventes de bijoux en magasin.\n"
+            "- Aucun acompte sur ces ventes.\n"
+            "- Un mode de paiement une seule fois "
+            "par opération.\n"
+            "- Compte dépôt recherché exclusivement "
+            "par numero_compte_depot.\n"
+            "- Vérification du titulaire et "
+            "de la bijouterie.\n"
+            "- Clé d'idempotence UUID obligatoire.\n"
+            "- Consommation du stock après "
+            "paiement intégral.\n"
+            "- Génération de la facture définitive.\n"
         ),
 
         request_body=PaiementMultiModeSerializer,
@@ -5730,965 +5922,194 @@ class PaiementFactureMultiModeView(APIView):
             404: "Ressource introuvable.",
         },
 
-        tags=["Paiements"],
+        tags=["Gestion des paiements"],
     )
-    @transaction.atomic
     def post(self, request):
 
         # ====================================================
-        # 1. AUTORISATION
-        # ====================================================
-
-        user = request.user
-
-        role = (
-            get_role_name(user) or ""
-        ).lower().strip()
-
-        if role not in ALLOWED_PAYMENT_ROLES:
-
-            return error_response(
-                code="ROLE_NOT_ALLOWED",
-                message=(
-                    "Seuls les administrateurs, "
-                    "managers et caissiers peuvent "
-                    "effectuer un paiement."
-                ),
-                status_code=status.HTTP_403_FORBIDDEN,
-            )
-
-        # ====================================================
-        # 2. VALIDATION DU JSON
+        # 1. VALIDATION DU JSON
         # ====================================================
 
         serializer = PaiementMultiModeSerializer(
             data=request.data,
-            context={"request": request},
+            context={
+                "request": request,
+            },
         )
 
-        serializer.is_valid(raise_exception=True)
+        serializer.is_valid(
+            raise_exception=True
+        )
 
         data = serializer.validated_data
 
-        facture_id = data["facture_id"]
-
-        numero_facture = data["numero_facture"]
-
-        client_data = data.get("client") or {}
-
-        lignes_data = data["lignes"]
-
-        total_paiement = data["total_paiement"]
-
-        telephone_client = str(
-            client_data.get("telephone") or ""
-        ).strip()
-
         # ====================================================
-        # 3. VERROUILLAGE DE LA FACTURE
+        # 2. NORMALISER LES LIGNES
         # ====================================================
 
-        facture = (
-            Facture.objects
-            .select_for_update()
+        lignes_data = [
+
+            {
+                "mode_paiement": ligne["mode"],
+
+                "montant_paye": ligne["montant"],
+
+                "reference": ligne.get(
+                    "reference"
+                ),
+
+                "provider_reference": ligne.get(
+                    "provider_reference"
+                ),
+
+                "numero_compte_depot": ligne.get(
+                    "numero_compte_depot"
+                ),
+            }
+
+            for ligne in data["lignes"]
+        ]
+
+        # ====================================================
+        # 3. EXÉCUTER LE SERVICE DE PAIEMENT
+        # ====================================================
+
+        try:
+
+            resultat = effectuer_paiement_vente(
+
+                user=request.user,
+
+                numero_facture=data[
+                    "numero_facture"
+                ],
+
+                lignes_data=lignes_data,
+
+                client_data=data.get(
+                    "client"
+                ),
+
+                idempotency_key=data[
+                    "idempotency_key"
+                ],
+            )
+
+        except DjangoValidationError as exc:
+
+            details = self._validation_error_detail(
+                exc
+            )
+
+            code_http = status.HTTP_400_BAD_REQUEST
+
+            if isinstance(details, dict):
+
+                champs_permission = {
+                    "user",
+                    "permission",
+                    "manager",
+                    "cashier",
+                }
+
+                if champs_permission.intersection(
+                    details.keys()
+                ):
+
+                    code_http = (
+                        status.HTTP_403_FORBIDDEN
+                    )
+
+            return Response(
+                {
+                    "status": "error",
+
+                    "message": (
+                        "Le paiement ne peut pas "
+                        "être effectué."
+                    ),
+
+                    "details": details,
+                },
+                status=code_http,
+            )
+
+        # ====================================================
+        # 4. RÉCUPÉRER LE PAIEMENT ENREGISTRÉ
+        # ====================================================
+        #
+        # Fonctionne également lors du rejeu
+        # d'une clé d'idempotence.
+        #
+        # ====================================================
+
+        paiement = (
+            Paiement.objects
             .select_related(
                 "vente",
                 "vente__client",
-                "vente__vendor",
-                "bijouterie",
+                "facture",
             )
+            .get(
+                pk=resultat["paiement_id"]
+            )
+        )
+
+        vente = paiement.vente
+
+        facture = paiement.facture
+
+        client = vente.client
+
+        # ====================================================
+        # 5. RÉCUPÉRER LES LIGNES ENREGISTRÉES
+        # ====================================================
+
+        lignes = (
+            PaiementLigne.objects
             .filter(
-                pk=facture_id
+                paiement_id=paiement.pk
             )
-            .first()
+            .select_related(
+                "mode_paiement",
+                "compte_depot",
+            )
+            .order_by("pk")
         )
 
-        if facture is None:
+        lignes_response = [
 
-            return error_response(
-                code="FACTURE_NOT_FOUND",
-                message="Facture introuvable.",
-                status_code=status.HTTP_404_NOT_FOUND,
-            )
+            {
+                "id": ligne.pk,
 
-        # ====================================================
-        # 4. ACCÈS À LA BIJOUTERIE
-        # ====================================================
-
-        if not user_can_access_bijouterie(
-            user,
-            facture.bijouterie,
-        ):
-
-            return error_response(
-                code="FACTURE_OUT_OF_SCOPE",
-                message=(
-                    "Vous n'avez pas accès à la "
-                    "bijouterie de cette facture."
+                "mode_paiement": (
+                    ligne.mode_paiement.code
                 ),
-                status_code=status.HTTP_403_FORBIDDEN,
-            )
 
-        # ====================================================
-        # 5. FACTURE PAYABLE
-        # ====================================================
-
-        try:
-
-            validate_facture_payable(facture)
-
-        except DjangoValidationError as exc:
-
-            return error_response(
-                code="FACTURE_NOT_PAYABLE",
-                message=(
-                    "Cette facture ne peut pas "
-                    "être encaissée."
+                "montant_paye": str(
+                    ligne.montant_paye
                 ),
-                details=self._validation_error_detail(exc),
-            )
 
-        if facture.status == Facture.STAT_PAYE:
-
-            return error_response(
-                code="FACTURE_ALREADY_PAID",
-                message="Cette facture est déjà payée.",
-            )
-
-        vente = facture.vente
-
-        if vente is None:
-
-            return error_response(
-                code="SALE_NOT_FOUND",
-                message="Aucune vente liée à la facture.",
-            )
-
-        if vente.bijouterie_id != facture.bijouterie_id:
-
-            return error_response(
-                code="SALE_SHOP_MISMATCH",
-                message=(
-                    "La vente et la facture "
-                    "n'appartiennent pas à la "
-                    "même bijouterie."
+                "reference": (
+                    ligne.reference
                 ),
-            )
 
-        if not VenteProduit.objects.filter(
-            vente_id=vente.pk
-        ).exists():
-
-            return error_response(
-                code="SALE_WITHOUT_JEWELRY",
-                message=(
-                    "Le paiement par facture est réservé "
-                    "aux ventes contenant des bijoux."
+                "provider_reference": (
+                    ligne.provider_reference
                 ),
-            )
 
-        reste_a_payer = Decimal(
-            str(facture.reste_a_payer or "0.00")
-        )
-
-        if reste_a_payer <= Decimal("0.00"):
-
-            return error_response(
-                code="NOTHING_TO_PAY",
-                message="Aucun montant ne reste à payer.",
-            )
-
-        # ====================================================
-        # 6. PROFIL CAISSIER
-        # ====================================================
-
-        cashier = None
-
-        if role == ROLE_CASHIER:
-
-            cashier = (
-                Cashier.objects
-                .select_related(
-                    "bijouterie",
-                    "user",
-                )
-                .filter(
-                    user=user,
-                    verifie=True,
-                )
-                .first()
-            )
-
-            if cashier is None:
-
-                return error_response(
-                    code="CASHIER_PROFILE_INVALID",
-                    message=(
-                        "Profil caissier introuvable "
-                        "ou désactivé."
-                    ),
-                    status_code=status.HTTP_403_FORBIDDEN,
-                )
-
-            if cashier.bijouterie_id != facture.bijouterie_id:
-
-                return error_response(
-                    code="CASHIER_OUT_OF_SCOPE",
-                    message=(
-                        "Cette facture n'appartient pas "
-                        "à la bijouterie du caissier."
-                    ),
-                    status_code=status.HTTP_403_FORBIDDEN,
-                )
-
-        # ====================================================
-        # 7. CONTRÔLE DES LIGNES APRÈS VERROUILLAGE
-        # ====================================================
-
-        normalized_lignes = []
-
-        modes_utilises = set()
-
-        total_verifie = Decimal("0.00")
-
-        compte_depot = None
-
-        for index, item in enumerate(
-            lignes_data,
-            start=1,
-        ):
-
-            mode_code = str(
-                item["mode"]
-            ).lower().strip()
-
-            montant = Decimal(
-                str(item["montant"])
-            )
-
-            reference = item.get("reference")
-
-            # ------------------------------------------------
-            # 7.1. MODE EN DOUBLE
-            # ------------------------------------------------
-
-            if mode_code in modes_utilises:
-
-                return error_response(
-                    code="DUPLICATE_PAYMENT_MODE",
-                    message=(
-                        f"Le mode '{mode_code}' "
-                        "apparaît plusieurs fois."
-                    ),
-                )
-
-            modes_utilises.add(mode_code)
-
-            # ------------------------------------------------
-            # 7.2. MODE DE PAIEMENT ACTIF
-            # ------------------------------------------------
-
-            mode_obj = (
-                ModePaiement.objects
-                .filter(
-                    code__iexact=mode_code,
-                    active=True,
-                )
-                .first()
-            )
-
-            if mode_obj is None:
-
-                return error_response(
-                    code="INVALID_PAYMENT_MODE",
-                    message=(
-                        f"Mode invalide ou inactif : "
-                        f"{mode_code}."
-                    ),
-                )
-
-            # ------------------------------------------------
-            # 7.3. VALIDATION DU MONTANT
-            # ------------------------------------------------
-
-            if (
-                not montant.is_finite()
-                or montant <= Decimal("0.00")
-            ):
-
-                return error_response(
-                    code="INVALID_AMOUNT",
-                    message=(
-                        f"Montant invalide "
-                        f"à la ligne {index}."
-                    ),
-                )
-
-            # ------------------------------------------------
-            # 7.4. MODES DE PAIEMENT ORDINAIRES
-            # ------------------------------------------------
-
-            if not mode_obj.est_mode_depot:
-
-                if (
-                    mode_obj.necessite_reference
-                    and not reference
-                ):
-
-                    return error_response(
-                        code="PAYMENT_REFERENCE_REQUIRED",
-                        message=(
-                            "Une référence est obligatoire "
-                            f"pour le mode '{mode_obj.nom}'."
-                        ),
-                    )
-
-                compte = None
-
-            # ------------------------------------------------
-            # 7.5. PAIEMENT PAR COMPTE DÉPÔT
-            # ------------------------------------------------
-
-            else:
-
-                if reference:
-
-                    return error_response(
-                        code="DEPOT_REFERENCE_NOT_ALLOWED",
-                        message=(
-                            "La référence du compte dépôt "
-                            "est générée automatiquement."
-                        ),
-                    )
-
-                if not telephone_client:
-
-                    return error_response(
-                        code="DEPOT_PHONE_REQUIRED",
-                        message=(
-                            "Le numéro de téléphone est "
-                            "obligatoire pour le compte dépôt."
-                        ),
-                    )
-
-                # --------------------------------------------
-                # RECHERCHE ET VERROUILLAGE DU COMPTE
-                # --------------------------------------------
-
-                if compte_depot is None:
-
-                    comptes = list(
-                        CompteDepot.objects
-                        .select_for_update()
-                        .select_related(
-                            "client",
-                            "client__bijouterie",
-                        )
-                        .filter(
-                            client__telephone=telephone_client,
-                            client__bijouterie_id=(
-                                facture.bijouterie_id
-                            ),
-                        )
-                        .order_by("pk")[:2]
-                    )
-
-                    if not comptes:
-
-                        return error_response(
-                            code="DEPOT_ACCOUNT_NOT_FOUND",
-                            message=(
-                                "Aucun compte dépôt trouvé "
-                                "pour ce numéro de téléphone."
-                            ),
-                            status_code=(
-                                status.HTTP_404_NOT_FOUND
-                            ),
-                        )
-
-                    if len(comptes) > 1:
-
-                        return error_response(
-                            code="DEPOT_ACCOUNT_AMBIGUOUS",
-                            message=(
-                                "Plusieurs comptes dépôts "
-                                "correspondent à ce numéro."
-                            ),
-                        )
-
-                    compte_depot = comptes[0]
-
-                compte = compte_depot
-
-                # --------------------------------------------
-                # VÉRIFICATION DU TITULAIRE
-                # --------------------------------------------
-
-                if not compte.client_id:
-
-                    return error_response(
-                        code="DEPOT_ACCOUNT_WITHOUT_CLIENT",
-                        message=(
-                            "Le compte dépôt n'est associé "
-                            "à aucun client."
-                        ),
-                    )
-
-                # --------------------------------------------
-                # VÉRIFICATION DE LA BIJOUTERIE
-                # --------------------------------------------
-
-                if (
-                    compte.client.bijouterie_id
-                    != facture.bijouterie_id
-                ):
-
-                    return error_response(
-                        code="DEPOT_ACCOUNT_OUT_OF_SCOPE",
-                        message=(
-                            "Le compte dépôt n'appartient "
-                            "pas à cette bijouterie."
-                        ),
-                        status_code=(
-                            status.HTTP_403_FORBIDDEN
-                        ),
-                    )
-
-                # --------------------------------------------
-                # VÉRIFICATION DU SOLDE
-                # --------------------------------------------
-
-                solde_disponible = Decimal(
-                    str(compte.solde or "0.00")
-                )
-
-                if montant > solde_disponible:
-
-                    return error_response(
-                        code="SOLDE_COMPTE_DEPOT_INSUFFISANT",
-                        message=(
-                            "Solde du compte dépôt "
-                            "insuffisant."
-                        ),
-                        details={
-                            "solde_disponible": str(
-                                solde_disponible
-                            ),
-                            "montant_demande": str(
-                                montant
-                            ),
-                        },
-                    )
-
-            # ------------------------------------------------
-            # 7.6. NORMALISATION DES LIGNES
-            # ------------------------------------------------
-
-            total_verifie += montant
-
-            normalized_lignes.append({
-                "mode_obj": mode_obj,
-                "montant": montant,
-                "reference": reference,
-                "compte": compte,
-            })
-
-        # ====================================================
-        # 8. CONTRÔLE DU MONTANT TOTAL
-        # ====================================================
-
-        if total_verifie != total_paiement:
-
-            return error_response(
-                code="PAYMENT_TOTAL_MISMATCH",
-                message=(
-                    "Le montant total validé est "
-                    "incohérent."
+                "numero_compte": (
+                    ligne.compte_depot.numero_compte
+                    if ligne.compte_depot_id
+                    else None
                 ),
-            )
+            }
 
-        if total_paiement > reste_a_payer:
-
-            return error_response(
-                code="PAYMENT_EXCEEDS_BALANCE",
-                message=(
-                    "Le montant reçu dépasse "
-                    "le reste à payer."
-                ),
-                details={
-                    "reste_a_payer": str(
-                        reste_a_payer
-                    ),
-                    "montant_recu": str(
-                        total_paiement
-                    ),
-                    "depassement": str(
-                        total_paiement - reste_a_payer
-                    ),
-                },
-            )
+            for ligne in lignes
+        ]
 
         # ====================================================
-        # 9. IDENTIFICATION DU CLIENT
-        # ====================================================
-
-        client_existant = vente.client
-
-        # ----------------------------------------------------
-        # 9.1. CLIENT DU COMPTE DÉPÔT
-        # ----------------------------------------------------
-
-        if compte_depot is not None:
-
-            client = compte_depot.client
-
-            if (
-                client_existant is not None
-                and client_existant.pk != client.pk
-            ):
-
-                return error_response(
-                    code="DEPOT_CLIENT_MISMATCH",
-                    message=(
-                        "Le compte dépôt n'appartient pas "
-                        "au client de cette vente."
-                    ),
-                )
-
-            nom_saisi = str(
-                client_data.get("nom") or ""
-            ).strip()
-
-            prenom_saisi = str(
-                client_data.get("prenom") or ""
-            ).strip()
-
-            if nom_saisi and (
-                nom_saisi.casefold()
-                != str(
-                    client.nom or ""
-                ).strip().casefold()
-            ):
-
-                return error_response(
-                    code="DEPOT_CLIENT_MISMATCH",
-                    message=(
-                        "Le nom saisi ne correspond pas "
-                        "au titulaire du compte dépôt."
-                    ),
-                )
-
-            if prenom_saisi and (
-                prenom_saisi.casefold()
-                != str(
-                    client.prenom or ""
-                ).strip().casefold()
-            ):
-
-                return error_response(
-                    code="DEPOT_CLIENT_MISMATCH",
-                    message=(
-                        "Le prénom saisi ne correspond pas "
-                        "au titulaire du compte dépôt."
-                    ),
-                )
-
-        # ----------------------------------------------------
-        # 9.2. CLIENT DU PAIEMENT ORDINAIRE
-        # ----------------------------------------------------
-
-        else:
-
-            if client_data:
-
-                try:
-
-                    client = upsert_client_for_payment(
-                        facture=facture,
-                        client_data=client_data,
-                    )
-
-                except DjangoValidationError as exc:
-
-                    transaction.set_rollback(True)
-
-                    return error_response(
-                        code="CLIENT_INVALID",
-                        message=(
-                            "Informations client invalides."
-                        ),
-                        details=(
-                            self._validation_error_detail(exc)
-                        ),
-                    )
-
-            else:
-
-                client = client_existant
-
-        # ----------------------------------------------------
-        # 9.3. VALIDATION FINALE DU CLIENT
-        # ----------------------------------------------------
-
-        if client is None:
-
-            transaction.set_rollback(True)
-
-            return error_response(
-                code="CLIENT_REQUIRED",
-                message=(
-                    "Le nom et le prénom du client "
-                    "sont obligatoires au paiement."
-                ),
-            )
-
-        if (
-            not str(client.nom or "").strip()
-            or not str(client.prenom or "").strip()
-        ):
-
-            transaction.set_rollback(True)
-
-            return error_response(
-                code="CLIENT_INCOMPLETE",
-                message=(
-                    "Le nom et le prénom du client "
-                    "doivent être renseignés."
-                ),
-            )
-
-        # ----------------------------------------------------
-        # 9.4. ASSOCIATION DU CLIENT À LA VENTE
-        # ----------------------------------------------------
-
-        if vente.client_id != client.pk:
-
-            vente.client = client
-
-            vente.save(
-                update_fields=["client"]
-            )
-
-        # ====================================================
-        # 10. CRÉATION DU PAIEMENT
-        # ====================================================
-
-        try:
-
-            paiement = Paiement.objects.create(
-                facture=facture,
-                vente=vente,
-                created_by=user,
-                cashier=cashier,
-            )
-
-        except DjangoValidationError as exc:
-
-            transaction.set_rollback(True)
-
-            return error_response(
-                code="PAYMENT_CREATION_FAILED",
-                message=(
-                    "Impossible de créer le paiement."
-                ),
-                details=(
-                    self._validation_error_detail(exc)
-                ),
-                status_code=status.HTTP_400_BAD_REQUEST,
-            )
-
-        lignes_creees = []
-
-        # ====================================================
-        # 11. CRÉATION DES LIGNES ET RETRAITS
-        # ====================================================
-
-        for item in normalized_lignes:
-
-            mode_obj = item["mode_obj"]
-
-            montant = item["montant"]
-
-            reference = item["reference"]
-
-            # ------------------------------------------------
-            # 11.1. PAIEMENT PAR COMPTE DÉPÔT
-            # ------------------------------------------------
-
-            if mode_obj.est_mode_depot:
-
-                compte = item["compte"]
-
-                compte.refresh_from_db()
-
-                solde_actuel = Decimal(
-                    str(compte.solde or "0.00")
-                )
-
-                if montant > solde_actuel:
-
-                    transaction.set_rollback(True)
-
-                    return error_response(
-                        code="SOLDE_COMPTE_DEPOT_INSUFFISANT",
-                        message=(
-                            "Le solde du compte dépôt "
-                            "est devenu insuffisant."
-                        ),
-                    )
-
-                # --------------------------------------------
-                # RÉFÉRENCE DU RETRAIT
-                # --------------------------------------------
-
-                reference_retrait = (
-                    f"FACTURE-{facture.numero_facture}"
-                    f"-PAIEMENT-{paiement.pk}"
-                )
-
-                # --------------------------------------------
-                # EXÉCUTION DU RETRAIT
-                # --------------------------------------------
-
-                try:
-
-                    tx = effectuer_retrait(
-                        compte_id=compte.pk,
-                        montant=montant,
-                        user=user,
-                        reference=reference_retrait,
-                        commentaire=(
-                            "Paiement de la facture "
-                            f"{facture.numero_facture}"
-                        ),
-                    )
-
-                except DjangoValidationError as exc:
-
-                    transaction.set_rollback(True)
-
-                    return error_response(
-                        code="DEPOT_WITHDRAWAL_FAILED",
-                        message=(
-                            "Le retrait du compte dépôt "
-                            "a échoué."
-                        ),
-                        details=(
-                            self._validation_error_detail(exc)
-                        ),
-                    )
-
-                # --------------------------------------------
-                # RÉFÉRENCE AUTOMATIQUE DU COMPTE DÉPÔT
-                # --------------------------------------------
-
-                reference_depot = (
-                    f"COMPTE_DEPOT-{tx.pk}"
-                )
-
-                # --------------------------------------------
-                # CRÉATION DE LA LIGNE DE PAIEMENT
-                # --------------------------------------------
-
-                try:
-
-                    ligne = PaiementLigne.objects.create(
-                        paiement=paiement,
-                        mode_paiement=mode_obj,
-                        montant_paye=montant,
-                        reference=reference_depot,
-                        compte_depot=compte,
-                        transaction_depot=tx,
-                    )
-
-                except DjangoValidationError as exc:
-
-                    transaction.set_rollback(True)
-
-                    return error_response(
-                        code="PAYMENT_LINE_CREATION_FAILED",
-                        message=(
-                            "Impossible de créer "
-                            "la ligne de paiement."
-                        ),
-                        details=(
-                            self._validation_error_detail(exc)
-                        ),
-                        status_code=(
-                            status.HTTP_400_BAD_REQUEST
-                        ),
-                    )
-
-                # --------------------------------------------
-                # NOTIFICATION APRÈS VALIDATION
-                # --------------------------------------------
-
-                transaction.on_commit(
-                    lambda tx=tx: (
-                        send_compte_depot_facture_notification(
-                            tx
-                        )
-                    ),
-                    robust=True,
-                )
-
-            # ------------------------------------------------
-            # 11.2. PAIEMENT ORDINAIRE
-            # ------------------------------------------------
-
-            else:
-
-                try:
-
-                    ligne = PaiementLigne.objects.create(
-                        paiement=paiement,
-                        mode_paiement=mode_obj,
-                        montant_paye=montant,
-                        reference=reference,
-                    )
-
-                except DjangoValidationError as exc:
-
-                    transaction.set_rollback(True)
-
-                    return error_response(
-                        code="PAYMENT_LINE_CREATION_FAILED",
-                        message=(
-                            "Impossible de créer "
-                            "la ligne de paiement."
-                        ),
-                        details=(
-                            self._validation_error_detail(exc)
-                        ),
-                        status_code=(
-                            status.HTTP_400_BAD_REQUEST
-                        ),
-                    )
-
-            lignes_creees.append(ligne)
-
-        # ====================================================
-        # 12. RECALCUL DU STATUT DE LA FACTURE
-        # ====================================================
-
-        Facture.recompute_facture_status(facture)
-
-        facture.refresh_from_db()
-
-        # ====================================================
-        # 13. PROFORMA -> FACTURE DÉFINITIVE
-        # ====================================================
-
-        if (
-            facture.type_facture == Facture.TYPE_PROFORMA
-            and facture.status == Facture.STAT_PAYE
-        ):
-
-            facture.type_facture = Facture.TYPE_FACTURE
-
-            facture.save(
-                update_fields=["type_facture"]
-            )
-
-        # ====================================================
-        # 14. CONSOMMATION DU STOCK VENDEUR
-        # ====================================================
-
-        audit = {
-            "created": 0,
-            "already": 0,
-            "lines_done": 0,
-        }
-
-        if (
-            facture.status == Facture.STAT_PAYE
-            and not facture.stock_consumed
-        ):
-
-            try:
-
-                audit = confirm_sale_out_from_vendor(
-                    facture=facture,
-                    by_user=user,
-                )
-
-                facture.refresh_from_db()
-
-            except DjangoValidationError as exc:
-
-                transaction.set_rollback(True)
-
-                return error_response(
-                    code="STOCK_CONSUMPTION_FAILED",
-                    message=(
-                        "La consommation du stock "
-                        "vendeur a échoué."
-                    ),
-                    details=(
-                        self._validation_error_detail(exc)
-                    ),
-                )
-
-        # ====================================================
-        # 15. GÉNÉRATION DE LA FACTURE PDF
-        # ====================================================
-
-        if facture.status == Facture.STAT_PAYE:
-
-            if not facture.facture_pdf:
-
-                # --------------------------------------------
-                # GÉNÉRATION DU HASH
-                # --------------------------------------------
-
-                if not facture.integrity_hash:
-
-                    generate_facture_hash(facture)
-
-                # --------------------------------------------
-                # GÉNÉRATION DU QR CODE
-                # --------------------------------------------
-
-                if not facture.qr_code_image:
-
-                    generate_facture_qr(facture)
-
-                # --------------------------------------------
-                # GÉNÉRATION DU PDF
-                # --------------------------------------------
-
-                generate_facture_pdf(facture)
-
-                facture.refresh_from_db()
-
-                if not facture.facture_pdf:
-
-                    raise APIException(
-                        "Erreur lors de la génération "
-                        "du PDF de la facture."
-                    )
-
-        # ====================================================
-        # 16. VERROUILLAGE DE LA FACTURE PAYÉE
-        # ====================================================
-
-        if facture.status == Facture.STAT_PAYE:
-
-            if not facture.is_locked:
-
-                facture.is_locked = True
-
-                facture.locked_at = timezone.now()
-
-                facture.save(
-                    update_fields=[
-                        "is_locked",
-                        "locked_at",
-                    ]
-                )
-
-        # ====================================================
-        # 17. URL DE TÉLÉCHARGEMENT SÉCURISÉE
+        # 6. URL SÉCURISÉE DE LA FACTURE PDF
         # ====================================================
 
         facture_pdf_url = None
@@ -6696,281 +6117,156 @@ class PaiementFactureMultiModeView(APIView):
         facture_download_url = None
 
         if (
-            facture.status == Facture.STAT_PAYE
+            facture.type_facture == Facture.TYPE_FACTURE
+            and facture.status == Facture.STAT_PAYE
+            and facture.est_reglee()
+            and facture.stock_consumed
+            and facture.is_locked
+            and facture.locked_at
+            and facture.integrity_hash
+            and facture.signed_at
+            and facture.qr_code_image
             and facture.facture_pdf
         ):
 
-            facture_download_url = (
-                request.build_absolute_uri(
-                    reverse(
-                        "facture-download",
-                        kwargs={
-                            "uuid": facture.uuid,
-                        },
-                    )
+            facture_pdf_url = request.build_absolute_uri(
+                reverse(
+                    "facture-a5-portrait",
+                    kwargs={
+                        "uuid": facture.uuid,
+                    },
                 )
             )
 
-            facture_pdf_url = facture_download_url
+            facture_download_url = facture_pdf_url
 
         # ====================================================
-        # 18. RÉPONSE HTTP 201
+        # 7. INFORMATIONS DU CLIENT
         # ====================================================
 
-        return Response(
-            {
-                "status": "success",
+        client_response = None
 
-                "message": (
-                    "Paiement effectué avec succès."
+        if client is not None:
+
+            client_response = {
+
+                "id": client.pk,
+
+                "nom": client.nom,
+
+                "prenom": client.prenom,
+
+                "telephone": client.telephone,
+            }
+
+        # ====================================================
+        # 8. CONSTRUIRE LA RÉPONSE
+        # ====================================================
+
+        reponse = {
+
+            "message": (
+                "Paiement effectué avec succès."
+            ),
+
+            "paiement_id": paiement.pk,
+
+            "vente": {
+
+                "id": vente.pk,
+
+                "uuid": vente.uuid,
+
+                "numero_vente": (
+                    vente.numero_vente
                 ),
 
-                "paiement_id": paiement.pk,
-
-                # ============================================
-                # VENTE
-                # ============================================
-
-                "vente": {
-                    "id": vente.pk,
-
-                    "numero_vente": vente.numero_vente,
-
-                    "montant_total": str(
-                        vente.montant_total
-                    ),
-                },
-
-                # ============================================
-                # FACTURE
-                # ============================================
-
-                "facture": {
-                    "id": facture.pk,
-
-                    "uuid": str(
-                        facture.uuid
-                    ),
-
-                    "numero_facture": (
-                        facture.numero_facture
-                    ),
-
-                    "type_facture": (
-                        facture.type_facture
-                    ),
-
-                    "status": facture.status,
-
-                    "montant_total": str(
-                        facture.montant_total
-                    ),
-
-                    "total_paye": str(
-                        facture.total_paye
-                    ),
-
-                    "reste_a_payer": str(
-                        facture.reste_a_payer
-                    ),
-
-                    "stock_consumed": (
-                        facture.stock_consumed
-                    ),
-                },
-
-                # ============================================
-                # CLIENT
-                # ============================================
-
-                "client": {
-                    "id": client.pk,
-
-                    "nom": client.nom,
-
-                    "prenom": client.prenom,
-
-                    "telephone": client.telephone,
-                },
-
-                # ============================================
-                # LIGNES DE PAIEMENT
-                # ============================================
-
-                "lignes": [
-                    {
-                        "id": ligne.pk,
-
-                        "mode_paiement": (
-                            ligne.mode_paiement.code
-                        ),
-
-                        "montant_paye": str(
-                            ligne.montant_paye
-                        ),
-
-                        "reference": ligne.reference,
-
-                        "provider_reference": (
-                            ligne.provider_reference
-                        ),
-
-                        "numero_compte": (
-                            ligne.compte_depot.numero_compte
-                            if ligne.compte_depot_id
-                            else None
-                        ),
-                    }
-
-                    for ligne in lignes_creees
-                ],
-
-                # ============================================
-                # STOCK
-                # ============================================
-
-                "stock": audit,
-
-                # ============================================
-                # DOCUMENTS PDF
-                # ============================================
-
-                "facture_pdf_url": (
-                    facture_pdf_url
-                ),
-
-                "facture_download_url": (
-                    facture_download_url
+                "montant_total": (
+                    vente.montant_total
                 ),
             },
 
+            "facture": {
+
+                "id": facture.pk,
+
+                "uuid": facture.uuid,
+
+                "numero_facture": (
+                    facture.numero_facture
+                ),
+
+                "type_facture": (
+                    facture.type_facture
+                ),
+
+                "status": facture.status,
+
+                "montant_total": (
+                    facture.montant_total
+                ),
+
+                "total_paye": (
+                    facture.total_paye
+                ),
+
+                "reste_a_payer": (
+                    facture.reste_a_payer
+                ),
+
+                "stock_consumed": (
+                    facture.stock_consumed
+                ),
+            },
+
+            "client": client_response,
+
+            "lignes": lignes_response,
+
+            "stock": (
+                resultat.get("stock_result")
+                or {
+                    "created": 0,
+                    "already": 0,
+                    "lines_done": 0,
+                }
+            ),
+
+            "facture_pdf_url": (
+                facture_pdf_url
+            ),
+
+            "facture_download_url": (
+                facture_download_url
+            ),
+        }
+
+        # ====================================================
+        # 9. SÉRIALISATION DE LA RÉPONSE
+        # ====================================================
+
+        response_serializer = (
+            PaiementFactureMultiModeResponseSerializer(
+                instance=reponse,
+                context={
+                    "request": request,
+                },
+            )
+        )
+
+        response = Response(
+            {
+                "status": "success",
+                **response_serializer.data,
+            },
             status=status.HTTP_201_CREATED,
         )
 
+        response["Cache-Control"] = (
+            "private, no-store, max-age=0"
+        )
 
-# # PDF
-# def _can_access_facture(user, facture: Facture) -> bool:
-#     """
-#     Vérifie les droits d'accès à une facture.
-
-#     Admin   : toutes les factures.
-#     Manager : factures de ses bijouteries.
-#     Cashier : factures de sa bijouterie.
-#     Vendor  : factures de ses propres ventes.
-#     """
-
-#     if not user or not getattr(
-#         user, "is_authenticated", False
-#     ):
-#         return False
-
-#     if not facture or not facture.bijouterie_id:
-#         return False
-
-#     role = (
-#         get_role_name(user) or ""
-#     ).lower().strip()
-
-#     # =====================================================
-#     # ADMIN
-#     # =====================================================
-
-#     if role == ROLE_ADMIN:
-#         return True
-
-#     # =====================================================
-#     # MANAGER
-#     # =====================================================
-
-#     if role == ROLE_MANAGER:
-
-#         manager_profile = getattr(
-#             user,
-#             "staff_manager_profile",
-#             None,
-#         )
-
-#         if not (
-#             manager_profile
-#             and getattr(
-#                 manager_profile, "verifie", False
-#             )
-#         ):
-#             return False
-
-#         return (
-#             manager_profile.bijouteries
-#             .filter(id=facture.bijouterie_id)
-#             .exists()
-#         )
-
-#     # =====================================================
-#     # CASHIER
-#     # =====================================================
-
-#     if role == ROLE_CASHIER:
-
-#         cashier_profile = getattr(
-#             user,
-#             "staff_cashier_profile",
-#             None,
-#         )
-
-#         if not (
-#             cashier_profile
-#             and getattr(
-#                 cashier_profile, "verifie", False
-#             )
-#         ):
-#             return False
-
-#         return (
-#             cashier_profile.bijouterie_id
-#             == facture.bijouterie_id
-#         )
-
-#     # =====================================================
-#     # VENDOR
-#     # =====================================================
-
-#     if role == ROLE_VENDOR:
-
-#         vendor_profile = getattr(
-#             user,
-#             "staff_vendor_profile",
-#             None,
-#         )
-
-#         if not (
-#             vendor_profile
-#             and getattr(
-#                 vendor_profile, "verifie", False
-#             )
-#             and vendor_profile.bijouterie_id
-#         ):
-#             return False
-
-#         vente = getattr(
-#             facture,
-#             "vente",
-#             None,
-#         )
-
-#         if not vente:
-#             return False
-
-#         if vente.bijouterie_id != facture.bijouterie_id:
-#             return False
-
-#         if (
-#             vendor_profile.bijouterie_id
-#             != facture.bijouterie_id
-#         ):
-#             return False
-
-#         return vente.vendor_id == vendor_profile.id
-
-#     return False
+        return response
 
 
 # ============================================================
@@ -7131,179 +6427,179 @@ def _can_access_facture(user, facture: Facture) -> bool:
     return False
 
 
-class FactureDownloadAPIView(APIView):
-    """
-    Téléchargement sécurisé d'une facture Rio-Gold.
+# class FactureDownloadAPIView(APIView):
+#     """
+#     Téléchargement sécurisé d'une facture Rio-Gold.
 
-    - Identification de la facture par UUID.
-    - Authentification obligatoire.
-    - Vérification des droits d'accès.
-    - Facture intégralement payée.
-    - Téléchargement du PDF déjà généré.
-    - Aucune modification de la facture.
-    """
+#     - Identification de la facture par UUID.
+#     - Authentification obligatoire.
+#     - Vérification des droits d'accès.
+#     - Facture intégralement payée.
+#     - Téléchargement du PDF déjà généré.
+#     - Aucune modification de la facture.
+#     """
 
-    permission_classes = [
-        IsAuthenticated,
-    ]
+#     permission_classes = [
+#         IsAuthenticated,
+#     ]
 
-    http_method_names = [
-        "get",
-        "head",
-        "options",
-    ]
+#     http_method_names = [
+#         "get",
+#         "head",
+#         "options",
+#     ]
 
-    @swagger_auto_schema(
-        operation_summary="Télécharger une facture PDF",
-        operation_description=(
-            "Téléchargement sécurisé d'une facture "
-            "définitive intégralement payée, "
-            "à partir de son UUID."
-        ),
-        responses={
-            200: "Fichier PDF de la facture.",
-            400: "Facture non intégralement payée.",
-            401: "Authentification obligatoire.",
-            403: "Accès refusé.",
-            404: "Facture ou fichier PDF introuvable.",
-        },
-        tags=["Factures"],
-    )
-    def get(self, request, uuid):
+#     @swagger_auto_schema(
+#         operation_summary="Télécharger une facture PDF",
+#         operation_description=(
+#             "Téléchargement sécurisé d'une facture "
+#             "définitive intégralement payée, "
+#             "à partir de son UUID."
+#         ),
+#         responses={
+#             200: "Fichier PDF de la facture.",
+#             400: "Facture non intégralement payée.",
+#             401: "Authentification obligatoire.",
+#             403: "Accès refusé.",
+#             404: "Facture ou fichier PDF introuvable.",
+#         },
+#         tags=["Factures"],
+#     )
+#     def get(self, request, uuid):
 
-        # ====================================================
-        # 1. RECHERCHE DE LA FACTURE
-        # ====================================================
+#         # ====================================================
+#         # 1. RECHERCHE DE LA FACTURE
+#         # ====================================================
 
-        facture = get_object_or_404(
-            Facture.objects.select_related(
-                "bijouterie",
-                "vente",
-                "vente__client",
-                "vente__vendor",
-            ),
-            uuid=uuid,
-        )
+#         facture = get_object_or_404(
+#             Facture.objects.select_related(
+#                 "bijouterie",
+#                 "vente",
+#                 "vente__client",
+#                 "vente__vendor",
+#             ),
+#             uuid=uuid,
+#         )
 
-        # ====================================================
-        # 2. VÉRIFICATION DES AUTORISATIONS
-        # ====================================================
+#         # ====================================================
+#         # 2. VÉRIFICATION DES AUTORISATIONS
+#         # ====================================================
 
-        if not _can_access_facture(
-            request.user,
-            facture,
-        ):
-            return Response(
-                {
-                    "code": "ACCESS_DENIED",
-                    "message": (
-                        "Vous n'êtes pas autorisé "
-                        "à télécharger cette facture."
-                    ),
-                },
-                status=status.HTTP_403_FORBIDDEN,
-            )
+#         if not _can_access_facture(
+#             request.user,
+#             facture,
+#         ):
+#             return Response(
+#                 {
+#                     "code": "ACCESS_DENIED",
+#                     "message": (
+#                         "Vous n'êtes pas autorisé "
+#                         "à télécharger cette facture."
+#                     ),
+#                 },
+#                 status=status.HTTP_403_FORBIDDEN,
+#             )
 
-        # ====================================================
-        # 3. VÉRIFICATION DU STATUT
-        # ====================================================
+#         # ====================================================
+#         # 3. VÉRIFICATION DU STATUT
+#         # ====================================================
 
-        if facture.status != Facture.STAT_PAYE:
+#         if facture.status != Facture.STAT_PAYE:
 
-            return Response(
-                {
-                    "code": "FACTURE_NOT_PAID",
-                    "message": (
-                        "Cette facture n'est pas "
-                        "intégralement payée."
-                    ),
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+#             return Response(
+#                 {
+#                     "code": "FACTURE_NOT_PAID",
+#                     "message": (
+#                         "Cette facture n'est pas "
+#                         "intégralement payée."
+#                     ),
+#                 },
+#                 status=status.HTTP_400_BAD_REQUEST,
+#             )
 
-        # ====================================================
-        # 4. VÉRIFICATION DU TYPE DE FACTURE
-        # ====================================================
+#         # ====================================================
+#         # 4. VÉRIFICATION DU TYPE DE FACTURE
+#         # ====================================================
 
-        if facture.type_facture not in {
-            Facture.TYPE_FACTURE,
-            Facture.TYPE_FINALE,
-        }:
+#         if facture.type_facture not in {
+#             Facture.TYPE_FACTURE,
+#             Facture.TYPE_FINALE,
+#         }:
 
-            return Response(
-                {
-                    "code": "INVALID_INVOICE_TYPE",
-                    "message": (
-                        "Seules les factures définitives "
-                        "peuvent être téléchargées "
-                        "depuis cette interface."
-                    ),
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+#             return Response(
+#                 {
+#                     "code": "INVALID_INVOICE_TYPE",
+#                     "message": (
+#                         "Seules les factures définitives "
+#                         "peuvent être téléchargées "
+#                         "depuis cette interface."
+#                     ),
+#                 },
+#                 status=status.HTTP_400_BAD_REQUEST,
+#             )
 
-        # ====================================================
-        # 5. VÉRIFICATION DU FICHIER PDF
-        # ====================================================
+#         # ====================================================
+#         # 5. VÉRIFICATION DU FICHIER PDF
+#         # ====================================================
 
-        if not facture.facture_pdf:
+#         if not facture.facture_pdf:
 
-            return Response(
-                {
-                    "code": "PDF_NOT_FOUND",
-                    "message": (
-                        "Le PDF de cette facture "
-                        "n'est pas disponible."
-                    ),
-                },
-                status=status.HTTP_404_NOT_FOUND,
-            )
+#             return Response(
+#                 {
+#                     "code": "PDF_NOT_FOUND",
+#                     "message": (
+#                         "Le PDF de cette facture "
+#                         "n'est pas disponible."
+#                     ),
+#                 },
+#                 status=status.HTTP_404_NOT_FOUND,
+#             )
 
-        # ====================================================
-        # 6. OUVERTURE DU FICHIER PDF
-        # ====================================================
+#         # ====================================================
+#         # 6. OUVERTURE DU FICHIER PDF
+#         # ====================================================
 
-        try:
+#         try:
 
-            fichier = facture.facture_pdf.open("rb")
+#             fichier = facture.facture_pdf.open("rb")
 
-        except FileNotFoundError:
+#         except FileNotFoundError:
 
-            return Response(
-                {
-                    "code": "PDF_FILE_NOT_FOUND",
-                    "message": (
-                        "Le fichier PDF de la facture "
-                        "est introuvable sur le serveur."
-                    ),
-                },
-                status=status.HTTP_404_NOT_FOUND,
-            )
+#             return Response(
+#                 {
+#                     "code": "PDF_FILE_NOT_FOUND",
+#                     "message": (
+#                         "Le fichier PDF de la facture "
+#                         "est introuvable sur le serveur."
+#                     ),
+#                 },
+#                 status=status.HTTP_404_NOT_FOUND,
+#             )
 
-        # ====================================================
-        # 7. NOM DU FICHIER
-        # ====================================================
+#         # ====================================================
+#         # 7. NOM DU FICHIER
+#         # ====================================================
 
-        filename = f"{facture.numero_facture}.pdf"
+#         filename = f"{facture.numero_facture}.pdf"
 
-        # ====================================================
-        # 8. TÉLÉCHARGEMENT DU PDF
-        # ====================================================
+#         # ====================================================
+#         # 8. TÉLÉCHARGEMENT DU PDF
+#         # ====================================================
 
-        response = FileResponse(
-            fichier,
-            as_attachment=True,
-            filename=filename,
-            content_type="application/pdf",
-        )
+#         response = FileResponse(
+#             fichier,
+#             as_attachment=True,
+#             filename=filename,
+#             content_type="application/pdf",
+#         )
 
-        response["Cache-Control"] = (
-            "private, no-store, max-age=0"
-        )
+#         response["Cache-Control"] = (
+#             "private, no-store, max-age=0"
+#         )
 
-        response["X-Content-Type-Options"] = "nosniff"
+#         response["X-Content-Type-Options"] = "nosniff"
 
-        return response
+#         return response
 
 
 
@@ -8221,73 +7517,745 @@ class TicketPaiement80mmESCPosView(APIView):
         return response
     
 
+# class FactureA5PortraitView(APIView):
+#     """
+#     Téléchargement d'une facture PDF A5 portrait.
+
+#     Format :
+#     - A5 portrait : 148 x 210 mm.
+
+#     Règles métier Rio-Gold :
+#     - Bijoux uniquement : autorisé.
+#     - Bijoux + prestations : autorisé.
+#     - Prestations uniquement : interdit.
+#     - Facture proforma : autorisée.
+#     - Facture définitive : autorisée.
+
+#     Les montants sont fournis par :
+#     build_facture_pdf_data(facture).
+
+#     Cette vue ne modifie aucune donnée métier :
+#     - Aucun paiement.
+#     - Aucun mouvement de stock.
+#     - Aucune modification de facture.
+#     """
+
+#     permission_classes = [IsAuthenticated]
+
+#     @swagger_auto_schema(
+#         operation_summary=(
+#             "Télécharger une facture PDF A5 portrait"
+#         ),
+#         operation_description="""
+# Télécharge une facture au format PDF A5 portrait.
+
+# Règles métier :
+
+# - Bijoux uniquement : autorisé.
+# - Bijoux + prestations : autorisé.
+# - Prestations uniquement : interdit.
+# - Facture proforma : autorisée.
+# - Facture définitive : autorisée.
+# - L'utilisateur doit avoir accès à la facture.
+
+# Les montants sont calculés par build_facture_pdf_data.
+
+# Aucune modification financière ou de stock.
+#         """,
+#         responses={
+#             200: openapi.Response(
+#                 description=(
+#                     "Facture PDF A5 portrait générée avec succès."
+#                 )
+#             ),
+#             400: "Facture ou vente non éligible.",
+#             403: "Accès refusé.",
+#             404: "Facture introuvable.",
+#             500: "Erreur lors de la génération PDF.",
+#         },
+#         tags=["Gestion des factures"],
+#     )
+#     def get(
+#         self,
+#         request,
+#         numero_facture: str,
+#     ):
+
+#         # =====================================================
+#         # 1. RECHERCHE DE LA FACTURE
+#         # =====================================================
+
+#         facture = (
+#             Facture.objects
+#             .select_related(
+#                 "vente",
+#                 "vente__client",
+#                 "vente__vendor",
+#                 "vente__vendor__user",
+#                 "bijouterie",
+#             )
+#             .prefetch_related(
+#                 # ---------------------------------------------
+#                 # Bijoux
+#                 # ---------------------------------------------
+#                 "vente__lignes",
+
+#                 # ProduitLine : source de vérité
+#                 "vente__lignes__produit_line",
+#                 "vente__lignes__produit_line__lot",
+
+#                 # Produit associé à ProduitLine
+#                 "vente__lignes__produit_line__produit",
+#                 "vente__lignes__produit_line__produit__purete",
+#                 "vente__lignes__produit_line__produit__marque",
+#                 "vente__lignes__produit_line__produit__categorie",
+#                 "vente__lignes__produit_line__produit__modele",
+
+#                 # ---------------------------------------------
+#                 # Prestations
+#                 # ---------------------------------------------
+#                 "vente__autres",
+
+#                 # ---------------------------------------------
+#                 # Paiements
+#                 # ---------------------------------------------
+#                 "paiements",
+#                 "paiements__lignes",
+#                 "paiements__lignes__mode_paiement",
+#             )
+#             .filter(
+#                 numero_facture__iexact=numero_facture,
+#             )
+#             .first()
+#         )
+
+#         # =====================================================
+#         # 2. FACTURE INTROUVABLE
+#         # =====================================================
+
+#         if facture is None:
+#             return error_response(
+#                 code="FACTURE_NOT_FOUND",
+#                 message=(
+#                     f"Facture introuvable : "
+#                     f"{numero_facture}."
+#                 ),
+#                 status_code=status.HTTP_404_NOT_FOUND,
+#             )
+
+#         # =====================================================
+#         # 3. PERMISSION
+#         # =====================================================
+
+#         if not _can_access_facture(
+#             request.user,
+#             facture,
+#         ):
+#             return error_response(
+#                 code="FACTURE_ACCESS_DENIED",
+#                 message="Accès refusé à cette facture.",
+#                 status_code=status.HTTP_403_FORBIDDEN,
+#             )
+
+#         # =====================================================
+#         # 4. VENTE ASSOCIÉE
+#         # =====================================================
+
+#         if not facture.vente_id:
+#             return error_response(
+#                 code="FACTURE_WITHOUT_SALE",
+#                 message=(
+#                     "Aucune vente n'est associée "
+#                     "à cette facture."
+#                 ),
+#                 status_code=status.HTTP_400_BAD_REQUEST,
+#             )
+
+#         vente = facture.vente
+
+#         # =====================================================
+#         # 5. VÉRIFICATION DES BIJOUX
+#         # =====================================================
+
+#         # Les factures sont réservées aux ventes
+#         # contenant au moins un bijou.
+#         #
+#         # Les ventes uniquement composées de prestations
+#         # doivent produire un reçu de paiement.
+
+#         if not vente.lignes.exists():
+#             return error_response(
+#                 code="SALE_WITHOUT_JEWELRY",
+#                 message=(
+#                     "Impossible de générer une facture PDF : "
+#                     "cette vente ne contient aucun bijou. "
+#                     "Les ventes composées uniquement de "
+#                     "prestations doivent utiliser un reçu "
+#                     "de paiement."
+#                 ),
+#                 status_code=status.HTTP_400_BAD_REQUEST,
+#             )
+
+#         # =====================================================
+#         # 6. COHÉRENCE BIJOUTERIE
+#         # =====================================================
+
+#         if not facture.bijouterie_id:
+#             return error_response(
+#                 code="FACTURE_WITHOUT_STORE",
+#                 message=(
+#                     "Aucune bijouterie n'est associée "
+#                     "à cette facture."
+#                 ),
+#                 status_code=status.HTTP_400_BAD_REQUEST,
+#             )
+
+#         if (
+#             vente.bijouterie_id
+#             != facture.bijouterie_id
+#         ):
+#             return error_response(
+#                 code="INVOICE_STORE_MISMATCH",
+#                 message=(
+#                     "La bijouterie de la vente ne correspond "
+#                     "pas à celle de la facture."
+#                 ),
+#                 status_code=status.HTTP_400_BAD_REQUEST,
+#             )
+
+#         # =====================================================
+#         # 7. TYPE DE FACTURE
+#         # =====================================================
+
+#         if facture.type_facture not in (
+#             Facture.TYPE_PROFORMA,
+#             Facture.TYPE_FACTURE,
+#         ):
+#             return error_response(
+#                 code="INVALID_INVOICE_TYPE",
+#                 message=(
+#                     "Seules les factures proforma "
+#                     "et définitives sont autorisées."
+#                 ),
+#                 status_code=status.HTTP_400_BAD_REQUEST,
+#             )
+
+#         # =====================================================
+#         # 8. PRÉPARATION DES DONNÉES PDF
+#         # =====================================================
+
+#         try:
+#             data = build_facture_pdf_data(
+#                 facture
+#             )
+
+#         except ValueError as exc:
+#             logger.warning(
+#                 "Données PDF invalides. Facture=%s : %s",
+#                 facture.numero_facture,
+#                 exc,
+#             )
+
+#             return error_response(
+#                 code="FACTURE_PDF_DATA_INVALID",
+#                 message=str(exc),
+#                 status_code=status.HTTP_400_BAD_REQUEST,
+#             )
+
+#         except Exception:
+#             logger.exception(
+#                 "Erreur de préparation des données PDF. "
+#                 "Facture=%s",
+#                 facture.numero_facture,
+#             )
+
+#             return error_response(
+#                 code="FACTURE_PDF_DATA_FAILED",
+#                 message=(
+#                     "Erreur lors de la préparation "
+#                     "des données de la facture."
+#                 ),
+#                 status_code=(
+#                     status.HTTP_500_INTERNAL_SERVER_ERROR
+#                 ),
+#             )
+
+#         # =====================================================
+#         # 9. GÉNÉRATION PDF A5 PORTRAIT
+#         # =====================================================
+
+#         buffer = BytesIO()
+
+#         try:
+#             build_facture_a5_portrait_pdf(
+#                 buffer,
+#                 data,
+#             )
+
+#             # Vérifier qu'un PDF a été généré.
+#             if buffer.tell() == 0:
+#                 raise ValueError(
+#                     "Le générateur a retourné un PDF vide."
+#                 )
+
+#             buffer.seek(0)
+
+#             # Vérifier la signature PDF.
+#             if buffer.read(5) != b"%PDF-":
+#                 raise ValueError(
+#                     "Le fichier généré n'est pas un PDF valide."
+#                 )
+
+#             buffer.seek(0)
+
+#         except Exception:
+#             buffer.close()
+
+#             logger.exception(
+#                 "Erreur de génération du PDF A5 portrait. "
+#                 "Facture=%s",
+#                 facture.numero_facture,
+#             )
+
+#             return error_response(
+#                 code="FACTURE_PDF_GENERATION_FAILED",
+#                 message=(
+#                     "Erreur lors de la génération "
+#                     "du PDF de la facture."
+#                 ),
+#                 status_code=(
+#                     status.HTTP_500_INTERNAL_SERVER_ERROR
+#                 ),
+#             )
+
+#         # =====================================================
+#         # 10. NOM DU FICHIER
+#         # =====================================================
+
+#         safe_numero = get_valid_filename(
+#             str(facture.numero_facture)
+#         )
+
+#         if facture.type_facture == Facture.TYPE_PROFORMA:
+#             filename = (
+#                 f"proforma_{safe_numero}.pdf"
+#             )
+#         else:
+#             filename = (
+#                 f"facture_{safe_numero}.pdf"
+#             )
+
+#         # =====================================================
+#         # 11. RÉPONSE PDF
+#         # =====================================================
+
+#         response = FileResponse(
+#             buffer,
+#             as_attachment=True,
+#             filename=filename,
+#             content_type="application/pdf",
+#         )
+
+#         response["Cache-Control"] = "no-store"
+#         response["X-Content-Type-Options"] = "nosniff"
+
+#         return response
+
 class FactureA5PortraitView(APIView):
     """
-    Téléchargement d'une facture PDF A5 portrait.
+    Téléchargement sécurisé des factures Rio-Gold.
 
-    Format :
-    - A5 portrait : 148 x 210 mm.
+    Format : A5 portrait (148 x 210 mm).
 
-    Règles métier Rio-Gold :
-    - Bijoux uniquement : autorisé.
-    - Bijoux + prestations : autorisé.
-    - Prestations uniquement : interdit.
-    - Facture proforma : autorisée.
-    - Facture définitive : autorisée.
+    PROFORMA :
+        - Génération dynamique.
+        - Aucun archivage.
+        - Aucune modification en base.
 
-    Les montants sont fournis par :
-    build_facture_pdf_data(facture).
+    FACTURE DÉFINITIVE :
+        - Paiement intégral obligatoire.
+        - Stock consommé.
+        - Finalisation documentaire obligatoire.
+        - Téléchargement du PDF original archivé.
+        - Aucune régénération automatique.
 
-    Cette vue ne modifie aucune donnée métier :
-    - Aucun paiement.
-    - Aucun mouvement de stock.
-    - Aucune modification de facture.
+    Identification :
+        - UUID unique de la facture.
+
+    Cette API est exclusivement en lecture seule.
     """
 
     permission_classes = [IsAuthenticated]
 
+    http_method_names = [
+        "get",
+        "head",
+        "options",
+    ]
+
+    # ========================================================
+    # 1. RÉPONSE PDF COMMUNE
+    # ========================================================
+
+    def _pdf_response(
+        self,
+        document,
+        filename,
+    ):
+
+        response = FileResponse(
+            document,
+            as_attachment=True,
+            filename=filename,
+            content_type="application/pdf",
+        )
+
+        response["Cache-Control"] = (
+            "private, no-store, max-age=0"
+        )
+
+        response["X-Content-Type-Options"] = (
+            "nosniff"
+        )
+
+        return response
+
+    # ========================================================
+    # 2. GÉNÉRATION DYNAMIQUE DE LA PROFORMA
+    # ========================================================
+
+    def _generer_proforma(
+        self,
+        facture,
+        filename,
+    ):
+
+        if facture.status not in (
+            Facture.STAT_NON_PAYE,
+            Facture.STAT_PARTIEL,
+        ):
+            return error_response(
+                code="INVALID_PROFORMA_STATUS",
+                message=(
+                    "Le statut de cette proforma "
+                    "ne permet pas sa génération."
+                ),
+                status_code=status.HTTP_409_CONFLICT,
+            )
+
+        try:
+
+            data = build_facture_pdf_data(
+                facture
+            )
+
+        except ValueError as exc:
+
+            logger.warning(
+                "Données proforma invalides. Facture=%s : %s",
+                facture.pk,
+                exc,
+            )
+
+            return error_response(
+                code="FACTURE_PDF_DATA_INVALID",
+                message=(
+                    "Les données de la proforma "
+                    "sont invalides."
+                ),
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        except Exception:
+
+            logger.exception(
+                "Erreur de préparation de la proforma %s",
+                facture.pk,
+            )
+
+            return error_response(
+                code="FACTURE_PDF_DATA_FAILED",
+                message=(
+                    "Impossible de préparer "
+                    "les données de la proforma."
+                ),
+                status_code=(
+                    status.HTTP_500_INTERNAL_SERVER_ERROR
+                ),
+            )
+
+        buffer = BytesIO()
+
+        try:
+
+            build_facture_a5_portrait_pdf(
+                buffer,
+                data,
+            )
+
+            buffer.seek(0)
+
+            if buffer.read(5) != b"%PDF-":
+
+                raise ValueError(
+                    "Le document généré "
+                    "n'est pas un PDF valide."
+                )
+
+            buffer.seek(0)
+
+            return self._pdf_response(
+                document=buffer,
+                filename=filename,
+            )
+
+        except Exception:
+
+            buffer.close()
+
+            logger.exception(
+                "Erreur de génération proforma %s",
+                facture.pk,
+            )
+
+            return error_response(
+                code="FACTURE_PDF_GENERATION_FAILED",
+                message=(
+                    "Impossible de générer "
+                    "la proforma PDF."
+                ),
+                status_code=(
+                    status.HTTP_500_INTERNAL_SERVER_ERROR
+                ),
+            )
+
+    # ========================================================
+    # 3. TÉLÉCHARGEMENT DU PDF ORIGINAL
+    # ========================================================
+
+    def _telecharger_facture_definitive(
+        self,
+        facture,
+        filename,
+    ):
+
+        # ----------------------------------------------------
+        # Paiement intégral
+        # ----------------------------------------------------
+
+        if (
+            facture.status != Facture.STAT_PAYE
+            or not facture.est_reglee()
+        ):
+            return error_response(
+                code="FACTURE_NOT_PAID",
+                message=(
+                    "Cette facture n'est pas "
+                    "intégralement payée."
+                ),
+                status_code=status.HTTP_409_CONFLICT,
+            )
+
+        # ----------------------------------------------------
+        # Consommation du stock
+        # ----------------------------------------------------
+
+        if not facture.stock_consumed:
+
+            return error_response(
+                code="FACTURE_STOCK_NOT_CONSUMED",
+                message=(
+                    "La consommation du stock "
+                    "n'est pas confirmée."
+                ),
+                status_code=status.HTTP_409_CONFLICT,
+            )
+
+        # ----------------------------------------------------
+        # Finalisation documentaire
+        # ----------------------------------------------------
+
+        if not (
+            facture.is_locked
+            and facture.locked_at
+            and facture.integrity_hash
+            and facture.signed_at
+            and facture.qr_code_image
+        ):
+            return error_response(
+                code="FACTURE_NOT_FINALIZED",
+                message=(
+                    "Le paiement est enregistré, "
+                    "mais la finalisation documentaire "
+                    "n'est pas terminée."
+                ),
+                status_code=status.HTTP_409_CONFLICT,
+            )
+
+        # ----------------------------------------------------
+        # Présence du PDF original
+        # ----------------------------------------------------
+
+        if not facture.facture_pdf:
+
+            return error_response(
+                code="FACTURE_PDF_NOT_FOUND",
+                message=(
+                    "Le PDF original de cette "
+                    "facture est indisponible."
+                ),
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+
+        # ----------------------------------------------------
+        # Lecture du fichier archivé
+        # ----------------------------------------------------
+
+        document = None
+
+        try:
+
+            document = (
+                facture.facture_pdf.storage.open(
+                    facture.facture_pdf.name,
+                    "rb",
+                )
+            )
+
+            if document.read(5) != b"%PDF-":
+
+                raise ValueError(
+                    "Le PDF original est invalide."
+                )
+
+            document.seek(0)
+
+            return self._pdf_response(
+                document=document,
+                filename=filename,
+            )
+
+        except FileNotFoundError:
+
+            if document is not None:
+                document.close()
+
+            logger.warning(
+                "PDF original introuvable. Facture=%s",
+                facture.pk,
+            )
+
+            return error_response(
+                code="FACTURE_PDF_NOT_FOUND",
+                message=(
+                    "Le fichier PDF original "
+                    "est introuvable."
+                ),
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+
+        except Exception:
+
+            if document is not None:
+                document.close()
+
+            logger.exception(
+                "Erreur de lecture du PDF original. "
+                "Facture=%s",
+                facture.pk,
+            )
+
+            return error_response(
+                code="FACTURE_PDF_READ_FAILED",
+                message=(
+                    "Impossible de lire "
+                    "le PDF original."
+                ),
+                status_code=(
+                    status.HTTP_500_INTERNAL_SERVER_ERROR
+                ),
+            )
+
+    # ========================================================
+    # 4. DOCUMENTATION SWAGGER
+    # ========================================================
+
     @swagger_auto_schema(
+        operation_id="telecharger_facture_a5_portrait",
         operation_summary=(
             "Télécharger une facture PDF A5 portrait"
         ),
         operation_description="""
-Télécharge une facture au format PDF A5 portrait.
+Téléchargement sécurisé d'une facture Rio-Gold.
 
-Règles métier :
+**Identification :**
+- UUID unique de la facture.
 
+**Proforma :**
+- Génération dynamique.
+- Statut non payé ou partiellement payé.
+- Aucun archivage.
+
+**Facture définitive :**
+- Paiement intégral obligatoire.
+- Stock consommé.
+- Facture finalisée et verrouillée.
+- Téléchargement du PDF original archivé.
+- Aucune régénération automatique.
+
+**Autorisations :**
+- Admin : toutes les factures.
+- Manager : ses bijouteries autorisées.
+- Cashier : sa bijouterie.
+- Vendor : ses propres ventes.
+- Autres utilisateurs : accès interdit.
+
+**Règles métier :**
 - Bijoux uniquement : autorisé.
-- Bijoux + prestations : autorisé.
+- Bijoux et prestations : autorisé.
 - Prestations uniquement : interdit.
-- Facture proforma : autorisée.
-- Facture définitive : autorisée.
-- L'utilisateur doit avoir accès à la facture.
 
-Les montants sont calculés par build_facture_pdf_data.
-
-Aucune modification financière ou de stock.
+Cette API ne modifie aucune donnée financière,
+documentaire ou de stock.
         """,
+        produces=["application/pdf", "application/json"],
+        manual_parameters=[
+            openapi.Parameter(
+                name="uuid",
+                in_=openapi.IN_PATH,
+                description=(
+                    "UUID unique de la facture."
+                ),
+                type=openapi.TYPE_STRING,
+                format="uuid",
+                required=True,
+            ),
+        ],
         responses={
             200: openapi.Response(
-                description=(
-                    "Facture PDF A5 portrait générée avec succès."
-                )
+                description="Document PDF A5 portrait.",
+                schema=openapi.Schema(
+                    type=openapi.TYPE_FILE,
+                ),
             ),
             400: "Facture ou vente non éligible.",
+            401: "Authentification requise.",
             403: "Accès refusé.",
-            404: "Facture introuvable.",
-            500: "Erreur lors de la génération PDF.",
+            404: "Facture ou PDF original introuvable.",
+            409: "Facture non finalisée ou état incompatible.",
+            500: "Erreur de génération ou de lecture PDF.",
         },
-        tags=["Factures"],
+        tags=["Gestion des factures"],
     )
     def get(
         self,
         request,
-        numero_facture: str,
+        uuid,
     ):
 
-        # =====================================================
-        # 1. RECHERCHE DE LA FACTURE
-        # =====================================================
+        # ====================================================
+        # 5. RECHERCHE PAR UUID
+        # ====================================================
 
         facture = (
             Facture.objects
@@ -8298,58 +8266,21 @@ Aucune modification financière ou de stock.
                 "vente__vendor__user",
                 "bijouterie",
             )
-            .prefetch_related(
-                # ---------------------------------------------
-                # Bijoux
-                # ---------------------------------------------
-                "vente__lignes",
-
-                # ProduitLine : source de vérité
-                "vente__lignes__produit_line",
-                "vente__lignes__produit_line__lot",
-
-                # Produit associé à ProduitLine
-                "vente__lignes__produit_line__produit",
-                "vente__lignes__produit_line__produit__purete",
-                "vente__lignes__produit_line__produit__marque",
-                "vente__lignes__produit_line__produit__categorie",
-                "vente__lignes__produit_line__produit__modele",
-
-                # ---------------------------------------------
-                # Prestations
-                # ---------------------------------------------
-                "vente__autres",
-
-                # ---------------------------------------------
-                # Paiements
-                # ---------------------------------------------
-                "paiements",
-                "paiements__lignes",
-                "paiements__lignes__mode_paiement",
-            )
-            .filter(
-                numero_facture__iexact=numero_facture,
-            )
+            .filter(uuid=uuid)
             .first()
         )
 
-        # =====================================================
-        # 2. FACTURE INTROUVABLE
-        # =====================================================
-
         if facture is None:
+
             return error_response(
                 code="FACTURE_NOT_FOUND",
-                message=(
-                    f"Facture introuvable : "
-                    f"{numero_facture}."
-                ),
+                message="Facture introuvable.",
                 status_code=status.HTTP_404_NOT_FOUND,
             )
 
-        # =====================================================
-        # 3. PERMISSION
-        # =====================================================
+        # ====================================================
+        # 6. CONTRÔLE DES AUTORISATIONS
+        # ====================================================
 
         if not _can_access_facture(
             request.user,
@@ -8361,11 +8292,12 @@ Aucune modification financière ou de stock.
                 status_code=status.HTTP_403_FORBIDDEN,
             )
 
-        # =====================================================
-        # 4. VENTE ASSOCIÉE
-        # =====================================================
+        # ====================================================
+        # 7. VALIDATION DE LA VENTE
+        # ====================================================
 
         if not facture.vente_id:
+
             return error_response(
                 code="FACTURE_WITHOUT_SALE",
                 message=(
@@ -8377,193 +8309,83 @@ Aucune modification financière ou de stock.
 
         vente = facture.vente
 
-        # =====================================================
-        # 5. VÉRIFICATION DES BIJOUX
-        # =====================================================
-
-        # Les factures sont réservées aux ventes
-        # contenant au moins un bijou.
-        #
-        # Les ventes uniquement composées de prestations
-        # doivent produire un reçu de paiement.
-
-        if not vente.lignes.exists():
-            return error_response(
-                code="SALE_WITHOUT_JEWELRY",
-                message=(
-                    "Impossible de générer une facture PDF : "
-                    "cette vente ne contient aucun bijou. "
-                    "Les ventes composées uniquement de "
-                    "prestations doivent utiliser un reçu "
-                    "de paiement."
-                ),
-                status_code=status.HTTP_400_BAD_REQUEST,
-            )
-
-        # =====================================================
-        # 6. COHÉRENCE BIJOUTERIE
-        # =====================================================
-
-        if not facture.bijouterie_id:
-            return error_response(
-                code="FACTURE_WITHOUT_STORE",
-                message=(
-                    "Aucune bijouterie n'est associée "
-                    "à cette facture."
-                ),
-                status_code=status.HTTP_400_BAD_REQUEST,
-            )
-
         if (
-            vente.bijouterie_id
+            not facture.bijouterie_id
+            or vente.bijouterie_id
             != facture.bijouterie_id
         ):
             return error_response(
                 code="INVOICE_STORE_MISMATCH",
                 message=(
-                    "La bijouterie de la vente ne correspond "
-                    "pas à celle de la facture."
+                    "La bijouterie de la facture "
+                    "ne correspond pas à celle de la vente."
                 ),
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
 
-        # =====================================================
-        # 7. TYPE DE FACTURE
-        # =====================================================
+        if not vente.lignes.exists():
 
-        if facture.type_facture not in (
-            Facture.TYPE_PROFORMA,
-            Facture.TYPE_FACTURE,
-        ):
             return error_response(
-                code="INVALID_INVOICE_TYPE",
+                code="SALE_WITHOUT_JEWELRY",
                 message=(
-                    "Seules les factures proforma "
-                    "et définitives sont autorisées."
+                    "Les prestations seules doivent "
+                    "utiliser un reçu de paiement."
                 ),
                 status_code=status.HTTP_400_BAD_REQUEST,
             )
 
-        # =====================================================
-        # 8. PRÉPARATION DES DONNÉES PDF
-        # =====================================================
+        # ====================================================
+        # 8. NOM DU DOCUMENT
+        # ====================================================
 
         try:
-            data = build_facture_pdf_data(
-                facture
+
+            safe_numero = get_valid_filename(
+                str(facture.numero_facture)
             )
 
-        except ValueError as exc:
-            logger.warning(
-                "Données PDF invalides. Facture=%s : %s",
-                facture.numero_facture,
-                exc,
-            )
+        except ValueError:
 
-            return error_response(
-                code="FACTURE_PDF_DATA_INVALID",
-                message=str(exc),
-                status_code=status.HTTP_400_BAD_REQUEST,
-            )
+            safe_numero = str(facture.uuid)
 
-        except Exception:
-            logger.exception(
-                "Erreur de préparation des données PDF. "
-                "Facture=%s",
-                facture.numero_facture,
-            )
-
-            return error_response(
-                code="FACTURE_PDF_DATA_FAILED",
-                message=(
-                    "Erreur lors de la préparation "
-                    "des données de la facture."
-                ),
-                status_code=(
-                    status.HTTP_500_INTERNAL_SERVER_ERROR
-                ),
-            )
-
-        # =====================================================
-        # 9. GÉNÉRATION PDF A5 PORTRAIT
-        # =====================================================
-
-        buffer = BytesIO()
-
-        try:
-            build_facture_a5_portrait_pdf(
-                buffer,
-                data,
-            )
-
-            # Vérifier qu'un PDF a été généré.
-            if buffer.tell() == 0:
-                raise ValueError(
-                    "Le générateur a retourné un PDF vide."
-                )
-
-            buffer.seek(0)
-
-            # Vérifier la signature PDF.
-            if buffer.read(5) != b"%PDF-":
-                raise ValueError(
-                    "Le fichier généré n'est pas un PDF valide."
-                )
-
-            buffer.seek(0)
-
-        except Exception:
-            buffer.close()
-
-            logger.exception(
-                "Erreur de génération du PDF A5 portrait. "
-                "Facture=%s",
-                facture.numero_facture,
-            )
-
-            return error_response(
-                code="FACTURE_PDF_GENERATION_FAILED",
-                message=(
-                    "Erreur lors de la génération "
-                    "du PDF de la facture."
-                ),
-                status_code=(
-                    status.HTTP_500_INTERNAL_SERVER_ERROR
-                ),
-            )
-
-        # =====================================================
-        # 10. NOM DU FICHIER
-        # =====================================================
-
-        safe_numero = get_valid_filename(
-            str(facture.numero_facture)
-        )
+        # ====================================================
+        # 9. PROFORMA DYNAMIQUE
+        # ====================================================
 
         if facture.type_facture == Facture.TYPE_PROFORMA:
-            filename = (
-                f"proforma_{safe_numero}.pdf"
-            )
-        else:
-            filename = (
-                f"facture_{safe_numero}.pdf"
+
+            return self._generer_proforma(
+                facture=facture,
+                filename=(
+                    f"proforma_{safe_numero}.pdf"
+                ),
             )
 
-        # =====================================================
-        # 11. RÉPONSE PDF
-        # =====================================================
+        # ====================================================
+        # 10. FACTURE DÉFINITIVE ARCHIVÉE
+        # ====================================================
 
-        response = FileResponse(
-            buffer,
-            as_attachment=True,
-            filename=filename,
-            content_type="application/pdf",
+        if facture.type_facture == Facture.TYPE_FACTURE:
+
+            return self._telecharger_facture_definitive(
+                facture=facture,
+                filename=(
+                    f"facture_{safe_numero}.pdf"
+                ),
+            )
+
+        # ====================================================
+        # 11. AUTRES TYPES NON AUTORISÉS
+        # ====================================================
+
+        return error_response(
+            code="INVALID_INVOICE_TYPE",
+            message=(
+                "Seules les proformas et les "
+                "factures définitives sont autorisées."
+            ),
+            status_code=status.HTTP_400_BAD_REQUEST,
         )
-
-        response["Cache-Control"] = "no-store"
-        response["X-Content-Type-Options"] = "nosniff"
-
-        return response
 
 class ExportFacturesExcelView(APIView):
     """
@@ -8815,7 +8637,7 @@ Aucune donnée métier n'est modifiée.
             403: "Accès refusé.",
             500: "Erreur de génération de l'export.",
         },
-        tags=["Comptabilité"],
+        tags=["Gestion des factures"],
     )
     def get(self, request):
 
