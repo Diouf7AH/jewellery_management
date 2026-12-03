@@ -13,6 +13,7 @@ from django.core.exceptions import ValidationError
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import IntegrityError, transaction
 from django.db.models import F, Sum
+from django.utils import timezone
 
 from backend.roles import ROLE_ADMIN, ROLE_CASHIER, ROLE_MANAGER, get_role_name
 from backend.utils.helpers import user_can_access_bijouterie
@@ -23,7 +24,8 @@ from sale.models import (Facture, ModePaiement, Paiement, PaiementLigne, Vente,
                          VenteAutre, VenteProduit)
 from sale.services.client_bijouterie_service import verifier_client_associe
 from sale.services.confirm_service import confirm_sale_out_from_vendor
-from sale.services.facture_hash_service import generate_facture_hash
+from sale.services.facture_hash_service import (generate_facture_hash,
+                                                verify_facture_hash)
 from sale.services.facture_pdf_service import generate_facture_pdf
 from sale.services.facture_qr_service import generate_facture_qr
 from sale.services.montant_service import ZERO, money
@@ -937,7 +939,6 @@ def _create_payment_lines(
 
     return lignes_creees, depot_transactions
 
-
 # ============================================================
 # 8. DOCUMENTS DE FACTURE
 # ============================================================
@@ -946,42 +947,298 @@ def _generate_final_invoice(
     facture_id,
 ):
     """
-    Génère les documents après commit.
+    Finalise les documents d'une facture après
+    le commit de la transaction financière.
 
-    Les erreurs sont journalisées.
+    Ordre :
+        1. Validation de la facture.
+        2. Signature HMAC-SHA256.
+        3. QR code officiel.
+        4. PDF A5 définitif.
+        5. Vérification des documents.
+        6. Verrouillage définitif.
+
+    Aucun nouveau paiement.
+    Aucun retrait sur compte dépôt.
+    Aucune consommation supplémentaire du stock.
+
+    Les erreurs documentaires sont journalisées
+    sans annuler le paiement déjà enregistré.
     """
 
+    etape = "initialisation"
+
     try:
-        facture = (
-            Facture.objects
-            .select_related(
-                "vente",
-                "bijouterie",
+
+        with transaction.atomic():
+
+            # =================================================
+            # 1. VERROUILLAGE SQL
+            # =================================================
+
+            etape = "verrouillage_sql"
+
+            facture = (
+                Facture.objects
+                .select_for_update()
+                .get(pk=facture_id)
             )
-            .get(pk=facture_id)
-        )
 
-        if facture.status != Facture.STAT_PAYE:
-            return
+            # =================================================
+            # 2. VALIDATION DU TYPE
+            # =================================================
 
-        if facture.type_facture != Facture.TYPE_FACTURE:
-            return
+            etape = "validation_facture"
 
-        if not facture.integrity_hash:
-            generate_facture_hash(facture)
+            if facture.type_facture != Facture.TYPE_FACTURE:
+                raise ValidationError({
+                    "type_facture": (
+                        "La facture doit être définitive."
+                    )
+                })
 
-        if not facture.qr_code_image:
-            generate_facture_qr(facture)
+            # =================================================
+            # 3. VALIDATION DU PAIEMENT
+            # =================================================
 
-        if not facture.facture_pdf:
+            if (
+                facture.status != Facture.STAT_PAYE
+                or not facture.est_reglee()
+            ):
+                raise ValidationError({
+                    "facture": (
+                        "La facture doit être "
+                        "intégralement payée."
+                    )
+                })
+
+            # =================================================
+            # 4. VALIDATION DU STOCK
+            # =================================================
+
+            if not facture.stock_consumed:
+                raise ValidationError({
+                    "stock": (
+                        "La consommation du stock "
+                        "doit être confirmée."
+                    )
+                })
+
+            # =================================================
+            # 5. VALIDATION DE LA VENTE
+            # =================================================
+
+            if not facture.vente_id:
+                raise ValidationError({
+                    "vente": (
+                        "La facture ne possède "
+                        "aucune vente associée."
+                    )
+                })
+
+            if (
+                facture.bijouterie_id
+                != facture.vente.bijouterie_id
+            ):
+                raise ValidationError({
+                    "bijouterie": (
+                        "La facture et la vente "
+                        "appartiennent à des "
+                        "bijouteries différentes."
+                    )
+                })
+
+            if not VenteProduit.objects.filter(
+                vente_id=facture.vente_id
+            ).exists():
+                raise ValidationError({
+                    "vente": (
+                        "La vente doit contenir "
+                        "au moins un bijou."
+                    )
+                })
+
+            # =================================================
+            # 6. FACTURE DÉJÀ VERROUILLÉE
+            # =================================================
+
+            if facture.is_locked:
+
+                if not (
+                    facture.integrity_hash
+                    and facture.signed_at
+                    and facture.qr_code_image
+                    and facture.facture_pdf
+                    and facture.locked_at
+                ):
+                    raise ValidationError({
+                        "facture": (
+                            "Facture verrouillée avec "
+                            "des documents incomplets. "
+                            "Une vérification est nécessaire."
+                        )
+                    })
+
+                if not (
+                    facture.qr_code_image.storage.exists(
+                        facture.qr_code_image.name
+                    )
+                    and facture.facture_pdf.storage.exists(
+                        facture.facture_pdf.name
+                    )
+                ):
+                    raise ValidationError({
+                        "facture": (
+                            "Un document original de la "
+                            "facture verrouillée est absent."
+                        )
+                    })
+
+                logger.info(
+                    "Facture %s déjà verrouillée.",
+                    facture_id,
+                )
+
+                return
+
+            # =================================================
+            # 7. SIGNATURE HMAC-SHA256
+            # =================================================
+
+            etape = "signature"
+
+            if not facture.integrity_hash:
+
+                generate_facture_hash(facture)
+
+                facture.refresh_from_db()
+
+            if (
+                not facture.integrity_hash
+                or not facture.signed_at
+                or not verify_facture_hash(facture)
+            ):
+                raise ValidationError({
+                    "integrity_hash": (
+                        "La signature de la facture "
+                        "est absente ou invalide."
+                    )
+                })
+
+            # =================================================
+            # 8. QR CODE OFFICIEL
+            # =================================================
+
+            etape = "qr_code"
+
+            if not facture.qr_code_image:
+
+                generate_facture_qr(facture)
+
+                facture.refresh_from_db()
+
+            if not facture.qr_code_image:
+                raise ValidationError({
+                    "qr_code_image": (
+                        "Le QR code n'a pas été enregistré."
+                    )
+                })
+
+            if not facture.qr_code_image.storage.exists(
+                facture.qr_code_image.name
+            ):
+                raise ValidationError({
+                    "qr_code_image": (
+                        "Le fichier QR code est introuvable."
+                    )
+                })
+
+            # =================================================
+            # 9. PDF A5 DÉFINITIF
+            # =================================================
+
+            etape = "facture_pdf"
+
+            # Le service vérifie également les PDF existants.
+            # Il ne remplace jamais un document enregistré.
+
             generate_facture_pdf(facture)
 
-    except Exception:
-        logger.exception(
-            "Échec génération facture %s",
+            facture.refresh_from_db()
+
+            if not facture.facture_pdf:
+                raise ValidationError({
+                    "facture_pdf": (
+                        "Le PDF définitif "
+                        "n'a pas été enregistré."
+                    )
+                })
+
+            if not facture.facture_pdf.storage.exists(
+                facture.facture_pdf.name
+            ):
+                raise ValidationError({
+                    "facture_pdf": (
+                        "Le fichier PDF est introuvable."
+                    )
+                })
+
+            # =================================================
+            # 10. CONTRÔLE FINAL
+            # =================================================
+
+            etape = "controle_final"
+
+            if (
+                facture.status != Facture.STAT_PAYE
+                or not facture.est_reglee()
+                or not facture.stock_consumed
+                or not facture.integrity_hash
+                or not facture.signed_at
+                or not facture.qr_code_image
+                or not facture.facture_pdf
+                or not verify_facture_hash(facture)
+            ):
+                raise ValidationError({
+                    "facture": (
+                        "La finalisation documentaire "
+                        "est incomplète."
+                    )
+                })
+
+            # =================================================
+            # 11. VERROUILLAGE DÉFINITIF
+            # =================================================
+
+            etape = "verrouillage_definitif"
+
+            facture.is_locked = True
+            facture.locked_at = timezone.now()
+
+            facture.save(
+                update_fields=[
+                    "is_locked",
+                    "locked_at",
+                ]
+            )
+
+        # =====================================================
+        # 12. JOURNALISATION APRÈS COMMIT DOCUMENTAIRE
+        # =====================================================
+
+        logger.info(
+            "Facture %s finalisée et verrouillée.",
             facture_id,
         )
 
+    except Exception:
+
+        logger.exception(
+            "Échec finalisation facture %s. Étape : %s",
+            facture_id,
+            etape,
+        )
+        
 
 # ============================================================
 # 9. IDEMPOTENCE

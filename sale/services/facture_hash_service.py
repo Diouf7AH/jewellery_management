@@ -231,32 +231,29 @@ def _calculer_signature(
 # ============================================================
 # 5. GÉNÉRATION DE LA SIGNATURE
 # ============================================================
-
 @transaction.atomic
 def generate_facture_hash(
     facture: Facture,
 ) -> str:
     """
-    Génère la signature d'une facture définitive.
+    Génère la signature HMAC-SHA256
+    d'une facture définitive.
 
     Conditions :
         - facture enregistrée ;
-        - facture entièrement payée ;
+        - paiement intégral ;
+        - stock consommé ;
         - facture définitive ;
+        - facture non verrouillée ;
         - aucune signature existante.
 
-    Protection :
-        - verrouillage SQL ;
-        - refus de remplacement ;
-        - transaction atomique.
-
-    Retourne :
-        signature HMAC-SHA256.
+    Une signature existante ne doit
+    jamais être remplacée.
     """
 
-    # --------------------------------------------------------
+    # ========================================================
     # 1. VALIDATION DE L'IDENTIFIANT
-    # --------------------------------------------------------
+    # ========================================================
 
     if (
         facture is None
@@ -268,19 +265,14 @@ def generate_facture_hash(
             )
         })
 
-    # --------------------------------------------------------
-    # 2. VERROUILLAGE DE LA FACTURE
-    # --------------------------------------------------------
+    # ========================================================
+    # 2. VERROUILLAGE SQL
+    # ========================================================
 
     try:
         facture = (
             Facture.objects
             .select_for_update()
-            .select_related(
-                "vente",
-                "vente__client",
-                "bijouterie",
-            )
             .get(pk=facture.pk)
         )
 
@@ -289,48 +281,78 @@ def generate_facture_hash(
             "facture": "Facture introuvable."
         }) from exc
 
-    # --------------------------------------------------------
-    # 3. VÉRIFICATION DU STATUT
-    # --------------------------------------------------------
-
-    if facture.status != Facture.STAT_PAYE:
-        raise ValidationError({
-            "facture": (
-                "La facture doit être totalement payée."
-            )
-        })
+    # ========================================================
+    # 3. VÉRIFICATION DU TYPE
+    # ========================================================
 
     if facture.type_facture != Facture.TYPE_FACTURE:
         raise ValidationError({
-            "facture": (
+            "type_facture": (
                 "La facture doit être définitive."
             )
         })
 
-    # --------------------------------------------------------
-    # 4. SIGNATURE DÉJÀ EXISTANTE
-    # --------------------------------------------------------
+    # ========================================================
+    # 4. VÉRIFICATION DU PAIEMENT
+    # ========================================================
+
+    if (
+        facture.status != Facture.STAT_PAYE
+        or not facture.est_reglee()
+    ):
+        raise ValidationError({
+            "facture": (
+                "La facture doit être intégralement payée."
+            )
+        })
+
+    # ========================================================
+    # 5. VÉRIFICATION DU STOCK
+    # ========================================================
+
+    if not facture.stock_consumed:
+        raise ValidationError({
+            "stock": (
+                "Le stock doit être consommé "
+                "avant la signature de la facture."
+            )
+        })
+
+    # ========================================================
+    # 6. PROTECTION DE LA SIGNATURE EXISTANTE
+    # ========================================================
 
     if facture.integrity_hash:
         raise ValidationError({
             "integrity_hash": (
-                "Cette facture possède déjà "
-                "une signature. "
+                "Cette facture possède déjà une signature. "
                 "Une nouvelle signature est interdite."
             )
         })
 
-    # --------------------------------------------------------
-    # 5. CALCUL DE LA SIGNATURE
-    # --------------------------------------------------------
+    # ========================================================
+    # 7. PROTECTION DU VERROUILLAGE
+    # ========================================================
+
+    if facture.is_locked:
+        raise ValidationError({
+            "facture": (
+                "Une facture verrouillée ne peut pas "
+                "recevoir une nouvelle signature."
+            )
+        })
+
+    # ========================================================
+    # 8. CALCUL DE LA SIGNATURE
+    # ========================================================
 
     signature = _calculer_signature(
         facture
     )
 
-    # --------------------------------------------------------
-    # 6. ENREGISTREMENT
-    # --------------------------------------------------------
+    # ========================================================
+    # 9. ENREGISTREMENT
+    # ========================================================
 
     facture.integrity_hash = signature
     facture.signed_at = timezone.now()
@@ -343,7 +365,6 @@ def generate_facture_hash(
     )
 
     return signature
-
 
 # ============================================================
 # 6. VÉRIFICATION DE LA SIGNATURE

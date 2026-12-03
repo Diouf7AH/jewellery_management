@@ -42,24 +42,38 @@ def _facture_pdf_url(facture) -> str | None:
     ):
         return None
 
-
 # ============================================================
 # 2. VALIDATION DE LA FACTURE
 # ============================================================
 
-def _valider_facture_pdf(facture: Facture) -> None:
+def _valider_facture_pdf(
+    facture: Facture,
+) -> None:
     """
-    Vérifie les conditions de génération PDF.
+    Vérifie les conditions de génération
+    du PDF définitif Rio-Gold.
 
-    PROFORMA :
-        - vente avec au moins un bijou ;
-        - facture non entièrement payée.
+    Les proformas sont générées à la demande
+    et ne sont pas enregistrées dans facture_pdf.
 
-    FACTURE DÉFINITIVE :
-        - paiement intégral ;
-        - signature HMAC valide ;
-        - QR code officiel enregistré.
+    Aucune modification de la base de données.
     """
+
+    # ========================================================
+    # 1. TYPE DE FACTURE
+    # ========================================================
+
+    if facture.type_facture != Facture.TYPE_FACTURE:
+        raise ValidationError({
+            "type_facture": (
+                "Seule une facture définitive peut "
+                "être enregistrée en PDF."
+            )
+        })
+
+    # ========================================================
+    # 2. VENTE ASSOCIÉE
+    # ========================================================
 
     if not facture.vente_id:
         raise ValidationError({
@@ -68,6 +82,10 @@ def _valider_facture_pdf(facture: Facture) -> None:
                 "à une vente."
             )
         })
+
+    # ========================================================
+    # 3. BIJOUTERIE
+    # ========================================================
 
     if not facture.bijouterie_id:
         raise ValidationError({
@@ -87,6 +105,10 @@ def _valider_facture_pdf(facture: Facture) -> None:
             )
         })
 
+    # ========================================================
+    # 4. PRÉSENCE DE BIJOUX
+    # ========================================================
+
     if not VenteProduit.objects.filter(
         vente_id=facture.vente_id
     ).exists():
@@ -98,85 +120,92 @@ def _valider_facture_pdf(facture: Facture) -> None:
             )
         })
 
-    # --------------------------------------------------------
-    # PROFORMA
-    # --------------------------------------------------------
+    # ========================================================
+    # 5. PAIEMENT INTÉGRAL
+    # ========================================================
 
-    if facture.type_facture == Facture.TYPE_PROFORMA:
+    if (
+        facture.status != Facture.STAT_PAYE
+        or not facture.est_reglee()
+    ):
+        raise ValidationError({
+            "facture": (
+                "La facture définitive nécessite "
+                "un paiement intégral."
+            )
+        })
 
-        if facture.status == Facture.STAT_PAYE:
-            raise ValidationError({
-                "facture": (
-                    "Une facture totalement payée "
-                    "ne doit plus être générée "
-                    "en proforma."
-                )
-            })
+    # ========================================================
+    # 6. CONSOMMATION DU STOCK
+    # ========================================================
 
-        return
+    if not facture.stock_consumed:
+        raise ValidationError({
+            "stock": (
+                "Le stock doit être consommé avant "
+                "la génération du PDF définitif."
+            )
+        })
 
-    # --------------------------------------------------------
-    # FACTURE DÉFINITIVE
-    # --------------------------------------------------------
+    # ========================================================
+    # 7. SIGNATURE HMAC-SHA256
+    # ========================================================
 
-    if facture.type_facture == Facture.TYPE_FACTURE:
+    if not facture.integrity_hash:
+        raise ValidationError({
+            "integrity_hash": (
+                "La signature HMAC-SHA256 "
+                "est obligatoire."
+            )
+        })
 
-        if facture.status != Facture.STAT_PAYE:
-            raise ValidationError({
-                "facture": (
-                    "La facture définitive nécessite "
-                    "un paiement intégral."
-                )
-            })
+    if not facture.signed_at:
+        raise ValidationError({
+            "signed_at": (
+                "La date de signature est obligatoire."
+            )
+        })
 
-        if not facture.integrity_hash:
-            raise ValidationError({
-                "integrity_hash": (
-                    "La signature HMAC-SHA256 "
-                    "est obligatoire."
-                )
-            })
+    if not verify_facture_hash(facture):
+        raise ValidationError({
+            "integrity_hash": (
+                "La signature de la facture "
+                "est invalide."
+            )
+        })
 
-        if not verify_facture_hash(facture):
-            raise ValidationError({
-                "integrity_hash": (
-                    "La signature de la facture "
-                    "est invalide."
-                )
-            })
+    # ========================================================
+    # 8. QR CODE OFFICIEL
+    # ========================================================
 
-        if not facture.qr_code_image:
-            raise ValidationError({
-                "qr_code_image": (
-                    "Le QR code officiel doit être "
-                    "généré avant le PDF définitif."
-                )
-            })
+    if not facture.qr_code_image:
+        raise ValidationError({
+            "qr_code_image": (
+                "Le QR code officiel doit être "
+                "généré avant le PDF définitif."
+            )
+        })
 
-        return
-
-    # --------------------------------------------------------
-    # AUTRES TYPES
-    # --------------------------------------------------------
-
-    raise ValidationError({
-        "type_facture": (
-            "Type de facture non autorisé "
-            "pour le PDF A5."
-        )
-    })
-
+    if not facture.qr_code_image.storage.exists(
+        facture.qr_code_image.name
+    ):
+        raise ValidationError({
+            "qr_code_image": (
+                "Le fichier physique du QR code "
+                "est introuvable."
+            )
+        })
 
 # ============================================================
 # 3. NOM DU FICHIER
 # ============================================================
 
-def _nom_fichier_pdf(facture: Facture) -> str:
+def _nom_fichier_pdf(
+    facture: Facture,
+) -> str:
     """
-    Produit un nom de fichier sécurisé.
-
-    Le nom distingue une proforma
-    d'une facture définitive.
+    Produit un nom de fichier sécurisé
+    pour une facture définitive.
     """
 
     numero = str(
@@ -195,16 +224,10 @@ def _nom_fichier_pdf(facture: Facture) -> str:
         or str(facture.pk)
     )
 
-    if facture.type_facture == Facture.TYPE_PROFORMA:
-        prefixe = "proforma"
-    else:
-        prefixe = "facture"
-
     return (
-        f"{prefixe}_{numero_securise}_"
+        f"facture_{numero_securise}_"
         f"{facture.pk}.pdf"
     )
-
 
 # ============================================================
 # 4. GÉNÉRATION DU PDF
@@ -248,7 +271,6 @@ def _generer_pdf_a5(data: dict) -> bytes:
 
     return pdf_content
 
-
 # ============================================================
 # 5. SERVICE PRINCIPAL
 # ============================================================
@@ -258,16 +280,24 @@ def generate_facture_pdf(
     facture: Facture,
 ) -> str | None:
     """
-    Génère et stocke le PDF A5 portrait Rio-Gold.
+    Génère et enregistre le PDF A5 portrait
+    d'une facture définitive Rio-Gold.
 
-    Règles :
+    Conditions :
         - facture enregistrée ;
         - vente contenant au moins un bijou ;
-        - proforma ou facture définitive ;
-        - validation HMAC pour facture définitive ;
-        - QR officiel obligatoire pour facture définitive ;
+        - paiement intégral ;
+        - stock consommé ;
+        - signature HMAC-SHA256 valide ;
+        - QR code officiel disponible.
+
+    Règles :
+        - aucune proforma enregistrée ;
         - aucun remplacement automatique ;
-        - aucun changement de stock ou paiement.
+        - aucune modification du stock ;
+        - aucune modification des paiements ;
+        - aucune nouvelle génération sur une
+          facture verrouillée.
 
     Retour :
         URL du PDF ou None.
@@ -296,44 +326,68 @@ def generate_facture_pdf(
         facture = (
             Facture.objects
             .select_for_update()
-            .select_related(
-                "vente",
-                "vente__client",
-                "vente__vendor",
-                "vente__vendor__user",
-                "bijouterie",
-            )
-            .get(
-                pk=facture.pk
-            )
+            .get(pk=facture.pk)
         )
 
     except Facture.DoesNotExist as exc:
         raise ValidationError({
-            "facture": (
-                "Facture introuvable."
-            )
+            "facture": "Facture introuvable."
         }) from exc
 
     # ========================================================
     # 3. VALIDATION
     # ========================================================
 
-    _valider_facture_pdf(
-        facture
-    )
+    _valider_facture_pdf(facture)
 
     # ========================================================
     # 4. PDF DÉJÀ EXISTANT
     # ========================================================
 
     if facture.facture_pdf:
-        return _facture_pdf_url(
-            facture
-        )
+
+        nom_pdf = facture.facture_pdf.name
+
+        # Détection des anciennes proformas enregistrées.
+        nom_fichier = nom_pdf.rsplit("/", 1)[-1]
+
+        if nom_fichier.lower().startswith("proforma_"):
+            raise ValidationError({
+                "facture_pdf": (
+                    "Une ancienne proforma est enregistrée "
+                    "dans le champ facture_pdf. "
+                    "Une régularisation est nécessaire."
+                )
+            })
+
+        # Vérification du fichier physique.
+        if not facture.facture_pdf.storage.exists(
+            nom_pdf
+        ):
+            raise ValidationError({
+                "facture_pdf": (
+                    "Le PDF original est introuvable "
+                    "dans le stockage."
+                )
+            })
+
+        # Ne jamais remplacer le document existant.
+        return _facture_pdf_url(facture)
 
     # ========================================================
-    # 5. DONNÉES CENTRALISÉES
+    # 5. PROTECTION DU VERROUILLAGE
+    # ========================================================
+
+    if facture.is_locked:
+        raise ValidationError({
+            "facture": (
+                "Une facture verrouillée ne peut pas "
+                "recevoir un nouveau PDF."
+            )
+        })
+
+    # ========================================================
+    # 6. DONNÉES CENTRALISÉES
     # ========================================================
 
     try:
@@ -347,7 +401,7 @@ def generate_facture_pdf(
         }) from exc
 
     # ========================================================
-    # 6. GÉNÉRATION A5 PORTRAIT
+    # 7. GÉNÉRATION A5 PORTRAIT
     # ========================================================
 
     pdf_content = _generer_pdf_a5(
@@ -355,7 +409,7 @@ def generate_facture_pdf(
     )
 
     # ========================================================
-    # 7. NOM DU FICHIER
+    # 8. NOM DU FICHIER
     # ========================================================
 
     filename = _nom_fichier_pdf(
@@ -363,7 +417,7 @@ def generate_facture_pdf(
     )
 
     # ========================================================
-    # 8. STOCKAGE
+    # 9. ENREGISTREMENT DU PDF
     # ========================================================
 
     facture.facture_pdf.save(
@@ -379,11 +433,11 @@ def generate_facture_pdf(
     )
 
     # ========================================================
-    # 9. RETOUR
+    # 10. RETOUR
     # ========================================================
 
     return _facture_pdf_url(
         facture
     )
-
+    
 

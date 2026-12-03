@@ -40,7 +40,6 @@ def _facture_qr_url(facture) -> str | None:
     ):
         return None
 
-
 # ============================================================
 # 2. VALIDATION DE LA FACTURE
 # ============================================================
@@ -50,24 +49,53 @@ def _valider_facture_pour_qr(
 ) -> None:
     """
     Vérifie les conditions de génération
-    du QR code officiel.
+    du QR code officiel Rio-Gold.
+
+    Aucune modification de la base de données.
     """
 
-    if facture.status != Facture.STAT_PAYE:
-        raise ValidationError({
-            "facture": (
-                "Le QR code officiel nécessite "
-                "une facture totalement payée."
-            )
-        })
+    # ========================================================
+    # 1. TYPE DE FACTURE
+    # ========================================================
 
     if facture.type_facture != Facture.TYPE_FACTURE:
         raise ValidationError({
-            "facture": (
+            "type_facture": (
                 "Le QR code officiel nécessite "
                 "une facture définitive."
             )
         })
+
+    # ========================================================
+    # 2. PAIEMENT INTÉGRAL
+    # ========================================================
+
+    if (
+        facture.status != Facture.STAT_PAYE
+        or not facture.est_reglee()
+    ):
+        raise ValidationError({
+            "facture": (
+                "Le QR code officiel nécessite "
+                "une facture intégralement payée."
+            )
+        })
+
+    # ========================================================
+    # 3. CONSOMMATION DU STOCK
+    # ========================================================
+
+    if not facture.stock_consumed:
+        raise ValidationError({
+            "stock": (
+                "Le stock doit être consommé "
+                "avant la génération du QR code."
+            )
+        })
+
+    # ========================================================
+    # 4. BIJOUTERIE
+    # ========================================================
 
     if not facture.bijouterie_id:
         raise ValidationError({
@@ -77,12 +105,20 @@ def _valider_facture_pour_qr(
             )
         })
 
+    # ========================================================
+    # 5. DATE DE CRÉATION
+    # ========================================================
+
     if not facture.date_creation:
         raise ValidationError({
             "date_creation": (
                 "La date de création est obligatoire."
             )
         })
+
+    # ========================================================
+    # 6. NUMÉRO DE FACTURE
+    # ========================================================
 
     if not facture.numero_facture:
         raise ValidationError({
@@ -91,6 +127,10 @@ def _valider_facture_pour_qr(
             )
         })
 
+    # ========================================================
+    # 7. EXISTENCE DE LA SIGNATURE
+    # ========================================================
+
     if not facture.integrity_hash:
         raise ValidationError({
             "integrity_hash": (
@@ -98,6 +138,21 @@ def _valider_facture_pour_qr(
                 "générée avant le QR code."
             )
         })
+
+    # ========================================================
+    # 8. DATE DE SIGNATURE
+    # ========================================================
+
+    if not facture.signed_at:
+        raise ValidationError({
+            "signed_at": (
+                "La date de signature est obligatoire."
+            )
+        })
+
+    # ========================================================
+    # 9. INTÉGRITÉ DE LA SIGNATURE
+    # ========================================================
 
     if not verify_facture_hash(facture):
         raise ValidationError({
@@ -251,7 +306,6 @@ def _nom_fichier_qr(
         f"qr_{numero_securise}_{facture.pk}.png"
     )
 
-
 # ============================================================
 # 6. SERVICE PRINCIPAL
 # ============================================================
@@ -265,16 +319,19 @@ def generate_facture_qr(
 
     Conditions :
         - facture enregistrée ;
-        - facture totalement payée ;
+        - facture intégralement payée ;
+        - stock consommé ;
         - facture définitive ;
         - signature HMAC-SHA256 valide ;
         - bijouterie obligatoire.
 
     Règles :
         - un seul QR code par facture ;
+        - aucun remplacement automatique ;
         - aucune modification du stock ;
         - aucune modification des paiements ;
-        - aucun remplacement automatique du QR existant.
+        - aucune nouvelle génération sur une
+          facture verrouillée.
 
     Retour :
         URL du QR code ou None.
@@ -303,42 +360,41 @@ def generate_facture_qr(
         facture = (
             Facture.objects
             .select_for_update()
-            .select_related(
-                "vente",
-                "vente__client",
-                "bijouterie",
-            )
-            .get(
-                pk=facture.pk
-            )
+            .get(pk=facture.pk)
         )
 
     except Facture.DoesNotExist as exc:
         raise ValidationError({
-            "facture": (
-                "Facture introuvable."
-            )
+            "facture": "Facture introuvable."
         }) from exc
 
     # ========================================================
     # 3. VALIDATION DE LA FACTURE
     # ========================================================
 
-    _valider_facture_pour_qr(
-        facture
-    )
+    _valider_facture_pour_qr(facture)
 
     # ========================================================
-    # 4. QR CODE EXISTANT
+    # 4. QR CODE DÉJÀ EXISTANT
     # ========================================================
 
     if facture.qr_code_image:
-        return _facture_qr_url(
-            facture
-        )
+        return _facture_qr_url(facture)
 
     # ========================================================
-    # 5. DONNÉES DU QR CODE
+    # 5. PROTECTION DU VERROUILLAGE
+    # ========================================================
+
+    if facture.is_locked:
+        raise ValidationError({
+            "facture": (
+                "Une facture verrouillée ne peut pas "
+                "recevoir un nouveau QR code."
+            )
+        })
+
+    # ========================================================
+    # 6. DONNÉES DU QR CODE
     # ========================================================
 
     payload = _construire_payload_qr(
@@ -353,7 +409,7 @@ def generate_facture_qr(
     )
 
     # ========================================================
-    # 6. GÉNÉRATION DE L'IMAGE
+    # 7. GÉNÉRATION DE L'IMAGE PNG
     # ========================================================
 
     png_content = _generer_png_qr(
@@ -361,7 +417,7 @@ def generate_facture_qr(
     )
 
     # ========================================================
-    # 7. NOM DU FICHIER
+    # 8. NOM DU FICHIER
     # ========================================================
 
     filename = _nom_fichier_qr(
@@ -369,7 +425,7 @@ def generate_facture_qr(
     )
 
     # ========================================================
-    # 8. ENREGISTREMENT
+    # 9. ENREGISTREMENT
     # ========================================================
 
     facture.qr_code_image.save(
@@ -385,10 +441,12 @@ def generate_facture_qr(
     )
 
     # ========================================================
-    # 9. RETOUR
+    # 10. RETOUR
     # ========================================================
 
     return _facture_qr_url(
         facture
     )
+    
+    
 

@@ -251,15 +251,25 @@ def _chemin_qr(facture):
 
 
 # ============================================================
-# 3. DONNÉES DES BIJOUX
+# 3. DONNÉES HISTORIQUES DES BIJOUX
 # ============================================================
 
 def _build_bijoux_lines(vente) -> list[dict]:
     """
-    Prépare les lignes de bijoux.
+    Prépare les lignes de bijoux pour le PDF.
 
-    Ne recalcule pas les prix de vente :
-    utilise les montants enregistrés.
+    Utilise les données historiques enregistrées
+    au moment de la vente :
+
+        - poids unitaire ;
+        - état neuf ou occasion ;
+        - prix de vente par gramme ;
+        - pourcentage occasion ;
+        - montant de réduction ;
+        - montant total.
+
+    Aucun recalcul financier.
+    Aucune modification de la base de données.
     """
 
     lines = []
@@ -275,6 +285,10 @@ def _build_bijoux_lines(vente) -> list[dict]:
     )
 
     for vp in lignes_bijoux:
+
+        # ====================================================
+        # 1. PRODUIT
+        # ====================================================
 
         produit_line = vp.produit_line
 
@@ -297,21 +311,18 @@ def _build_bijoux_lines(vente) -> list[dict]:
             or "Produit non renseigné"
         )
 
-        poids_valeur = getattr(
-            produit,
-            "poids",
-            None,
+        # ====================================================
+        # 2. POIDS HISTORIQUE
+        # ====================================================
+
+        poids = validate_pdf_quantity(
+            vp.poids_unitaire_vente,
+            f"bijou {vp.pk}.poids_unitaire_vente",
         )
 
-        poids = ""
-
-        if poids_valeur is not None:
-            poids = str(
-                validate_pdf_amount(
-                    poids_valeur,
-                    f"bijou {vp.pk}.poids",
-                )
-            )
+        # ====================================================
+        # 3. PURETÉ
+        # ====================================================
 
         purete_obj = getattr(
             produit,
@@ -336,31 +347,41 @@ def _build_bijoux_lines(vente) -> list[dict]:
                 or purete_obj
             )
 
-        if hasattr(
-            produit_line,
-            "get_etat_display",
-        ):
-            etat = _texte(
-                produit_line.get_etat_display()
+        # ====================================================
+        # 4. ÉTAT HISTORIQUE
+        # ====================================================
+
+        etat_code = vp.etat_vente
+
+        if etat_code not in ("N", "O"):
+            raise ValueError(
+                f"Ligne bijou {vp.pk} : "
+                "état historique invalide."
             )
-        else:
-            etat = _texte(
-                getattr(
-                    produit_line,
-                    "etat",
-                    "",
-                )
-            )
+
+        etat = vp.get_etat_vente_display()
+
+        # ====================================================
+        # 5. QUANTITÉ
+        # ====================================================
 
         quantite = validate_pdf_quantity(
             vp.quantite,
             f"bijou {vp.pk}.quantite",
         )
 
+        # ====================================================
+        # 6. PRIX DE VENTE HISTORIQUE
+        # ====================================================
+
         prix_gramme = validate_pdf_amount(
             vp.prix_vente_grammes,
             f"bijou {vp.pk}.prix_vente_grammes",
         )
+
+        # ====================================================
+        # 7. MONTANTS ENREGISTRÉS
+        # ====================================================
 
         montant_ht_ligne = validate_pdf_amount(
             vp.montant_ht,
@@ -372,6 +393,15 @@ def _build_bijoux_lines(vente) -> list[dict]:
             f"bijou {vp.pk}.montant_total",
         )
 
+        montant_reduction = validate_pdf_amount(
+            vp.montant_reduction,
+            f"bijou {vp.pk}.montant_reduction",
+        )
+
+        # ====================================================
+        # 8. POURCENTAGE OCCASION
+        # ====================================================
+
         pourcentage_occasion = (
             validate_pdf_percentage(
                 vp.pourcentage_occasion,
@@ -381,35 +411,23 @@ def _build_bijoux_lines(vente) -> list[dict]:
             else ZERO
         )
 
+        # ====================================================
+        # 9. RÉDUCTION OCCASION HISTORIQUE
+        # ====================================================
+
         reduction_occasion = ZERO
 
-        if getattr(
-            produit_line,
-            "etat",
-            None,
-        ) == "O":
+        if etat_code == "O":
+            reduction_occasion = montant_reduction
 
-            # Calcul sur le montant brut,
-            # avant la réduction occasion.
-            montant_brut = round_pdf_money(
-                prix_gramme
-                * validate_pdf_amount(
-                    produit.poids,
-                    f"bijou {vp.pk}.poids",
-                )
-                * quantite
-            )
-
-            reduction_occasion = round_pdf_money(
-                montant_brut
-                * pourcentage_occasion
-                / HUNDRED
-            )
+        # ====================================================
+        # 10. LIGNE PDF
+        # ====================================================
 
         lines.append({
             "type_ligne": "bijou",
             "label": _texte(produit_nom),
-            "poids": poids,
+            "poids": str(poids),
             "qty": quantite,
             "prix_gramme": prix_gramme,
             "prix_unitaire": ZERO,
@@ -814,7 +832,7 @@ def build_facture_pdf_data(
     client_address = _texte(
         getattr(
             client,
-            "adresse",
+            "address",
             "",
         )
     ) if client is not None else ""
