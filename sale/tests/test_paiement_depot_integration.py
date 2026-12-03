@@ -64,36 +64,49 @@ class PaiementDepotIntegrationTests(TestCase):
 
         return tx
 
-    def creer_vente(self, quantite=2, client=None):
+    def creer_vente(
+        self,
+        quantite=2,
+        client=None,
+        *,
+        sans_client=False,
+    ):
 
-        if client is None:
+        if not sans_client and client is None:
             client = self.client_depot
+
+        payload = {
+            "produits": [
+                {
+                    "produit_line_id": (
+                        self.env["produit_line"].pk
+                    ),
+                    "quantite": quantite,
+                    "prix_vente_grammes": "50000.00",
+                    "remise": "0.00",
+                }
+            ],
+            "autres": [],
+        }
+
+        if not sans_client:
+            payload["client"] = {
+                "id": client.pk,
+            }
 
         vente, facture, audit = create_sale_one_vendor(
             user=self.env["vendor_user"],
             role="vendor",
-            payload={
-                "client": {
-                    "id": client.pk,
-                },
-                "produits": [
-                    {
-                        "produit_line_id": (
-                            self.env["produit_line"].pk
-                        ),
-                        "quantite": quantite,
-                        "prix_vente_grammes": "50000.00",
-                        "remise": "0.00",
-                    }
-                ],
-                "autres": [],
-            },
+            payload=payload,
         )
 
-        self.assertEqual(
-            vente.client_id,
-            client.pk,
-        )
+        if sans_client:
+            self.assertIsNone(vente.client_id)
+        else:
+            self.assertEqual(
+                vente.client_id,
+                client.pk,
+            )
 
         self.assertEqual(
             facture.montant_total,
@@ -103,7 +116,8 @@ class PaiementDepotIntegrationTests(TestCase):
         self.assertEqual(audit, 0)
 
         return vente, facture
-
+    
+    
     def ligne_depot(self, montant, compte=None):
 
         if compte is None:
@@ -122,7 +136,14 @@ class PaiementDepotIntegrationTests(TestCase):
             "montant_paye": str(montant),
         }
 
-    def payer(self, facture, lignes, cle=None):
+    def payer(
+        self,
+        facture,
+        lignes,
+        cle=None,
+        *,
+        client_data=None,
+    ):
 
         if cle is None:
             cle = uuid4()
@@ -131,9 +152,11 @@ class PaiementDepotIntegrationTests(TestCase):
             user=self.env["cashier_user"],
             numero_facture=facture.numero_facture,
             lignes_data=lignes,
+            client_data=client_data,
             idempotency_key=cle,
         )
-
+        
+        
     def retraits(self, compte=None):
 
         if compte is None:
@@ -171,6 +194,27 @@ class PaiementDepotIntegrationTests(TestCase):
             compte.solde,
             D(str(attendu)),
         )
+        
+    def verifier_client_vente(
+        self,
+        vente,
+        client=None,
+    ):
+
+        vente.refresh_from_db()
+
+        if client is None:
+
+            self.assertIsNone(
+                vente.client_id,
+            )
+
+        else:
+
+            self.assertEqual(
+                vente.client_id,
+                client.pk,
+            )
 
     def verifier_stock(self, vendue):
 
@@ -293,6 +337,27 @@ class PaiementDepotIntegrationTests(TestCase):
         self.assertEqual(
             self.mouvements(facture.vente).count(),
             1,
+        )
+        
+    def verifier_refus_sans_client(
+        self,
+        *,
+        vente,
+        facture,
+        solde,
+        compte=None,
+        vendue=0,
+    ):
+
+        self.verifier_client_vente(vente)
+
+        self.verifier_solde(
+            solde,
+            compte=compte,
+        )
+
+        self.verifier_facture_non_payee(
+            facture,
         )
 
     def verifier_retrait(
@@ -1017,3 +1082,542 @@ class PaiementDepotIntegrationTests(TestCase):
             2,
         )
         
+    
+    # ========================================================
+    # 13. PAIEMENT DEPOT SANS CLIENT INITIAL
+    # ========================================================
+
+    def test_depot_sans_client_initial(self):
+
+        self.deposer("500000.00")
+
+        vente, facture = self.creer_vente(
+            sans_client=True,
+        )
+
+        self.verifier_client_vente(vente)
+
+        self.verifier_facture_non_payee(facture)
+
+        self.verifier_stock(vendue=0)
+
+        resultat = self.payer(
+            facture,
+            [
+                self.ligne_depot("300000.00"),
+            ],
+        )
+
+        self.assertTrue(resultat["success"])
+
+        self.verifier_client_vente(
+            vente,
+            self.client_depot,
+        )
+
+        self.verifier_solde("200000.00")
+
+        self.verifier_facture_payee(facture)
+
+        self.verifier_stock(vendue=2)
+
+        self.verifier_retrait(
+            facture=facture,
+            montant="300000.00",
+            solde_avant="500000.00",
+            solde_apres="200000.00",
+        )
+
+        self.assertEqual(
+            self.compte.transactions.count(),
+            2,
+        )
+        
+    
+     # ========================================================
+    # 14. DEPOT + CASH SANS CLIENT INITIAL
+    # ========================================================
+
+    def test_depot_cash_sans_client_initial(self):
+
+        self.deposer("500000.00")
+
+        vente, facture = self.creer_vente(
+            sans_client=True,
+        )
+
+        self.payer(
+            facture,
+            [
+                self.ligne_depot("200000.00"),
+                self.ligne_cash("100000.00"),
+            ],
+        )
+
+        self.verifier_client_vente(
+            vente,
+            self.client_depot,
+        )
+
+        self.verifier_solde("300000.00")
+
+        self.verifier_facture_payee(facture)
+
+        self.verifier_stock(vendue=2)
+
+        self.verifier_retrait(
+            facture=facture,
+            montant="200000.00",
+            solde_avant="500000.00",
+            solde_apres="300000.00",
+        )
+
+        lignes = PaiementLigne.objects.filter(
+            paiement__facture=facture,
+        )
+
+        self.assertEqual(lignes.count(), 2)
+
+        cash = lignes.get(
+            mode_paiement__code="cash",
+        )
+
+        self.assertEqual(
+            cash.montant_paye,
+            D("100000.00"),
+        )
+
+        self.assertIsNone(
+            cash.compte_depot_id,
+        )
+
+        self.assertIsNone(
+            cash.transaction_depot_id,
+        )
+        
+    
+     # ========================================================
+    # 15. NUMERO DE COMPTE INEXISTANT
+    # ========================================================
+
+    def test_depot_numero_inexistant_sans_client(self):
+
+        self.deposer("500000.00")
+
+        vente, facture = self.creer_vente(
+            sans_client=True,
+        )
+
+        ligne = self.ligne_depot("300000.00")
+
+        ligne["numero_compte_depot"] = (
+            "INEXISTANT-001"
+        )
+
+        with self.assertRaises(ValidationError) as erreur:
+
+            self.payer(
+                facture,
+                [ligne],
+            )
+
+        self.assertIn(
+            "numero_compte",
+            erreur.exception.message_dict,
+        )
+
+        self.verifier_refus_sans_client(
+            vente=vente,
+            facture=facture,
+            solde="500000.00",
+        )
+        
+    
+     # ========================================================
+    # 16. AUTRE BIJOUTERIE SANS CLIENT INITIAL
+    # ========================================================
+
+    def test_depot_autre_bijouterie_sans_client(self):
+
+        autre_bijouterie = create_bijouterie()
+
+        autre_client = create_client_depot(
+            bijouterie=autre_bijouterie,
+        )
+
+        autre_compte = create_compte_depot(
+            client=autre_client,
+            created_by=self.env["cashier_user"],
+        )
+
+        ClientBijouterie.objects.get_or_create(
+            client=autre_client,
+            bijouterie=self.env["bijouterie"],
+        )
+
+        self.deposer(
+            "500000.00",
+            compte=autre_compte,
+        )
+
+        vente, facture = self.creer_vente(
+            sans_client=True,
+        )
+
+        with self.assertRaises(ValidationError) as erreur:
+
+            self.payer(
+                facture,
+                [
+                    self.ligne_depot(
+                        "300000.00",
+                        compte=autre_compte,
+                    ),
+                ],
+            )
+
+        self.assertIn(
+            "Compte dépôt introuvable dans cette bijouterie.",
+            erreur.exception.message_dict["numero_compte"],
+        )
+
+        self.verifier_refus_sans_client(
+            vente=vente,
+            facture=facture,
+            solde="500000.00",
+            compte=autre_compte,
+        )
+
+        self.verifier_solde("0.00")
+        
+    
+     # ========================================================
+    # 17. SOLDE INSUFFISANT SANS CLIENT INITIAL
+    # ========================================================
+
+    def test_depot_solde_insuffisant_sans_client(self):
+
+        self.deposer("100000.00")
+
+        vente, facture = self.creer_vente(
+            sans_client=True,
+        )
+
+        with self.assertRaises(ValidationError) as erreur:
+
+            self.payer(
+                facture,
+                [
+                    self.ligne_depot("300000.00"),
+                ],
+            )
+
+        self.assertIn(
+            "compte_depot",
+            erreur.exception.message_dict,
+        )
+
+        self.verifier_refus_sans_client(
+            vente=vente,
+            facture=facture,
+            solde="100000.00",
+        )
+        
+    
+    # ========================================================
+    # 18. INFORMATIONS CLIENT INCOMPATIBLES
+    # ========================================================
+
+    def test_depot_client_data_incompatible(self):
+
+        self.deposer("500000.00")
+
+        vente, facture = self.creer_vente(
+            sans_client=True,
+        )
+
+        autre_client = create_client_depot(
+            bijouterie=self.env["bijouterie"],
+        )
+
+        cas_invalides = [
+            {
+                "id": autre_client.pk,
+            },
+            {
+                "nom": "NOM-INCOMPATIBLE",
+            },
+            {
+                "prenom": "PRENOM-INCOMPATIBLE",
+            },
+            {
+                "telephone": "000000000",
+            },
+        ]
+
+        for client_data in cas_invalides:
+
+            with self.subTest(
+                client_data=client_data,
+            ):
+
+                with self.assertRaises(
+                    ValidationError
+                ) as erreur:
+
+                    self.payer(
+                        facture,
+                        [
+                            self.ligne_depot(
+                                "300000.00",
+                            ),
+                        ],
+                        client_data=client_data,
+                    )
+
+                self.assertIn(
+                    "client",
+                    erreur.exception.message_dict,
+                )
+
+                self.verifier_refus_sans_client(
+                    vente=vente,
+                    facture=facture,
+                    solde="500000.00",
+                )
+                
+        
+    # ========================================================
+    # 19. TITULAIRE NON ASSOCIE A LA BIJOUTERIE
+    # ========================================================
+
+    def test_depot_titulaire_non_associe(self):
+
+        self.deposer("500000.00")
+
+        vente, facture = self.creer_vente(
+            sans_client=True,
+        )
+
+        associations = ClientBijouterie.objects.filter(
+            client=self.client_depot,
+            bijouterie=self.env["bijouterie"],
+        )
+
+        associations.delete()
+
+        self.assertFalse(
+            associations.exists(),
+        )
+
+        with self.assertRaises(ValidationError):
+
+            self.payer(
+                facture,
+                [
+                    self.ligne_depot("300000.00"),
+                ],
+            )
+
+        self.verifier_refus_sans_client(
+            vente=vente,
+            facture=facture,
+            solde="500000.00",
+        )
+
+        self.assertFalse(
+            associations.exists(),
+        )
+        
+    
+     # ========================================================
+    # 20. ROLLBACK STOCK ET ASSOCIATION CLIENT
+    # ========================================================
+
+    def test_depot_rollback_stock_sans_client(self):
+
+        self.deposer("1000000.00")
+
+        vente1, facture1 = self.creer_vente(
+            quantite=5,
+        )
+
+        vente2, facture2 = self.creer_vente(
+            quantite=2,
+            sans_client=True,
+        )
+
+        # La première vente épuise le stock vendeur.
+
+        self.payer(
+            facture1,
+            [
+                self.ligne_cash("750000.00"),
+            ],
+        )
+
+        self.verifier_stock(vendue=5)
+
+        self.verifier_facture_payee(facture1)
+
+        self.verifier_client_vente(vente2)
+
+        cle = uuid4()
+
+        # Le paiement de la deuxième facture
+        # doit échouer et être entièrement annulé.
+
+        with self.assertRaises(ValidationError):
+
+            self.payer(
+                facture2,
+                [
+                    self.ligne_depot("300000.00"),
+                ],
+                cle=cle,
+            )
+
+        self.verifier_refus_sans_client(
+            vente=vente2,
+            facture=facture2,
+            solde="1000000.00",
+            vendue=5,
+        )
+
+        self.verifier_facture_payee(facture1)
+
+        self.assertFalse(
+            Paiement.objects.filter(
+                idempotency_key=cle,
+            ).exists()
+        )
+
+        self.assertEqual(
+            self.mouvements().count(),
+            1,
+        )
+
+        self.assertEqual(
+            self.compte.transactions.count(),
+            1,
+        )
+        
+    
+    # ========================================================
+    # 21. REJEU IDEMPOTENT SANS CLIENT INITIAL
+    # ========================================================
+
+    def test_depot_rejeu_sans_client_initial(self):
+
+        self.deposer("500000.00")
+
+        vente, facture = self.creer_vente(
+            sans_client=True,
+        )
+
+        cle = uuid4()
+
+        lignes = [
+            self.ligne_depot("300000.00"),
+        ]
+
+        resultat1 = self.payer(
+            facture,
+            lignes,
+            cle=cle,
+        )
+
+        self.verifier_client_vente(
+            vente,
+            self.client_depot,
+        )
+
+        resultat2 = self.payer(
+            facture,
+            lignes,
+            cle=cle,
+        )
+
+        self.assertEqual(
+            resultat1,
+            resultat2,
+        )
+
+        self.verifier_client_vente(
+            vente,
+            self.client_depot,
+        )
+
+        self.verifier_solde("200000.00")
+
+        self.verifier_facture_payee(facture)
+
+        self.verifier_stock(vendue=2)
+
+        self.verifier_retrait(
+            facture=facture,
+            montant="300000.00",
+            solde_avant="500000.00",
+            solde_apres="200000.00",
+        )
+
+        self.assertEqual(
+            self.retraits().count(),
+            1,
+        )
+
+        self.assertEqual(
+            Paiement.objects.filter(
+                idempotency_key=cle,
+            ).count(),
+            1,
+        )
+
+        self.assertEqual(
+            PaiementLigne.objects.filter(
+                paiement__facture=facture,
+            ).count(),
+            1,
+        )
+
+        self.assertEqual(
+            self.compte.transactions.count(),
+            2,
+        )
+        
+        
+    
+    # ========================================================
+    # 22. PAIEMENT PARTIEL SANS CLIENT INITIAL
+    # ========================================================
+
+    def test_depot_partiel_sans_client_refuse(self):
+
+        self.deposer("500000.00")
+
+        vente, facture = self.creer_vente(
+            sans_client=True,
+        )
+
+        with self.assertRaises(ValidationError) as erreur:
+
+            self.payer(
+                facture,
+                [
+                    self.ligne_depot("100000.00"),
+                ],
+            )
+
+        self.assertIn(
+            "paiement",
+            erreur.exception.message_dict,
+        )
+
+        self.verifier_refus_sans_client(
+            vente=vente,
+            facture=facture,
+            solde="500000.00",
+        )
+        
+    
+    
