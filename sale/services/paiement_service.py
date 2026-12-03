@@ -11,15 +11,18 @@ from decimal import Decimal
 
 from django.core.exceptions import ValidationError
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db import connection, transaction
+from django.db import IntegrityError, transaction
 from django.db.models import F, Sum
 
 from backend.roles import ROLE_ADMIN, ROLE_CASHIER, ROLE_MANAGER, get_role_name
 from backend.utils.helpers import user_can_access_bijouterie
-from compte_depot.models import CompteDepot
+from compte_depot.models import ClientDepot, CompteDepot
+from compte_depot.notifications import send_compte_depot_facture_notification
 from compte_depot.services.depot_retrait_services import effectuer_retrait
 from sale.models import (Facture, ModePaiement, Paiement, PaiementLigne, Vente,
                          VenteAutre, VenteProduit)
+from sale.services.client_bijouterie_service import verifier_client_associe
+from sale.services.confirm_service import confirm_sale_out_from_vendor
 from sale.services.facture_hash_service import generate_facture_hash
 from sale.services.facture_pdf_service import generate_facture_pdf
 from sale.services.facture_qr_service import generate_facture_qr
@@ -554,11 +557,23 @@ def _prepare_lines(
             })
 
         if mode.est_mode_depot:
+
             if not numero_compte:
+
                 raise ValidationError({
                     "lignes": (
                         f"Ligne {index} : "
                         "numero_compte_depot obligatoire."
+                    )
+                })
+
+            if reference or provider_reference:
+
+                raise ValidationError({
+                    "lignes": (
+                        f"Ligne {index} : "
+                        "La référence du compte dépôt "
+                        "est générée automatiquement."
                     )
                 })
         elif numero_compte:
@@ -586,14 +601,17 @@ def _prepare_lines(
 
 
 # ============================================================
-# 6. VÉRIFICATION DES COMPTES DÉPÔTS
+# 6. PRÉPARATION DES COMPTES DÉPÔTS
 # ============================================================
 
 def _prepare_deposit_accounts(
     *,
     prepared,
     vente,
+    facture=None,
+    client_data=None,
 ):
+
     numeros = sorted({
         item["numero_compte"]
         for item in prepared
@@ -603,45 +621,89 @@ def _prepare_deposit_accounts(
     if not numeros:
         return {}
 
-    if not vente.client_id:
-        raise ValidationError({
-            "client": (
-                "Un client est obligatoire "
-                "pour utiliser un compte dépôt."
-            )
-        })
-
     comptes = {}
 
     for numero in numeros:
+
+        # ====================================================
+        # 1. RECHERCHER LE COMPTE
+        # ====================================================
+
         try:
-            compte = (
+
+            compte_initial = (
                 CompteDepot.objects
-                .select_for_update()
-                .select_related("client")
-                .get(numero_compte=numero)
+                .get(
+                    numero_compte=numero,
+                    client__bijouterie_id=vente.bijouterie_id,
+                )
             )
+
         except CompteDepot.DoesNotExist as exc:
+
             raise ValidationError({
                 "numero_compte": (
-                    f"Compte dépôt '{numero}' introuvable."
+                    "Compte dépôt introuvable "
+                    "dans cette bijouterie."
                 )
             }) from exc
 
-        if compte.client_id != vente.client_id:
+        # ====================================================
+        # 2. VERROUILLER LE TITULAIRE
+        # ====================================================
+
+        try:
+
+            titulaire = (
+                ClientDepot.objects
+                .select_for_update()
+                .get(
+                    pk=compte_initial.client_id,
+                )
+            )
+
+        except ClientDepot.DoesNotExist as exc:
+
+            raise ValidationError({
+                "client": (
+                    "Titulaire du compte introuvable."
+                )
+            }) from exc
+
+        # ====================================================
+        # 3. VERROUILLER LE COMPTE
+        # ====================================================
+
+        try:
+
+            compte = (
+                CompteDepot.objects
+                .select_for_update()
+                .get(
+                    pk=compte_initial.pk,
+                    client_id=titulaire.pk,
+                    numero_compte=numero,
+                )
+            )
+
+        except CompteDepot.DoesNotExist as exc:
+
             raise ValidationError({
                 "numero_compte": (
-                    "Le compte dépôt n'appartient pas "
-                    "au client de la vente."
+                    "Le compte dépôt a été modifié. "
+                    "Veuillez recommencer la recherche."
                 )
-            })
+            }) from exc
 
-        # Dans le modèle actuel, le rattachement
-        # du compte passe par ClientDepot.bijouterie.
+        # ====================================================
+        # 4. VÉRIFIER LA BIJOUTERIE
+        # ====================================================
+
         if (
-            compte.client.bijouterie_id
+            titulaire.bijouterie_id
             != vente.bijouterie_id
         ):
+
             raise ValidationError({
                 "numero_compte": (
                     "Le compte dépôt appartient "
@@ -649,25 +711,144 @@ def _prepare_deposit_accounts(
                 )
             })
 
+        # ====================================================
+        # 5. VÉRIFIER LE CLIENT EXISTANT
+        # ====================================================
+
+        if (
+            vente.client_id is not None
+            and vente.client_id != titulaire.pk
+        ):
+
+            raise ValidationError({
+                "numero_compte": (
+                    "Le titulaire du compte dépôt "
+                    "ne correspond pas au client "
+                    "de la vente."
+                )
+            })
+
+        # ====================================================
+        # 6. VÉRIFIER LES INFORMATIONS TRANSMISES
+        # ====================================================
+
+        if facture is not None and client_data:
+
+            client_id = client_data.get("id")
+
+            if (
+                client_id not in (None, "")
+                and str(client_id) != str(titulaire.pk)
+            ):
+
+                raise ValidationError({
+                    "client": (
+                        "Le client sélectionné ne correspond "
+                        "pas au titulaire du compte."
+                    )
+                })
+
+            for champ in (
+                "nom",
+                "prenom",
+                "telephone",
+            ):
+
+                valeur_saisie = str(
+                    client_data.get(champ) or ""
+                ).strip().casefold()
+
+                valeur_existante = str(
+                    getattr(titulaire, champ, "") or ""
+                ).strip().casefold()
+
+                if (
+                    valeur_saisie
+                    and valeur_saisie != valeur_existante
+                ):
+
+                    raise ValidationError({
+                        "client": (
+                            f"Le champ '{champ}' ne correspond "
+                            "pas au titulaire du compte dépôt."
+                        )
+                    })
+
+        # ====================================================
+        # 7. ASSOCIER LE TITULAIRE À LA VENTE
+        # ====================================================
+
+        if not vente.client_id:
+
+            # Ne pas modifier le circuit des prestations.
+
+            if facture is None:
+
+                raise ValidationError({
+                    "client": (
+                        "Un client est obligatoire "
+                        "pour utiliser un compte dépôt."
+                    )
+                })
+
+            verifier_client_associe(
+                client=titulaire,
+                bijouterie=vente.bijouterie,
+            )
+
+            upsert_client_for_payment(
+                vente=vente,
+                client_data={
+                    "id": titulaire.pk,
+                },
+            )
+
+            vente.refresh_from_db()
+
+        # ====================================================
+        # 8. CONTRÔLE FINAL DU TITULAIRE
+        # ====================================================
+
+        if vente.client_id != compte.client_id:
+
+            raise ValidationError({
+                "numero_compte": (
+                    "Le compte dépôt n'appartient pas "
+                    "au client de la vente."
+                )
+            })
+
         comptes[numero] = compte
+
+    # ========================================================
+    # 9. CALCUL DES MONTANTS PAR COMPTE
+    # ========================================================
 
     montants_par_compte = defaultdict(
         lambda: ZERO
     )
 
     for item in prepared:
+
         if item["mode"].est_mode_depot:
+
             montants_par_compte[
                 item["numero_compte"]
             ] += item["montant"]
 
+    # ========================================================
+    # 10. VÉRIFIER LES SOLDES DISPONIBLES
+    # ========================================================
+
     for numero, montant in montants_par_compte.items():
+
         disponible = _money(
             comptes[numero].solde,
             "solde",
         )
 
         if disponible < montant:
+
             raise ValidationError({
                 "compte_depot": (
                     f"Solde insuffisant pour {numero}. "
@@ -729,6 +910,17 @@ def _create_payment_lines(
             )
 
             depot_transactions.append(tx.pk)
+            # Notification uniquement après validation
+            # définitive de la transaction financière.
+
+            if facture is not None:
+
+                transaction.on_commit(
+                    lambda tx=tx: (
+                        send_compte_depot_facture_notification(tx)
+                    ),
+                    robust=True,
+                )
 
         else:
             ligne = PaiementLigne.objects.create(
@@ -883,86 +1075,89 @@ def effectuer_paiement_vente(
     """
     Encaisse une vente Rio-Gold.
 
-    Bijoux / mixte :
-        facture obligatoire ;
-        paiement multimode autorisé.
+    BIJOUX / MIXTE EN MAGASIN :
+        - Facture obligatoire.
+        - Paiement intégral obligatoire.
+        - Paiement multimode autorisé.
+        - Aucun nouvel acompte.
+        - Aucun nouveau paiement partiel.
+        - Aucune réservation de bijoux.
 
-    Prestations :
-        paiement direct ;
-        exactement un mode par opération ;
-        aucune facture créée.
+    PRESTATIONS UNIQUEMENT :
+        - Paiement direct.
+        - Exactement un mode par opération.
+        - Aucune facture créée.
+        - Paiement partiel conservé.
 
-    Stock bijoux :
-        déjà consommé à la création de vente.
+    STOCK VENDEUR :
+        - Aucune consommation à la création de vente.
+        - Consommation après paiement intégral.
+        - Création obligatoire des mouvements SALE_OUT.
+        - Protection contre la double consommation.
 
-    Idempotence :
-        une même clé et une même demande
-        ne produisent qu'un seul paiement.
+    IDEMPOTENCE :
+        - Une clé unique par opération.
+        - Une même demande ne produit qu'un paiement.
+        - Compatible avec MySQL.
+
+    TRANSACTION :
+        - Paiement.
+        - Retrait du compte dépôt.
+        - Consommation du stock.
+        - Mouvements SALE_OUT.
+        - Finalisation de la facture.
+
+    Toutes les opérations en base sont atomiques.
     """
 
-    # --------------------------------------------------------
+    # ========================================================
     # 1. CLÉ D'IDEMPOTENCE
-    # --------------------------------------------------------
+    # ========================================================
 
     cle = _normaliser_cle_idempotence(
         idempotency_key
     )
 
-    if connection.vendor != "postgresql":
-        raise ValidationError({
-            "database": (
-                "Le service d'encaissement exige "
-                "PostgreSQL pour ses verrous."
-            )
-        })
-
-    with connection.cursor() as cursor:
-        cursor.execute(
-            """
-            SELECT pg_advisory_xact_lock(
-                hashtextextended(%s, 0)
-            )
-            """,
-            [str(cle)],
-        )
-
-    # --------------------------------------------------------
+    # ========================================================
     # 2. VENTE / FACTURE
-    # --------------------------------------------------------
+    # ========================================================
+
+    # Le service verrouille d'abord la vente,
+    # puis la facture.
 
     vente, facture = _resolve_sale(
         numero_facture=numero_facture,
         numero_vente=numero_vente,
     )
 
-    if vente.is_cancelled:
-        raise ValidationError({
-            "vente": (
-                "Vente annulée : encaissement interdit."
-            )
-        })
+    # Identifier le circuit de vente.
 
-    # --------------------------------------------------------
+    vente_bijoux_vendeur = (
+        facture is not None
+        and vente.source_vente == Vente.SOURCE_MAGASIN
+    )
+
+    # ========================================================
     # 3. PERMISSIONS
-    # --------------------------------------------------------
+    # ========================================================
 
     cashier = _validate_user_and_cashier(
         user,
         vente.bijouterie,
     )
 
-    # --------------------------------------------------------
-    # 4. VALIDATION DES LIGNES
-    # --------------------------------------------------------
+    # ========================================================
+    # 4. VALIDATION DES LIGNES DE PAIEMENT
+    # ========================================================
 
     prepared, total_paiement = _prepare_lines(
         lignes_data,
         prestation_uniquement=(facture is None),
     )
 
-    # --------------------------------------------------------
-    # 5. EMPREINTE ET REJEU
-    # --------------------------------------------------------
+    # ========================================================
+    # 5. EMPREINTE ET REJEU IDEMPOTENT
+    # ========================================================
 
     empreinte = _empreinte_paiement(
         vente=vente,
@@ -973,11 +1168,17 @@ def effectuer_paiement_vente(
 
     existant = (
         Paiement.objects
-        .filter(idempotency_key=cle)
+        .filter(
+            idempotency_key=cle,
+        )
         .first()
     )
 
     if existant is not None:
+
+        # Vérifier que la clé correspond exactement
+        # à la même opération.
+
         if (
             existant.created_by_id != user.pk
             or existant.vente_id != vente.pk
@@ -993,7 +1194,10 @@ def effectuer_paiement_vente(
                 )
             })
 
+        # Vérifier que le résultat a été enregistré.
+
         if existant.response_snapshot is None:
+
             raise ValidationError({
                 "idempotency_key": (
                     "Paiement existant sans "
@@ -1001,18 +1205,52 @@ def effectuer_paiement_vente(
                 )
             })
 
-        return dict(existant.response_snapshot)
+        # Retourner le résultat précédent sans
+        # nouveau paiement ni consommation du stock.
+
+        return dict(
+            existant.response_snapshot
+        )
+
+    # ========================================================
+    # 6. VALIDATION DE LA VENTE ET DE LA FACTURE
+    # ========================================================
 
     # --------------------------------------------------------
-    # 6. VALIDATION DE LA FACTURE
+    # 6.1. VENTE ANNULÉE
+    # --------------------------------------------------------
+
+    if vente.is_cancelled:
+
+        raise ValidationError({
+            "vente": (
+                "Vente annulée : "
+                "encaissement interdit."
+            )
+        })
+
+    # --------------------------------------------------------
+    # 6.2. VALIDATION DE LA FACTURE
     # --------------------------------------------------------
 
     if facture is not None:
-        validate_facture_payable(facture)
 
-        # Le stock doit déjà être consommé
-        # lors de la création de vente.
-        if not facture.stock_consumed:
+        validate_facture_payable(
+            facture
+        )
+
+        # Pour les ventes de bijoux en magasin,
+        # le stock ne doit plus obligatoirement
+        # être consommé avant le paiement.
+
+        # Préserver provisoirement les autres
+        # circuits de vente.
+
+        if (
+            not vente_bijoux_vendeur
+            and not facture.stock_consumed
+        ):
+
             raise ValidationError({
                 "stock": (
                     "La consommation du stock "
@@ -1020,77 +1258,206 @@ def effectuer_paiement_vente(
                 )
             })
 
-    # --------------------------------------------------------
-    # 7. CLIENT
-    # --------------------------------------------------------
-
-    if client_data is not None:
-        upsert_client_for_payment(
-            vente=vente,
-            facture=facture,
-            client_data=client_data,
-        )
-
-        vente.refresh_from_db()
-
-    # --------------------------------------------------------
-    # 8. SOLDE AVANT PAIEMENT
-    # --------------------------------------------------------
+    # ========================================================
+    # 7. SOLDE AVANT PAIEMENT
+    # ========================================================
 
     reste_avant = _reste_a_payer(
         vente,
         facture,
     )
 
+    # --------------------------------------------------------
+    # 7.1. VENTE DÉJÀ PAYÉE
+    # --------------------------------------------------------
+
     if reste_avant <= ZERO:
+
         raise ValidationError({
             "paiement": (
-                "Cette vente est déjà entièrement payée."
+                "Cette vente est déjà "
+                "entièrement payée."
             )
         })
 
+    # --------------------------------------------------------
+    # 7.2. INTERDICTION DU SURPAIEMENT
+    # --------------------------------------------------------
+
     if total_paiement > reste_avant:
+
         raise ValidationError({
             "paiement": (
                 "Le montant demandé dépasse "
                 "le reste à payer."
             ),
-            "reste_a_payer": str(reste_avant),
-            "montant_demande": str(total_paiement),
+            "reste_a_payer": str(
+                reste_avant
+            ),
+            "montant_demande": str(
+                total_paiement
+            ),
+            "depassement": str(
+                total_paiement - reste_avant
+            ),
         })
+
+    # --------------------------------------------------------
+    # 7.3. PAIEMENT INTÉGRAL OBLIGATOIRE
+    # --------------------------------------------------------
+
+    if (
+        vente_bijoux_vendeur
+        and total_paiement < reste_avant
+    ):
+
+        raise ValidationError({
+            "paiement": (
+                "Le paiement partiel des factures "
+                "de bijoux n'est pas autorisé. "
+                "Le règlement intégral est obligatoire."
+            ),
+            "reste_a_payer": str(
+                reste_avant
+            ),
+            "montant_demande": str(
+                total_paiement
+            ),
+            "montant_manquant": str(
+                reste_avant - total_paiement
+            ),
+        })
+
+    # --------------------------------------------------------
+    # 7.4. CALCUL DU NOUVEAU SOLDE
+    # --------------------------------------------------------
 
     solde = _calculer_solde(
         montant_total=reste_avant,
         nouveau_paiement=total_paiement,
     )
 
-    reste_apres = solde["reste_a_payer"]
+    reste_apres = solde[
+        "reste_a_payer"
+    ]
 
-    # --------------------------------------------------------
-    # 9. COMPTES DÉPÔTS
-    # --------------------------------------------------------
+    # ========================================================
+    # 8. IDENTIFICATION DU CLIENT
+    # ========================================================
+
+    paiement_avec_depot = any(
+        item["mode"].est_mode_depot
+        for item in prepared
+    )
+
+    if facture is None or not paiement_avec_depot:
+
+        if client_data is not None:
+
+            upsert_client_for_payment(
+                vente=vente,
+                facture=facture,
+                client_data=client_data,
+            )
+
+            vente.refresh_from_db()
+
+        if facture is not None and not vente.client_id:
+
+            raise ValidationError({
+                "client": (
+                    "Le client est obligatoire "
+                    "pour payer cette facture."
+                )
+            })
+
+    # ========================================================
+    # 9. PRÉPARATION DES COMPTES DÉPÔTS
+    # ========================================================
 
     comptes = _prepare_deposit_accounts(
         prepared=prepared,
         vente=vente,
-    )
-
-    # --------------------------------------------------------
-    # 10. CRÉATION DU PAIEMENT
-    # --------------------------------------------------------
-
-    paiement = Paiement.objects.create(
-        vente=vente,
         facture=facture,
-        created_by=user,
-        cashier=cashier,
-        idempotency_key=cle,
-        request_fingerprint=empreinte,
+        client_data=client_data,
     )
 
-    # --------------------------------------------------------
-    # 11. LIGNES ET DÉBITS
-    # --------------------------------------------------------
+    # ========================================================
+    # 10. CRÉATION DU PAIEMENT
+    # ========================================================
+
+    try:
+
+        # Savepoint interne pour gérer les conflits
+        # sur la clé unique d'idempotence.
+
+        with transaction.atomic():
+
+            paiement = Paiement.objects.create(
+                vente=vente,
+                facture=facture,
+                created_by=user,
+                cashier=cashier,
+                idempotency_key=cle,
+                request_fingerprint=empreinte,
+            )
+
+    except (IntegrityError, ValidationError) as exc:
+
+        # Vérifier si une autre transaction
+        # a utilisé la même clé entre-temps.
+
+        existant = (
+            Paiement.objects
+            .filter(
+                idempotency_key=cle,
+            )
+            .first()
+        )
+
+        if existant is None:
+
+            # L'erreur ne concerne pas nécessairement
+            # la clé d'idempotence.
+
+            raise
+
+        # Refuser une clé appartenant à une
+        # autre opération.
+
+        if (
+            existant.created_by_id != user.pk
+            or existant.vente_id != vente.pk
+            or existant.facture_id != (
+                facture.pk if facture else None
+            )
+            or existant.request_fingerprint != empreinte
+        ):
+
+            raise ValidationError({
+                "idempotency_key": (
+                    "Clé déjà utilisée pour "
+                    "une autre demande."
+                )
+            }) from exc
+
+        # Ne pas retourner directement le résultat :
+        # des modifications du client ont pu être
+        # effectuées dans cette transaction.
+        #
+        # L'exception garantit leur annulation.
+
+        raise ValidationError({
+            "idempotency_key": (
+                "Cette opération a déjà été enregistrée. "
+                "Veuillez renouveler la même demande "
+                "avec la même clé d'idempotence."
+            )
+        }) from exc
+
+    # ========================================================
+    # 11. LIGNES DE PAIEMENT ET DÉBITS
+    # ========================================================
 
     lignes, depot_transactions = (
         _create_payment_lines(
@@ -1103,19 +1470,27 @@ def effectuer_paiement_vente(
         )
     )
 
-    # --------------------------------------------------------
+    # ========================================================
     # 12. RECONTRÔLE DU SOLDE
-    # --------------------------------------------------------
+    # ========================================================
 
     facture_payee = False
 
+    stock_result = None
+
+    # --------------------------------------------------------
+    # 12.1. PRESTATIONS UNIQUEMENT
+    # --------------------------------------------------------
+
     if facture is None:
+
         reste_recalcule = _reste_a_payer(
             vente,
             None,
         )
 
         if reste_recalcule != reste_apres:
+
             raise ValidationError({
                 "paiement": (
                     "Incohérence du solde "
@@ -1123,7 +1498,15 @@ def effectuer_paiement_vente(
                 )
             })
 
+    # --------------------------------------------------------
+    # 12.2. FACTURE DE BIJOUX OU MIXTE
+    # --------------------------------------------------------
+
     else:
+
+        # Recalculer le statut à partir des
+        # paiements réellement enregistrés.
+
         Facture.recompute_facture_status(
             facture
         )
@@ -1136,14 +1519,24 @@ def effectuer_paiement_vente(
         )
 
         if reste_recalcule != reste_apres:
+
             raise ValidationError({
                 "paiement": (
-                    "Incohérence du solde de facture."
+                    "Incohérence du solde "
+                    "de facture."
                 )
             })
 
+        # ====================================================
+        # 12.3. FACTURE INTÉGRALEMENT PAYÉE
+        # ====================================================
+
         if facture.status == Facture.STAT_PAYE:
+
+            # Vérification du solde.
+
             if reste_apres != ZERO:
+
                 raise ValidationError({
                     "facture": (
                         "Facture marquée payée "
@@ -1151,19 +1544,80 @@ def effectuer_paiement_vente(
                     )
                 })
 
-            facture_payee = True
+            # Vérification des paiements réels.
+
+            if not facture.est_reglee():
+
+                raise ValidationError({
+                    "facture": (
+                        "Le paiement intégral de la "
+                        "facture n'est pas confirmé."
+                    )
+                })
+
+            # ================================================
+            # 12.4. CONSOMMATION DU STOCK VENDEUR
+            # ================================================
+
+            if vente_bijoux_vendeur:
+
+                # Le service de confirmation :
+                #
+                # - verrouille la vente et la facture ;
+                # - vérifie le paiement intégral ;
+                # - vérifie la disponibilité du stock ;
+                # - consomme les ProduitLine exactes ;
+                # - crée les mouvements SALE_OUT ;
+                # - protège contre la double consommation ;
+                # - positionne stock_consumed=True.
+
+                stock_result = (
+                    confirm_sale_out_from_vendor(
+                        facture=facture,
+                        by_user=user,
+                    )
+                )
+
+                facture.refresh_from_db()
+
+                # Contrôle final obligatoire.
+
+                if not facture.stock_consumed:
+
+                    raise ValidationError({
+                        "stock": (
+                            "La consommation du stock "
+                            "n'a pas été confirmée."
+                        )
+                    })
+
+            # ================================================
+            # 12.5. CONVERSION DE LA PROFORMA
+            # ================================================
+
+            # La facture définitive ne doit être
+            # créée qu'après confirmation du stock.
 
             if (
                 facture.type_facture
                 == Facture.TYPE_PROFORMA
             ):
+
                 facture.type_facture = (
                     Facture.TYPE_FACTURE
                 )
 
                 facture.save(
-                    update_fields=["type_facture"]
+                    update_fields=[
+                        "type_facture",
+                    ]
                 )
+
+            facture_payee = True
+
+            # ================================================
+            # 12.6. GÉNÉRATION DE LA FACTURE APRÈS COMMIT
+            # ================================================
 
             facture_pk = facture.pk
 
@@ -1174,7 +1628,12 @@ def effectuer_paiement_vente(
                 robust=True,
             )
 
+        # ====================================================
+        # 12.7. SOLDE NUL MAIS FACTURE NON PAYÉE
+        # ====================================================
+
         elif reste_apres == ZERO:
+
             raise ValidationError({
                 "facture": (
                     "Solde nul mais facture "
@@ -1182,63 +1641,115 @@ def effectuer_paiement_vente(
                 )
             })
 
-    # --------------------------------------------------------
+        # ====================================================
+        # 12.8. PROTECTION SUPPLÉMENTAIRE
+        # ====================================================
+
+        elif vente_bijoux_vendeur:
+
+            raise ValidationError({
+                "facture": (
+                    "Une facture de bijoux en magasin "
+                    "doit être intégralement réglée."
+                )
+            })
+
+    # ========================================================
     # 13. TYPE DE VENTE
-    # --------------------------------------------------------
+    # ========================================================
 
     if facture is None:
+
         type_vente = "prestation"
 
     elif VenteAutre.objects.filter(
         vente_id=vente.pk
     ).exists():
+
         type_vente = "mixte"
 
     else:
+
         type_vente = "bijoux"
 
-    # --------------------------------------------------------
+    # ========================================================
     # 14. RÉSULTAT
-    # --------------------------------------------------------
+    # ========================================================
 
     resultat = {
+
         "success": True,
+
         "paiement_id": paiement.pk,
-        "numero_vente": vente.numero_vente,
+
+        "numero_vente": (
+            vente.numero_vente
+        ),
+
         "numero_facture": (
             facture.numero_facture
             if facture is not None
             else None
         ),
+
         "type_vente": type_vente,
-        "montant_paiement": str(total_paiement),
-        "reste_avant": str(reste_avant),
-        "reste_apres": str(reste_apres),
+
+        "montant_paiement": str(
+            total_paiement
+        ),
+
+        "reste_avant": str(
+            reste_avant
+        ),
+
+        "reste_apres": str(
+            reste_apres
+        ),
+
         "paiement_complet": (
             reste_apres == ZERO
         ),
-        "facture_payee": facture_payee,
-        "stock_result": None,
+
+        "facture_payee": (
+            facture_payee
+        ),
+
+        "stock_result": (
+            stock_result
+        ),
+
         "depot_transaction_ids": (
             depot_transactions
         ),
+
         "lignes": [
+
             {
                 "id": ligne.pk,
-                "mode": ligne.mode_paiement.code,
+
+                "mode": (
+                    ligne.mode_paiement.code
+                ),
+
                 "montant": str(
                     ligne.montant_paye
                 ),
             }
+
             for ligne in lignes
         ],
+
         "recu_paiement_id": None,
+
         "facture_pdf_url": None,
     }
 
-    # --------------------------------------------------------
+    # ========================================================
     # 15. SNAPSHOT IDEMPOTENT
-    # --------------------------------------------------------
+    # ========================================================
+
+    # Enregistrer le résultat de l'opération
+    # dans la même transaction.
 
     paiement.response_snapshot = json.loads(
         json.dumps(
@@ -1249,8 +1760,15 @@ def effectuer_paiement_vente(
     )
 
     paiement.save(
-        update_fields=["response_snapshot"]
+        update_fields=[
+            "response_snapshot",
+        ]
     )
 
+    # ========================================================
+    # 16. RETOUR DU RÉSULTAT
+    # ========================================================
+
     return paiement.response_snapshot
+
 
