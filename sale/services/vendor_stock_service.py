@@ -362,28 +362,7 @@ def consume_vendor_stock(
     produit_line,
     quantite: int,
 ) -> List[Dict[str, int]]:
-    """
-    Consomme le stock vendeur à la création
-    de la vente.
-
-    Fonctionnement :
-        1. Valide les données.
-        2. Verrouille le VendorStock.
-        3. Vérifie la disponibilité.
-        4. Incrémente quantite_vendue.
-        5. Retourne les informations consommées.
-
-    Important :
-        - Ne modifie pas Stock magasin.
-        - Ne modifie pas ProduitLine.quantite.
-        - Ne crée pas InventoryMovement.
-        - Ne doit pas être appelée au scan QR.
-        - Ne doit pas être appelée au paiement.
-
-    À utiliser dans la transaction globale
-    de création de vente avec le mouvement
-    InventoryMovement.SALE_OUT.
-    """
+    
 
     # --------------------------------------------------------
     # 1. VALIDATION

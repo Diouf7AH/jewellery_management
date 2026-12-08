@@ -1,273 +1,545 @@
+# administration/views.py
+
 from __future__ import annotations
 
+from django.db import transaction
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
-from rest_framework import status
-from rest_framework.exceptions import NotFound
+from rest_framework import serializers, status
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.pagination import PageNumberPagination
+from rest_framework.parsers import JSONParser
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from administration.models import AdminProfile
-from administration.permissions import (IsAdminPrincipal,
-                                        IsAdminPrincipalOrSecondaire)
-from administration.serializers import (AdminActionResponseSerializer,
-                                        AdminProfileSerializer,
-                                        CreateAdminSerializer,
-                                        DeactivateAdminSerializer,
-                                        ReactivateAdminSerializer,
-                                        UpdateAdminPermissionsSerializer)
-from administration.services.admin_service import (deactivate_admin,
-                                                   promote_user_to_admin,
-                                                   reactivate_admin,
-                                                   update_admin_permissions)
+from administration.models import AdminAuditLog, Administrator
+from administration.permissions import (IsAdministrator, IsNormalSecurityMode,
+                                        IsPrincipalAdministrator)
+from administration.serializers import (AdminAuditLogSerializer,
+                                        AdministratorCreateSerializer,
+                                        AdministratorDeactivateSerializer,
+                                        AdministratorPasswordSerializer,
+                                        AdministratorReactivateSerializer,
+                                        AdministratorSerializer,
+                                        AdministratorUpdateSerializer,
+                                        AdminSecurityStateSerializer)
+from administration.services.admin_service import (
+    ensure_principal_administrator, list_administrators)
+from administration.services.security_service import (
+    ensure_normal_security_mode, get_security_state)
+from administration.services.session_service import validate_admin_session
+from backend.authentication import SecureJWTAuthentication
 
 # ============================================================
-# HELPERS
+# 1. PAGINATION
 # ============================================================
 
-def admin_error_response(exc):
-    """
-    Convertit les erreurs métier connues en réponses HTTP.
+class AdministrationPagination(PageNumberPagination):
 
-    Les exceptions DRF comme NotFound sont laissées
-    à DRF pour conserver leur statut HTTP.
-    """
+    page_size = 20
 
-    if isinstance(exc, PermissionError):
-        return Response(
-            {"detail": str(exc)},
-            status=status.HTTP_403_FORBIDDEN,
-        )
+    page_size_query_param = None
 
-    return Response(
-        {"detail": str(exc)},
-        status=status.HTTP_400_BAD_REQUEST,
+
+# ============================================================
+# 2. FILTRES DE RECHERCHE DES ADMINISTRATEURS
+# ============================================================
+
+class AdministratorFilterSerializer(
+    serializers.Serializer
+):
+
+    search = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=150,
+    )
+
+    type_administrateur = serializers.ChoiceField(
+        choices=[
+            "principal",
+            "secondaire",
+        ],
+        required=False,
+    )
+
+    statut = serializers.ChoiceField(
+        choices=[
+            "actif",
+            "desactive",
+            "compte_bloque",
+        ],
+        required=False,
     )
 
 
-def admin_success_response(message, profile, http_status=200):
+# ============================================================
+# 3. FILTRES DU JOURNAL DE SÉCURITÉ
+# ============================================================
+
+class AdminAuditLogFilterSerializer(
+    serializers.Serializer
+):
+
+    action = serializers.ChoiceField(
+        choices=AdminAuditLog.Action.choices,
+        required=False,
+    )
+
+    source = serializers.ChoiceField(
+        choices=AdminAuditLog.Source.choices,
+        required=False,
+    )
+
+    severity = serializers.ChoiceField(
+        choices=AdminAuditLog.Severity.choices,
+        required=False,
+    )
+
+    administrator_id = serializers.IntegerField(
+        required=False,
+        min_value=1,
+    )
+
+    date_debut = serializers.DateField(
+        required=False,
+    )
+
+    date_fin = serializers.DateField(
+        required=False,
+    )
+
+    def validate(self, attrs):
+
+        date_debut = attrs.get("date_debut")
+
+        date_fin = attrs.get("date_fin")
+
+        if (
+            date_debut
+            and date_fin
+            and date_debut > date_fin
+        ):
+
+            raise serializers.ValidationError({
+                "date_fin": (
+                    "La date de fin doit être supérieure "
+                    "ou égale à la date de début."
+                )
+            })
+
+        return attrs
+
+
+# ============================================================
+# 4. PARAMÈTRES SWAGGER
+# ============================================================
+
+PAGE_PARAMETER = openapi.Parameter(
+    name="page",
+    in_=openapi.IN_QUERY,
+    description="Numéro de la page.",
+    type=openapi.TYPE_INTEGER,
+)
+
+
+ADMINISTRATOR_FILTER_PARAMETERS = [
+
+    openapi.Parameter(
+        name="search",
+        in_=openapi.IN_QUERY,
+        description=(
+            "Recherche par email, username, "
+            "téléphone, prénom ou nom."
+        ),
+        type=openapi.TYPE_STRING,
+    ),
+
+    openapi.Parameter(
+        name="type_administrateur",
+        in_=openapi.IN_QUERY,
+        type=openapi.TYPE_STRING,
+        enum=[
+            "principal",
+            "secondaire",
+        ],
+    ),
+
+    openapi.Parameter(
+        name="statut",
+        in_=openapi.IN_QUERY,
+        type=openapi.TYPE_STRING,
+        enum=[
+            "actif",
+            "desactive",
+            "compte_bloque",
+        ],
+    ),
+
+    PAGE_PARAMETER,
+]
+
+
+AUDIT_LOG_FILTER_PARAMETERS = [
+
+    openapi.Parameter(
+        name="action",
+        in_=openapi.IN_QUERY,
+        type=openapi.TYPE_STRING,
+        enum=list(AdminAuditLog.Action.values),
+    ),
+
+    openapi.Parameter(
+        name="source",
+        in_=openapi.IN_QUERY,
+        type=openapi.TYPE_STRING,
+        enum=list(AdminAuditLog.Source.values),
+    ),
+
+    openapi.Parameter(
+        name="severity",
+        in_=openapi.IN_QUERY,
+        type=openapi.TYPE_STRING,
+        enum=list(AdminAuditLog.Severity.values),
+    ),
+
+    openapi.Parameter(
+        name="administrator_id",
+        in_=openapi.IN_QUERY,
+        description="Identifiant du profil concerné.",
+        type=openapi.TYPE_INTEGER,
+    ),
+
+    openapi.Parameter(
+        name="date_debut",
+        in_=openapi.IN_QUERY,
+        type=openapi.TYPE_STRING,
+        format="date",
+    ),
+
+    openapi.Parameter(
+        name="date_fin",
+        in_=openapi.IN_QUERY,
+        type=openapi.TYPE_STRING,
+        format="date",
+    ),
+
+    PAGE_PARAMETER,
+]
+
+
+# ============================================================
+# 5. HELPERS INTERNES
+# ============================================================
+
+def _get_administrator(pk: int) -> Administrator:
     """
-    Réponse standard pour les opérations d'administration.
+    Récupère un administrateur à partir
+    de l'identifiant de son profil.
+    """
+
+    return get_object_or_404(
+        Administrator.objects.select_related(
+            "user",
+            "desactive_par",
+        ),
+        pk=pk,
+    )
+
+
+def _get_secondary_administrator(
+    pk: int,
+) -> Administrator:
+    """
+    Empêche les modifications ordinaires
+    de l'administrateur principal.
+    """
+
+    administrator = _get_administrator(pk)
+
+    if administrator.is_principal:
+
+        raise PermissionDenied(
+            "Cette opération est interdite "
+            "sur l'administrateur principal."
+        )
+
+    return administrator
+
+
+def _ensure_secure_admin_operation(request):
+    """
+    Vérifie à nouveau la sécurité après acquisition
+    du verrou global.
+
+    Cette fonction doit être appelée dans
+    une transaction atomique.
+    """
+
+    # ========================================================
+    # VÉRIFICATION DU MODE DE SÉCURITÉ
+    # ========================================================
+
+    ensure_normal_security_mode(
+        for_update=True,
+    )
+
+    # ========================================================
+    # VÉRIFICATION DU PRINCIPAL ET DE SA SESSION JWT
+    # ========================================================
+
+    ensure_principal_administrator(
+        actor=request.user,
+        for_update=True,
+        request=request,
+    )
+
+
+def _administrator_response(
+    *,
+    administrator,
+    message,
+    status_code=status.HTTP_200_OK,
+):
+    """
+    Construit une réponse administrative uniforme.
     """
 
     return Response(
         {
             "message": message,
-            "administrateur": AdminProfileSerializer(
-                profile
+            "administrateur": AdministratorSerializer(
+                administrator,
             ).data,
         },
-        status=http_status,
+        status=status_code,
     )
 
 
-class AdminPagination(PageNumberPagination):
-    page_size = 20
-    page_size_query_param = None
-
-
 # ============================================================
-# 1. CRÉER UN ADMINISTRATEUR SECONDAIRE
+# 6. CLASSES DE BASE
 # ============================================================
 
-class CreateAdminView(APIView):
+class AdministratorAPIView(APIView):
+    """
+    Classe de base des endpoints administratifs.
 
-    permission_classes = [IsAdminPrincipal]
-    http_method_names = ["post", "options"]
+    - Authentification exclusivement JWT.
+    - Vérification de la version de session.
+    - Vérification du profil administrateur.
+    - Vérification du mode d'urgence.
+    - Protection contre la mise en cache.
+    """
 
-    @swagger_auto_schema(
-        operation_id="createAdmin",
-        operation_summary="Créer un administrateur secondaire",
-        operation_description=(
-            "Permet à l'administrateur principal de promouvoir "
-            "un utilisateur existant en administrateur secondaire.\n\n"
-            "### Conditions\n"
-            "- Le compte utilisateur doit exister.\n"
-            "- Le compte doit être actif.\n"
-            "- L'adresse email doit être vérifiée.\n"
-            "- Aucun profil staff ou administrateur existant.\n"
-            "- L'utilisateur ne doit pas être superuser Django.\n\n"
-            "### Droits attribués\n"
-            "- Rôle applicatif : `admin`.\n"
-            "- Niveau : `secondaire`.\n"
-            "- Gestion des bijouteries : `false`.\n"
-            "- Consultation des finances : `false`.\n"
-            "- Aucun privilège superuser Django.\n\n"
-            "Seul l'administrateur principal peut effectuer "
-            "cette opération."
-        ),
-        request_body=CreateAdminSerializer,
-        responses={
-            201: openapi.Response(
-                description="Administrateur secondaire créé",
-                schema=AdminActionResponseSerializer(),
-            ),
-            400: "Erreur de validation",
-            403: "Accès refusé",
-            409: "Profil déjà existant",
-        },
-        tags=["Administration"],
-    )
-    def post(self, request):
-
-        serializer = CreateAdminSerializer(
-            data=request.data,
-        )
-
-        serializer.is_valid(raise_exception=True)
-
-        email = serializer.validated_data[
-            "email"
-        ].strip().lower()
-
-        try:
-            user = promote_user_to_admin(
-                caller_user=request.user,
-                email=email,
-            )
-
-        except PermissionError as exc:
-            return admin_error_response(exc)
-
-        except ValueError as exc:
-            message = str(exc)
-
-            conflict = (
-                "profil" in message.lower()
-                or "déjà" in message.lower()
-            )
-
-            return Response(
-                {"detail": message},
-                status=(
-                    status.HTTP_409_CONFLICT
-                    if conflict
-                    else status.HTTP_400_BAD_REQUEST
-                ),
-            )
-
-        profile = get_object_or_404(
-            AdminProfile.objects.select_related("user"),
-            user=user,
-            niveau=AdminProfile.Niveau.SECONDAIRE,
-        )
-
-        return admin_success_response(
-            message="Administrateur secondaire créé avec succès.",
-            profile=profile,
-            http_status=status.HTTP_201_CREATED,
-        )
-
-
-# ============================================================
-# 2. LISTER LES ADMINISTRATEURS
-# ============================================================
-
-class ListAdminView(APIView):
-
-    permission_classes = [
-        IsAdminPrincipalOrSecondaire,
+    authentication_classes = [
+        SecureJWTAuthentication,
     ]
 
-    http_method_names = ["get", "options"]
+    permission_classes = [
+        IsAuthenticated,
+        IsAdministrator,
+    ]
+
+    parser_classes = [
+        JSONParser,
+    ]
+
+    # ========================================================
+    # AUTHENTIFICATION ADMINISTRATIVE
+    # ========================================================
+
+    def perform_authentication(self, request):
+
+        super().perform_authentication(request)
+
+        if request.user.is_authenticated:
+
+            validate_admin_session(
+                user=request.user,
+                token=request.auth,
+            )
+
+    # ========================================================
+    # PROTECTION DES RÉPONSES SENSIBLES
+    # ========================================================
+
+    def finalize_response(
+        self,
+        request,
+        response,
+        *args,
+        **kwargs,
+    ):
+
+        response = super().finalize_response(
+            request,
+            response,
+            *args,
+            **kwargs,
+        )
+
+        response["Cache-Control"] = "no-store, private"
+
+        return response
+
+
+class PrincipalAdministratorAPIView(
+    AdministratorAPIView
+):
+    """
+    Vue réservée à l'administrateur principal.
+
+    La consultation reste possible pendant
+    la protection d'urgence.
+    """
+
+    permission_classes = [
+        IsAuthenticated,
+        IsPrincipalAdministrator,
+    ]
+
+
+class SecureAdministratorAPIView(
+    PrincipalAdministratorAPIView
+):
+    """
+    Vue réservée aux modifications administratives.
+
+    Les opérations sont interdites pendant
+    la protection d'urgence.
+    """
+
+    permission_classes = [
+        IsAuthenticated,
+        IsPrincipalAdministrator,
+        IsNormalSecurityMode,
+    ]
+
+
+# ============================================================
+# 7. LISTE DES ADMINISTRATEURS
+# ============================================================
+
+class AdministratorListAPIView(
+    PrincipalAdministratorAPIView
+):
 
     @swagger_auto_schema(
-        operation_id="listAdministrateurs",
-        operation_summary="Lister les administrateurs",
-        operation_description=(
-            "Liste paginée des profils administrateurs.\n\n"
-            "Accessible aux administrateurs actifs.\n\n"
-            "Filtres disponibles :\n"
-            "- `niveau=principal`\n"
-            "- `niveau=secondaire`\n"
-            "- `verifie=true`\n"
-            "- `verifie=false`\n\n"
-            "Pagination : 20 administrateurs par page."
-        ),
-        manual_parameters=[
-            openapi.Parameter(
-                name="niveau",
-                in_=openapi.IN_QUERY,
-                type=openapi.TYPE_STRING,
-                enum=["principal", "secondaire"],
-                required=False,
-                description="Filtrer par niveau.",
-            ),
-            openapi.Parameter(
-                name="verifie",
-                in_=openapi.IN_QUERY,
-                type=openapi.TYPE_BOOLEAN,
-                required=False,
-                description="Filtrer les profils actifs ou désactivés.",
-            ),
-            openapi.Parameter(
-                name="page",
-                in_=openapi.IN_QUERY,
-                type=openapi.TYPE_INTEGER,
-                required=False,
-                description="Numéro de page.",
-            ),
-        ],
-        responses={
-            200: "Liste paginée des administrateurs",
-            400: "Filtre invalide",
-            403: "Accès refusé",
-        },
         tags=["Administration"],
+        operation_summary=(
+            "Liste des administrateurs"
+        ),
+        manual_parameters=(
+            ADMINISTRATOR_FILTER_PARAMETERS
+        ),
+        responses={
+            200: "Liste paginée des administrateurs.",
+            400: "Filtres invalides.",
+            401: "Authentification obligatoire.",
+            403: "Accès interdit.",
+        },
     )
     def get(self, request):
 
-        queryset = (
-            AdminProfile.objects
-            .select_related("user")
-            .order_by("niveau", "-created_at")
+        # ====================================================
+        # VALIDATION DES FILTRES
+        # ====================================================
+
+        filter_serializer = AdministratorFilterSerializer(
+            data=request.query_params,
         )
 
-        niveau = (
-            request.query_params.get("niveau") or ""
-        ).strip().lower()
+        filter_serializer.is_valid(
+            raise_exception=True,
+        )
 
-        if niveau:
+        filters = filter_serializer.validated_data
 
-            niveaux_autorises = {
-                AdminProfile.Niveau.PRINCIPAL,
-                AdminProfile.Niveau.SECONDAIRE,
-            }
+        # ====================================================
+        # RÉCUPÉRATION DES ADMINISTRATEURS
+        # ====================================================
 
-            if niveau not in niveaux_autorises:
-                return Response(
-                    {"detail": "Niveau invalide."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
+        queryset = list_administrators(
+            actor=request.user,
+            request=request,
+        )
 
-            queryset = queryset.filter(
-                niveau=niveau,
-            )
+        # ====================================================
+        # RECHERCHE
+        # ====================================================
 
-        verifie = request.query_params.get("verifie")
+        search = filters.get("search")
 
-        if verifie is not None:
-
-            valeur = verifie.strip().lower()
-
-            if valeur not in {"true", "false"}:
-                return Response(
-                    {
-                        "detail": (
-                            "Le filtre verifie doit être "
-                            "'true' ou 'false'."
-                        )
-                    },
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
+        if search:
 
             queryset = queryset.filter(
-                verifie=(valeur == "true"),
+                Q(user__email__icontains=search)
+                | Q(user__username__icontains=search)
+                | Q(user__telephone__icontains=search)
+                | Q(user__first_name__icontains=search)
+                | Q(user__last_name__icontains=search)
             )
 
-        paginator = AdminPagination()
+        # ====================================================
+        # TYPE D'ADMINISTRATEUR
+        # ====================================================
+
+        type_administrateur = filters.get(
+            "type_administrateur"
+        )
+
+        if type_administrateur == "principal":
+
+            queryset = queryset.filter(
+                is_principal=True,
+            )
+
+        elif type_administrateur == "secondaire":
+
+            queryset = queryset.filter(
+                is_principal=False,
+            )
+
+        # ====================================================
+        # STATUT
+        # ====================================================
+
+        statut = filters.get("statut")
+
+        if statut == "actif":
+
+            queryset = queryset.filter(
+                verifie=True,
+                user__is_active=True,
+            )
+
+        elif statut == "desactive":
+
+            queryset = queryset.filter(
+                verifie=False,
+                user__is_active=True,
+            )
+
+        elif statut == "compte_bloque":
+
+            queryset = queryset.filter(
+                user__is_active=False,
+            )
+
+        # ====================================================
+        # TRI ET PAGINATION
+        # ====================================================
+
+        queryset = queryset.order_by(
+            "-is_principal",
+            "-created_at",
+            "-pk",
+        )
+
+        paginator = AdministrationPagination()
 
         page = paginator.paginate_queryset(
             queryset,
@@ -275,7 +547,7 @@ class ListAdminView(APIView):
             view=self,
         )
 
-        serializer = AdminProfileSerializer(
+        serializer = AdministratorSerializer(
             page,
             many=True,
         )
@@ -286,199 +558,612 @@ class ListAdminView(APIView):
 
 
 # ============================================================
-# 3. DÉTAIL D'UN ADMINISTRATEUR
+# 8. DÉTAIL D'UN ADMINISTRATEUR
 # ============================================================
 
-class AdminDetailView(APIView):
-
-    permission_classes = [
-        IsAdminPrincipalOrSecondaire,
-    ]
-
-    http_method_names = ["get", "options"]
+class AdministratorDetailAPIView(
+    PrincipalAdministratorAPIView
+):
 
     @swagger_auto_schema(
-        operation_id="adminDetail",
-        operation_summary="Consulter un administrateur",
-        operation_description=(
-            "Retourne les informations et les permissions "
-            "d'un administrateur.\n\n"
-            "Accessible uniquement aux administrateurs actifs."
+        tags=["Administration"],
+        operation_summary=(
+            "Détail d'un administrateur"
         ),
         responses={
-            200: AdminProfileSerializer(),
-            403: "Accès refusé",
-            404: "Administrateur introuvable",
+            200: AdministratorSerializer,
+            401: "Authentification obligatoire.",
+            403: "Accès interdit.",
+            404: "Administrateur introuvable.",
         },
-        tags=["Administration"],
     )
-    def get(self, request, admin_id):
+    def get(self, request, pk):
 
-        profile = get_object_or_404(
-            AdminProfile.objects.select_related("user"),
-            pk=admin_id,
+        administrator = _get_administrator(pk)
+
+        serializer = AdministratorSerializer(
+            administrator,
         )
 
         return Response(
-            AdminProfileSerializer(profile).data,
+            serializer.data,
             status=status.HTTP_200_OK,
         )
 
 
 # ============================================================
-# 4. MODIFIER LES PERMISSIONS
+# 9. CRÉATION D'UN ADMINISTRATEUR SECONDAIRE
 # ============================================================
 
-class UpdateAdminView(APIView):
-
-    permission_classes = [IsAdminPrincipal]
-    http_method_names = ["patch", "options"]
+class AdministratorCreateAPIView(
+    SecureAdministratorAPIView
+):
 
     @swagger_auto_schema(
-        operation_id="updateAdminPermissions",
+        tags=["Administration"],
         operation_summary=(
-            "Modifier les permissions d'un administrateur secondaire"
+            "Créer un administrateur secondaire"
         ),
-        operation_description=(
-            "Permet à l'administrateur principal de modifier "
-            "les permissions d'un administrateur secondaire.\n\n"
-            "### Permissions modifiables\n"
-            "- `peut_gerer_bijouteries`\n"
-            "- `peut_voir_finances`\n\n"
-            "Il est impossible de modifier le niveau principal "
-            "ou de promouvoir un secondaire via cet endpoint."
-        ),
-        request_body=UpdateAdminPermissionsSerializer,
+        request_body=AdministratorCreateSerializer,
         responses={
-            200: AdminActionResponseSerializer(),
-            400: "Erreur de validation",
-            403: "Accès refusé",
-            404: "Administrateur introuvable",
+            201: "Administrateur créé avec succès.",
+            400: "Données invalides.",
+            401: "Authentification obligatoire.",
+            403: "Opération interdite.",
         },
-        tags=["Administration"],
     )
-    def patch(self, request, admin_id):
+    @transaction.atomic
+    def post(self, request):
 
-        serializer = UpdateAdminPermissionsSerializer(
+        # ====================================================
+        # VÉRIFICATION TRANSACTIONNELLE
+        # ====================================================
+
+        _ensure_secure_admin_operation(request)
+
+        # ====================================================
+        # VALIDATION DES DONNÉES
+        # ====================================================
+
+        serializer = AdministratorCreateSerializer(
             data=request.data,
+            context={
+                "request": request,
+            },
         )
 
-        serializer.is_valid(raise_exception=True)
+        serializer.is_valid(
+            raise_exception=True,
+        )
 
-        try:
-            profile = update_admin_permissions(
-                caller_user=request.user,
-                admin_id=admin_id,
-                **serializer.validated_data,
-            )
+        # ====================================================
+        # CRÉATION
+        # ====================================================
 
-        except (PermissionError, ValueError) as exc:
-            return admin_error_response(exc)
+        administrator = serializer.save()
 
-        return admin_success_response(
-            message="Permissions modifiées avec succès.",
-            profile=profile,
+        return _administrator_response(
+            administrator=administrator,
+            message=(
+                "Administrateur créé avec succès."
+            ),
+            status_code=status.HTTP_201_CREATED,
         )
 
 
 # ============================================================
-# 5. DÉSACTIVER UN ADMINISTRATEUR
+# 10. MODIFICATION D'UN ADMINISTRATEUR SECONDAIRE
 # ============================================================
 
-class DeactivateAdminView(APIView):
-
-    permission_classes = [IsAdminPrincipal]
-    http_method_names = ["post", "options"]
+class AdministratorUpdateAPIView(
+    SecureAdministratorAPIView
+):
 
     @swagger_auto_schema(
-        operation_id="deactivateAdmin",
-        operation_summary="Désactiver un administrateur secondaire",
-        operation_description=(
-            "Désactive le profil d'un administrateur secondaire.\n\n"
-            "### Règles\n"
-            "- Seul le principal peut désactiver un secondaire.\n"
-            "- La raison de désactivation est obligatoire.\n"
-            "- Le compte utilisateur reste actif.\n"
-            "- L'administrateur principal ne peut pas "
-            "être désactivé via cet endpoint."
-        ),
-        request_body=DeactivateAdminSerializer,
-        responses={
-            200: AdminActionResponseSerializer(),
-            400: "Erreur de validation",
-            403: "Accès refusé",
-            404: "Administrateur introuvable",
-        },
         tags=["Administration"],
+        operation_summary=(
+            "Modifier un administrateur secondaire"
+        ),
+        request_body=AdministratorUpdateSerializer,
+        responses={
+            200: "Administrateur modifié avec succès.",
+            400: "Données invalides.",
+            401: "Authentification obligatoire.",
+            403: "Opération interdite.",
+            404: "Administrateur introuvable.",
+        },
     )
-    def post(self, request, admin_id):
+    @transaction.atomic
+    def patch(self, request, pk):
 
-        serializer = DeactivateAdminSerializer(
+        # ====================================================
+        # VÉRIFICATION TRANSACTIONNELLE
+        # ====================================================
+
+        _ensure_secure_admin_operation(request)
+
+        # ====================================================
+        # RÉCUPÉRATION DU SECONDAIRE
+        # ====================================================
+
+        administrator = _get_secondary_administrator(
+            pk,
+        )
+
+        # ====================================================
+        # VALIDATION DES DONNÉES
+        # ====================================================
+
+        serializer = AdministratorUpdateSerializer(
+            instance=administrator,
             data=request.data,
+            partial=True,
+            context={
+                "request": request,
+            },
         )
 
-        serializer.is_valid(raise_exception=True)
+        serializer.is_valid(
+            raise_exception=True,
+        )
 
-        try:
-            profile = deactivate_admin(
-                caller_user=request.user,
-                admin_id=admin_id,
-                raison=serializer.validated_data[
-                    "raison_desactivation"
-                ],
-            )
+        # ====================================================
+        # MODIFICATION
+        # ====================================================
 
-        except (PermissionError, ValueError) as exc:
-            return admin_error_response(exc)
+        administrator = serializer.save()
 
-        return admin_success_response(
-            message="Administrateur secondaire désactivé avec succès.",
-            profile=profile,
+        return _administrator_response(
+            administrator=administrator,
+            message=(
+                "Administrateur modifié avec succès."
+            ),
         )
 
 
 # ============================================================
-# 6. RÉACTIVER UN ADMINISTRATEUR
+# 11. DÉSACTIVATION D'UN ADMINISTRATEUR
 # ============================================================
 
-class ReactivateAdminView(APIView):
-
-    permission_classes = [IsAdminPrincipal]
-    http_method_names = ["post", "options"]
+class AdministratorDeactivateAPIView(
+    SecureAdministratorAPIView
+):
 
     @swagger_auto_schema(
-        operation_id="reactivateAdmin",
-        operation_summary="Réactiver un administrateur secondaire",
-        operation_description=(
-            "Réactive le profil d'un administrateur secondaire.\n\n"
-            "### Règles\n"
-            "- Seul le principal peut réactiver un secondaire.\n"
-            "- Le compte utilisateur doit être actif.\n"
-            "- Les informations de désactivation "
-            "sont réinitialisées."
-        ),
-        request_body=ReactivateAdminSerializer,
-        responses={
-            200: AdminActionResponseSerializer(),
-            400: "Erreur de validation",
-            403: "Accès refusé",
-            404: "Administrateur introuvable",
-        },
         tags=["Administration"],
+        operation_summary=(
+            "Désactiver un administrateur secondaire"
+        ),
+        request_body=AdministratorDeactivateSerializer,
+        responses={
+            200: "Administrateur désactivé.",
+            400: "Motif invalide.",
+            401: "Authentification obligatoire.",
+            403: "Opération interdite.",
+            404: "Administrateur introuvable.",
+        },
     )
-    def post(self, request, admin_id):
+    @transaction.atomic
+    def post(self, request, pk):
 
-        try:
-            profile = reactivate_admin(
-                caller_user=request.user,
-                admin_id=admin_id,
-            )
+        # ====================================================
+        # VÉRIFICATION TRANSACTIONNELLE
+        # ====================================================
 
-        except (PermissionError, ValueError) as exc:
-            return admin_error_response(exc)
+        _ensure_secure_admin_operation(request)
 
-        return admin_success_response(
-            message="Administrateur secondaire réactivé avec succès.",
-            profile=profile,
+        # ====================================================
+        # RÉCUPÉRATION DU SECONDAIRE
+        # ====================================================
+
+        administrator = _get_secondary_administrator(
+            pk,
         )
 
+        # ====================================================
+        # VALIDATION DU MOTIF
+        # ====================================================
+
+        serializer = AdministratorDeactivateSerializer(
+            instance=administrator,
+            data=request.data,
+            context={
+                "request": request,
+            },
+        )
+
+        serializer.is_valid(
+            raise_exception=True,
+        )
+
+        # ====================================================
+        # DÉSACTIVATION ET RÉVOCATION DES SESSIONS
+        # ====================================================
+
+        administrator = serializer.save()
+
+        return _administrator_response(
+            administrator=administrator,
+            message=(
+                "Administrateur désactivé. "
+                "Ses anciennes sessions sont invalides."
+            ),
+        )
+
+
+# ============================================================
+# 12. RÉACTIVATION D'UN ADMINISTRATEUR
+# ============================================================
+
+class AdministratorReactivateAPIView(
+    SecureAdministratorAPIView
+):
+
+    @swagger_auto_schema(
+        tags=["Administration"],
+        operation_summary=(
+            "Réactiver un administrateur secondaire"
+        ),
+        request_body=AdministratorReactivateSerializer,
+        responses={
+            200: "Administrateur réactivé.",
+            400: "Compte utilisateur inaccessible.",
+            401: "Authentification obligatoire.",
+            403: "Opération interdite.",
+            404: "Administrateur introuvable.",
+        },
+    )
+    @transaction.atomic
+    def post(self, request, pk):
+
+        # ====================================================
+        # VÉRIFICATION TRANSACTIONNELLE
+        # ====================================================
+
+        _ensure_secure_admin_operation(request)
+
+        # ====================================================
+        # RÉCUPÉRATION DU SECONDAIRE
+        # ====================================================
+
+        administrator = _get_secondary_administrator(
+            pk,
+        )
+
+        # ====================================================
+        # VALIDATION
+        # ====================================================
+
+        serializer = AdministratorReactivateSerializer(
+            instance=administrator,
+            data=request.data,
+            context={
+                "request": request,
+            },
+        )
+
+        serializer.is_valid(
+            raise_exception=True,
+        )
+
+        # ====================================================
+        # RÉACTIVATION
+        # ====================================================
+
+        administrator = serializer.save()
+
+        return _administrator_response(
+            administrator=administrator,
+            message=(
+                "Administrateur réactivé. "
+                "Une nouvelle connexion est nécessaire."
+            ),
+        )
+
+
+# ============================================================
+# 13. RÉINITIALISATION DU MOT DE PASSE
+# ============================================================
+
+class AdministratorPasswordAPIView(
+    SecureAdministratorAPIView
+):
+
+    @swagger_auto_schema(
+        tags=["Administration"],
+        operation_summary=(
+            "Réinitialiser le mot de passe "
+            "d'un administrateur secondaire"
+        ),
+        request_body=AdministratorPasswordSerializer,
+        responses={
+            200: "Mot de passe réinitialisé.",
+            400: "Mot de passe invalide.",
+            401: "Authentification obligatoire.",
+            403: "Opération interdite.",
+            404: "Administrateur introuvable.",
+        },
+    )
+    @transaction.atomic
+    def post(self, request, pk):
+
+        # ====================================================
+        # VÉRIFICATION TRANSACTIONNELLE
+        # ====================================================
+
+        _ensure_secure_admin_operation(request)
+
+        # ====================================================
+        # RÉCUPÉRATION DU SECONDAIRE
+        # ====================================================
+
+        administrator = _get_secondary_administrator(
+            pk,
+        )
+
+        # ====================================================
+        # VALIDATION DU NOUVEAU MOT DE PASSE
+        # ====================================================
+
+        serializer = AdministratorPasswordSerializer(
+            instance=administrator,
+            data=request.data,
+            context={
+                "request": request,
+            },
+        )
+
+        serializer.is_valid(
+            raise_exception=True,
+        )
+
+        # ====================================================
+        # RÉINITIALISATION ET RÉVOCATION DES SESSIONS
+        # ====================================================
+
+        administrator = serializer.save()
+
+        return _administrator_response(
+            administrator=administrator,
+            message=(
+                "Mot de passe réinitialisé avec succès. "
+                "Les anciennes sessions ont été révoquées."
+            ),
+        )
+
+
+# ============================================================
+# 14. CONSULTATION DE L'ÉTAT DE SÉCURITÉ
+# ============================================================
+
+class AdminSecurityStateAPIView(
+    AdministratorAPIView
+):
+    """
+    Consultation de l'état global de sécurité.
+
+    Mode normal :
+        - Administrateur principal.
+        - Administrateurs secondaires actifs.
+
+    Mode d'urgence :
+        - Administrateur principal uniquement.
+    """
+
+    permission_classes = [
+        IsAuthenticated,
+        IsAdministrator,
+    ]
+
+    @swagger_auto_schema(
+        tags=["Administration - Sécurité"],
+        operation_summary=(
+            "Consulter l'état global de sécurité"
+        ),
+        responses={
+            200: AdminSecurityStateSerializer,
+            401: "Authentification obligatoire.",
+            403: "Accès interdit.",
+        },
+    )
+    def get(self, request):
+
+        # ====================================================
+        # RÉCUPÉRATION DE L'ÉTAT DE SÉCURITÉ
+        # ====================================================
+
+        security_state = get_security_state()
+
+        # ====================================================
+        # VÉRIFICATION DE LA SESSION ADMINISTRATIVE
+        # ====================================================
+
+        administrator = validate_admin_session(
+            user=request.user,
+            token=request.auth,
+        )
+
+        # ====================================================
+        # PROTECTION D'URGENCE
+        # ====================================================
+
+        if (
+            security_state.emergency_mode
+            and not administrator.is_principal
+        ):
+
+            raise PermissionDenied(
+                "L'accès administratif est suspendu "
+                "pendant la protection d'urgence.",
+                code="emergency_mode_active",
+            )
+
+        # ====================================================
+        # RÉPONSE
+        # ====================================================
+
+        serializer = AdminSecurityStateSerializer(
+            security_state,
+        )
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_200_OK,
+        )
+
+
+# ============================================================
+# 15. JOURNAL DE SÉCURITÉ
+# ============================================================
+
+class AdminAuditLogListAPIView(
+    PrincipalAdministratorAPIView
+):
+    """
+    Consultation du journal de sécurité.
+
+    Accessible exclusivement à l'administrateur principal,
+    y compris pendant la protection d'urgence.
+    """
+
+    @swagger_auto_schema(
+        tags=["Administration - Sécurité"],
+        operation_summary=(
+            "Consulter le journal de sécurité"
+        ),
+        manual_parameters=(
+            AUDIT_LOG_FILTER_PARAMETERS
+        ),
+        responses={
+            200: "Journal de sécurité paginé.",
+            400: "Filtres invalides.",
+            401: "Authentification obligatoire.",
+            403: "Accès interdit.",
+        },
+    )
+    def get(self, request):
+
+        # ====================================================
+        # VALIDATION DES FILTRES
+        # ====================================================
+
+        filter_serializer = AdminAuditLogFilterSerializer(
+            data=request.query_params,
+        )
+
+        filter_serializer.is_valid(
+            raise_exception=True,
+        )
+
+        filters = filter_serializer.validated_data
+
+        # ====================================================
+        # RÉCUPÉRATION DU JOURNAL
+        # ====================================================
+
+        queryset = (
+            AdminAuditLog.objects
+            .select_related(
+                "actor",
+                "target",
+                "target__user",
+            )
+            .order_by(
+                "-created_at",
+                "-pk",
+            )
+        )
+
+        # ====================================================
+        # FILTRE PAR ACTION
+        # ====================================================
+
+        action = filters.get("action")
+
+        if action:
+
+            queryset = queryset.filter(
+                action=action,
+            )
+
+        # ====================================================
+        # FILTRE PAR SOURCE
+        # ====================================================
+
+        source = filters.get("source")
+
+        if source:
+
+            queryset = queryset.filter(
+                source=source,
+            )
+
+        # ====================================================
+        # FILTRE PAR NIVEAU DE SÉCURITÉ
+        # ====================================================
+
+        severity = filters.get("severity")
+
+        if severity:
+
+            queryset = queryset.filter(
+                severity=severity,
+            )
+
+        # ====================================================
+        # FILTRE PAR ADMINISTRATEUR CONCERNÉ
+        # ====================================================
+
+        administrator_id = filters.get(
+            "administrator_id"
+        )
+
+        if administrator_id:
+
+            queryset = queryset.filter(
+                target_id=administrator_id,
+            )
+
+        # ====================================================
+        # FILTRE PAR PÉRIODE
+        # ====================================================
+
+        date_debut = filters.get("date_debut")
+
+        date_fin = filters.get("date_fin")
+
+        if date_debut:
+
+            queryset = queryset.filter(
+                created_at__date__gte=date_debut,
+            )
+
+        if date_fin:
+
+            queryset = queryset.filter(
+                created_at__date__lte=date_fin,
+            )
+
+        # ====================================================
+        # PAGINATION
+        # ====================================================
+
+        paginator = AdministrationPagination()
+
+        page = paginator.paginate_queryset(
+            queryset,
+            request,
+            view=self,
+        )
+
+        serializer = AdminAuditLogSerializer(
+            page,
+            many=True,
+        )
+
+        return paginator.get_paginated_response(
+            serializer.data,
+        )
+        
+        
+        

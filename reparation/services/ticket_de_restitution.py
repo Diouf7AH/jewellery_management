@@ -15,6 +15,8 @@ from reportlab.lib.units import mm
 from reportlab.platypus import (HRFlowable, KeepTogether, Paragraph,
                                 SimpleDocTemplate, Spacer, Table, TableStyle)
 
+from reparation.models import PaiementReparation, Reparation
+
 # ============================================================
 # CONFIGURATION DU TICKET THERMIQUE
 # ============================================================
@@ -30,6 +32,7 @@ LARGEUR_CONTENU = (
     LARGEUR_PAPIER
     - MARGE_GAUCHE
     - MARGE_DROITE
+    - 12
 )
 
 NOIR = colors.black
@@ -370,37 +373,63 @@ def _bloc_bijou(bijou, numero, styles):
 
     elements.append(Spacer(1, 2 * mm))
 
-    return KeepTogether(elements)
+    return elements
 
 
 # ============================================================
 # VÉRIFICATION DU PAIEMENT
 # ============================================================
+# ============================================================
+# VÉRIFICATION DU PAIEMENT ET DE LA RESTITUTION
+# ============================================================
 
 def _verifier_paiement(reparation):
 
-    if reparation is None:
+    if reparation is None or reparation.pk is None:
+
         raise ValidationError(
             "La réparation est introuvable."
         )
 
-    try:
-        paiement = reparation.paiement
-    except (
-        AttributeError,
-        reparation._meta.get_field(
-            "paiement"
-        ).related_model.DoesNotExist,
+    # --------------------------------------------------------
+    # 1. Vérifier la restitution
+    # --------------------------------------------------------
+
+    if reparation.statut != Reparation.Statut.RESTITUE:
+
+        raise ValidationError(
+            "Le ticket final est disponible uniquement "
+            "après la restitution des bijoux."
+        )
+
+    if (
+        reparation.date_restitution is None
+        or reparation.restitue_par_id is None
     ):
+
+        raise ValidationError(
+            "La restitution physique des bijoux "
+            "n'est pas confirmée."
+        )
+
+    # --------------------------------------------------------
+    # 2. Récupérer le paiement
+    # --------------------------------------------------------
+
+    try:
+
+        paiement = reparation.paiement
+
+    except PaiementReparation.DoesNotExist as exc:
+
         raise ValidationError(
             "Aucun paiement n'est enregistré "
             "pour cette réparation."
-        )
+        ) from exc
 
-    if paiement is None:
-        raise ValidationError(
-            "Aucun paiement n'est enregistré."
-        )
+    # --------------------------------------------------------
+    # 3. Vérifier le montant
+    # --------------------------------------------------------
 
     total = _decimal(
         reparation.prix_convenu
@@ -411,18 +440,21 @@ def _verifier_paiement(reparation):
     )
 
     if total <= ZERO:
+
         raise ValidationError(
             "Le montant total de la réparation "
             "doit être supérieur à zéro."
         )
 
     if montant_paye != total:
+
         raise ValidationError(
-            "Le reçu est indisponible : "
+            "Le ticket est indisponible : "
             "le paiement n'est pas intégral."
         )
 
     return paiement
+
 
 
 # ============================================================
@@ -460,7 +492,7 @@ def _construire_elements(
 
     elements.append(
         Paragraph(
-            "REÇU DE PAIEMENT",
+            "REÇU DE PAIEMENT ET DE RESTITUTION",
             styles["titre"],
         )
     )
@@ -571,7 +603,7 @@ def _construire_elements(
             or index
         )
 
-        elements.append(
+        elements.extend(
             _bloc_bijou(
                 bijou,
                 numero,
@@ -748,33 +780,36 @@ def _construire_elements(
 # ============================================================
 # GÉNÉRATION DU REÇU THERMIQUE 80 MM
 # ============================================================
+# ============================================================
+# GÉNÉRATION DU TICKET THERMIQUE 80 MM
+# ============================================================
 
 def generer_recu_paiement_reparation_pdf(
     reparation,
 ) -> bytes:
     """
-    Génère le reçu thermique PDF 80 mm.
+    Génère le ticket thermique PDF 80 mm.
 
-    Le reçu est disponible après paiement intégral,
-    même lorsque la réparation est encore PRET.
-
-    Si la restitution physique a été confirmée,
-    le ticket indique également sa date.
+    Conditions :
+    - Paiement intégral obligatoire.
+    - Réparation au statut RESTITUE.
+    - Remise physique confirmée.
+    - Tous les bijoux associés au dossier.
 
     Aucune modification en base de données.
     """
 
-    # --------------------------------------------------------
-    # 1. Vérifier le paiement
-    # --------------------------------------------------------
+    # ========================================================
+    # 1. VÉRIFIER LE PAIEMENT ET LA RESTITUTION
+    # ========================================================
 
     paiement = _verifier_paiement(
         reparation
     )
 
-    # --------------------------------------------------------
-    # 2. Charger les bijoux
-    # --------------------------------------------------------
+    # ========================================================
+    # 2. CHARGER LES BIJOUX
+    # ========================================================
 
     bijoux = list(
         reparation.bijoux.all().order_by(
@@ -784,6 +819,7 @@ def generer_recu_paiement_reparation_pdf(
     )
 
     if not bijoux:
+
         raise ValidationError(
             "Aucun bijou n'est associé "
             "à cette réparation."
@@ -791,11 +827,34 @@ def generer_recu_paiement_reparation_pdf(
 
     reparation.verifier_total_bijoux()
 
-    # --------------------------------------------------------
-    # 3. Préparer le contenu
-    # --------------------------------------------------------
+    # ========================================================
+    # 3. VÉRIFIER LES TRAVAUX EFFECTUÉS
+    # ========================================================
+
+    bijoux_incomplets = [
+        bijou.numero_ligne
+        for bijou in bijoux
+        if not (bijou.travail_effectue or "").strip()
+    ]
+
+    if bijoux_incomplets:
+
+        raise ValidationError({
+            "bijoux": (
+                "Le travail effectué est manquant "
+                f"pour les bijoux : {bijoux_incomplets}."
+            )
+        })
+
+    # ========================================================
+    # 4. PRÉPARER LES STYLES
+    # ========================================================
 
     styles = _creer_styles()
+
+    # ========================================================
+    # 5. CONSTRUIRE LE CONTENU
+    # ========================================================
 
     elements = _construire_elements(
         reparation,
@@ -804,18 +863,16 @@ def generer_recu_paiement_reparation_pdf(
         styles,
     )
 
-    # --------------------------------------------------------
-    # 4. Calculer la hauteur du ticket
-    # --------------------------------------------------------
-
-    largeur = LARGEUR_CONTENU
+    # ========================================================
+    # 6. CALCULER LA HAUTEUR DU TICKET
+    # ========================================================
 
     hauteur_contenu = 0
 
     for element in elements:
 
         _, hauteur = element.wrap(
-            largeur,
+            LARGEUR_CONTENU,
             2000 * mm,
         )
 
@@ -830,38 +887,42 @@ def generer_recu_paiement_reparation_pdf(
         hauteur_contenu
         + MARGE_HAUT
         + MARGE_BAS
-        + 12 * mm
+        + 12
+        + 5 * mm
     )
 
-    # --------------------------------------------------------
-    # 5. Générer le PDF
-    # --------------------------------------------------------
+    # ========================================================
+    # 7. GÉNÉRER LE DOCUMENT PDF
+    # ========================================================
 
-    buffer = BytesIO()
+    with BytesIO() as buffer:
 
-    document = SimpleDocTemplate(
-        buffer,
-        pagesize=(
-            LARGEUR_PAPIER,
-            hauteur_page,
-        ),
-        rightMargin=MARGE_DROITE,
-        leftMargin=MARGE_GAUCHE,
-        topMargin=MARGE_HAUT,
-        bottomMargin=MARGE_BAS,
-        title=(
-            "Reçu de paiement - "
-            f"{reparation.numero_reparation}"
-        ),
-        author="Rio-Gold",
-    )
+        document = SimpleDocTemplate(
+            buffer,
 
-    document.build(elements)
+            pagesize=(
+                LARGEUR_PAPIER,
+                hauteur_page,
+            ),
 
-    pdf = buffer.getvalue()
+            rightMargin=MARGE_DROITE,
 
-    buffer.close()
+            leftMargin=MARGE_GAUCHE,
 
-    return pdf
+            topMargin=MARGE_HAUT,
 
+            bottomMargin=MARGE_BAS,
+
+            title=(
+                "Ticket de restitution - "
+                f"{reparation.numero_reparation}"
+            ),
+
+            author="Rio-Gold",
+        )
+
+        document.build(elements)
+
+        return buffer.getvalue()
+    
 

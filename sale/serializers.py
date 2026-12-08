@@ -8,12 +8,9 @@ from rest_framework import serializers
 
 from backend.permissions import (ROLE_ADMIN, ROLE_CASHIER, ROLE_MANAGER,
                                  ROLE_VENDOR, get_role_name)
-from backend.utils.helpers import user_can_access_bijouterie
-from sale.services.sale_service import validate_facture_payable
 from store.models import Bijouterie, MarquePurete, Produit
-from store.serializers import BijouterieSerializer, ProduitSerializer
+from store.serializers import BijouterieSerializer
 from vendor.models import Vendor
-from vendor.serializer import VendorSerializer
 
 from .models import (Client, ClientBijouterie, Facture, ModePaiement, Vente,
                      VenteAutre, VenteProduit)
@@ -2149,7 +2146,14 @@ class PaiementModeItemSerializer(serializers.Serializer):
         allow_null=True,
         max_length=30,
         trim_whitespace=True,
-        help_text="Numéro du compte dépôt à débiter.",
+        help_text=(
+            "Numéro du compte dépôt à débiter. "
+            "Obligatoire lorsque mode='depot'. "
+            "Ne doit pas être renseigné pour les autres "
+            "modes de paiement. "
+            "La recherche s'effectue exclusivement "
+            "par numéro de compte, jamais par téléphone."
+        ),
     )
 
     # ========================================================
@@ -2433,20 +2437,61 @@ class ClientPaiementResponseSerializer(serializers.Serializer):
         allow_blank=True,
     )
 
-    
-class PaiementFactureMultiModeResponseSerializer(serializers.Serializer):
+class PaiementFactureMultiModeResponseSerializer(
+    serializers.Serializer
+):
+    """
+    Réponse d'un paiement multimode
+    effectué avec succès.
+    """
+
+    status = serializers.ChoiceField(
+        choices=["success"],
+        help_text="Résultat de l'opération de paiement.",
+    )
+
     message = serializers.CharField()
+
     paiement_id = serializers.IntegerField()
 
-    vente = VentePaiementResponseSerializer(required=False, allow_null=True)
+    vente = VentePaiementResponseSerializer(
+        required=False,
+        allow_null=True,
+    )
+
     facture = FacturePaiementResponseSerializer()
-    client = ClientPaiementResponseSerializer(required=False, allow_null=True)
-    lignes = PaiementLigneResponseSerializer(many=True)
+
+    client = ClientPaiementResponseSerializer(
+        required=False,
+        allow_null=True,
+    )
+
+    lignes = PaiementLigneResponseSerializer(
+        many=True,
+    )
+
     stock = StockAuditResponseSerializer()
 
-    facture_pdf_url = serializers.URLField(required=False, allow_null=True)
-    facture_download_url = serializers.URLField(required=False, allow_null=True)
+    facture_pdf_url = serializers.URLField(
+        required=False,
+        allow_null=True,
+        help_text=(
+            "URL sécurisée du PDF original. "
+            "Null si la finalisation documentaire "
+            "n'est pas terminée."
+        ),
+    )
 
+    facture_download_url = serializers.URLField(
+        required=False,
+        allow_null=True,
+        help_text=(
+            "URL sécurisée de téléchargement. "
+            "Identique à facture_pdf_url."
+        ),
+    )
+    
+    
 # ==========================================================
 # CLIENT INPUT
 # ==========================================================
@@ -2672,3 +2717,219 @@ class OperationAPayerSerializer(serializers.Serializer):
     )
 
     date_creation = serializers.DateTimeField()
+    
+    
+
+# ============================================================
+# SERIALIZERS DE REPONSE — CREATION VENTE
+# ============================================================
+
+
+# ============================================================
+# 1. FACTURE PROFORMA
+# ============================================================
+
+class FactureProformaResponseSerializer(serializers.Serializer):
+
+    facture_id = serializers.IntegerField()
+
+    uuid = serializers.UUIDField(
+        help_text="UUID utilisé pour télécharger le PDF A5."
+    )
+
+    numero_facture = serializers.CharField()
+
+    type_facture = serializers.CharField()
+
+    status_facture = serializers.CharField()
+
+    montant_ht = serializers.CharField()
+
+    appliquer_tva = serializers.BooleanField()
+
+    taux_tva = serializers.CharField(
+        allow_null=True,
+    )
+
+    montant_tva = serializers.CharField(
+        allow_null=True,
+    )
+
+    montant_total = serializers.CharField()
+
+
+# ============================================================
+# 2. LIGNE DE BIJOU
+# ============================================================
+
+class VenteProduitCreateItemResponseSerializer(
+    serializers.Serializer
+):
+
+    ligne_id = serializers.IntegerField()
+
+    produit_line_id = serializers.IntegerField()
+
+    produit_line_uuid = serializers.UUIDField()
+
+    produit_id = serializers.IntegerField()
+
+    produit_nom = serializers.CharField()
+
+    sku = serializers.CharField(
+        allow_null=True,
+        allow_blank=True,
+    )
+
+    etat = serializers.ChoiceField(
+        choices=["N", "O"],
+    )
+
+    quantite = serializers.IntegerField()
+
+    poids_unitaire_vente = serializers.CharField()
+
+    prix_vente_grammes = serializers.CharField()
+
+    montant_ht = serializers.CharField()
+
+    pourcentage_occasion = serializers.CharField()
+
+    reduction_occasion = serializers.CharField()
+
+    montant_reduction = serializers.CharField()
+
+    remise = serializers.CharField()
+
+    montant_total = serializers.CharField()
+
+
+# ============================================================
+# 3. LIGNE DE PRESTATION
+# ============================================================
+
+class VenteAutreCreateItemResponseSerializer(
+    serializers.Serializer
+):
+
+    id = serializers.IntegerField()
+
+    type_prestation = serializers.CharField()
+
+    libelle_prestation = serializers.CharField()
+
+    quantite = serializers.IntegerField()
+
+    prix_unitaire = serializers.CharField()
+
+    montant_total = serializers.CharField()
+
+
+# ============================================================
+# 4. BIJOUTERIE
+# ============================================================
+
+class VenteCreateBijouterieResponseSerializer(
+    serializers.Serializer
+):
+
+    id = serializers.IntegerField()
+
+    nom = serializers.CharField()
+
+
+# ============================================================
+# 5. CLIENT
+# ============================================================
+
+class VenteCreateClientResponseSerializer(
+    serializers.Serializer
+):
+
+    id = serializers.IntegerField(
+        allow_null=True,
+    )
+
+    nom = serializers.CharField(
+        allow_null=True,
+        allow_blank=True,
+    )
+
+    prenom = serializers.CharField(
+        allow_null=True,
+        allow_blank=True,
+    )
+
+    telephone = serializers.CharField(
+        allow_null=True,
+        allow_blank=True,
+    )
+
+
+# ============================================================
+# 6. REPONSE COMPLETE DE CREATION
+# ============================================================
+
+class VenteCreateResponseSerializer(
+    serializers.Serializer
+):
+    """
+    Réponse de création d'une vente de bijoux
+    ou d'une vente mixte.
+
+    Ce serializer documente la réponse HTTP 201.
+    Aucun paiement ni mouvement SALE_OUT
+    n'est effectué à cette étape.
+    """
+
+    message = serializers.CharField()
+
+    vente_id = serializers.IntegerField()
+
+    numero_vente = serializers.CharField()
+
+    numero_prestation = serializers.CharField(
+        allow_null=True,
+        help_text="Toujours null dans ce circuit de vente.",
+    )
+
+    type_vente = serializers.ChoiceField(
+        choices=["bijoux", "mixte"],
+    )
+
+    paiement_direct = serializers.BooleanField(
+        help_text="Toujours false à la création.",
+    )
+
+    paiement_effectue = serializers.BooleanField(
+        help_text="Toujours false à la création.",
+    )
+
+    recu_paiement = serializers.JSONField(
+        allow_null=True,
+        help_text="Toujours null à la création.",
+    )
+
+    montant_total_vente = serializers.CharField()
+
+    facture = FactureProformaResponseSerializer()
+
+    audit_created = serializers.BooleanField()
+
+    bijouterie = (
+        VenteCreateBijouterieResponseSerializer()
+    )
+
+    client = VenteCreateClientResponseSerializer()
+
+    produits = (
+        VenteProduitCreateItemResponseSerializer(
+            many=True,
+        )
+    )
+
+    autres = (
+        VenteAutreCreateItemResponseSerializer(
+            many=True,
+        )
+    )

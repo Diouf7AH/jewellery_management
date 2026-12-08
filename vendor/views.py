@@ -24,6 +24,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from backend.permissions import IsStaffAuthenticated
 from backend.query_scopes import scope_bijouterie_q
 from backend.roles import ROLE_ADMIN, ROLE_MANAGER, ROLE_VENDOR, get_role_name
 from inventory.models import Bucket, InventoryMovement, MovementType
@@ -173,7 +174,7 @@ class VendorStockView(APIView):
     - Totaux globaux avant pagination.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
     http_method_names = ["get", "options"]
 
     DEFAULT_PAGE_SIZE = 50
@@ -664,7 +665,7 @@ class VendorScanQRCodeAPIView(APIView):
         - Aucun mouvement de stock.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
     http_method_names = ["post", "options"]
 
     MAX_QR_CODES = 100
@@ -1128,7 +1129,7 @@ class VendorScanQRCodeAPIView(APIView):
         
 
 class RechercheLotsParSKUAPIView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     def get(self, request):
         try:
@@ -1179,7 +1180,7 @@ class VendorDashboardView(APIView):
     Stock disponible calculé sans filtre annuel.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
     http_method_names = ["get", "options"]
 
     DEFAULT_PAGE_SIZE = 10

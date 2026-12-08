@@ -1,4 +1,7 @@
 # reparation/views.py
+# ============================================================
+# DJANGO
+# ============================================================
 
 from dateutil.relativedelta import relativedelta
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -6,6 +9,8 @@ from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
 from django.utils import timezone
+from drf_yasg import openapi
+from drf_yasg.utils import swagger_auto_schema
 from rest_framework import generics, status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.generics import GenericAPIView
@@ -14,64 +19,462 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from backend.bijouteries import get_user_bijouteries
-from backend.roles import ROLE_VENDOR, get_role_name
+from backend.pagination import StandardPagination
+from backend.permissions import (CanCreateReparation,
+                                 CanProcessReparationPayment,
+                                 CanViewReparation,
+                                 CanViewReparationDepositTicket,
+                                 CanViewReparationPaymentReceipt,
+                                 IsStaffAuthenticated)
+from backend.roles import (ROLE_ADMIN, ROLE_CASHIER, ROLE_MANAGER, ROLE_VENDOR,
+                           get_role_name)
 from reparation.models import Reparation
 from reparation.serializers import (PaiementReparationCreateSerializer,
+                                    ReparationCreateSerializer,
+                                    ReparationDetailSerializer,
                                     ReparationListSerializer)
 from reparation.services.paiement_reparation_service import payer_reparation
 from reparation.services.reparation_service import (
-    ROLES_PAIEMENT, ROLES_SUIVI, verifier_permission_reparation)
+    ROLES_PAIEMENT, ROLES_RECU_PAIEMENT,
+    verifier_permission_dossier_reparation, verifier_permission_reparation)
 from reparation.services.ticket_de_restitution import \
     generer_recu_paiement_reparation_pdf
 from reparation.services.ticket_reparation_A5 import generer_ticket_depot_pdf
+from store.models import Bijouterie
 
-from .serializers import ReparationCreateSerializer, ReparationDetailSerializer
+# ============================================================
+# DJANGO REST FRAMEWORK
+# ============================================================
 
+
+
+# ============================================================
+# SWAGGER
+# ============================================================
+
+
+
+
+# ============================================================
+# BACKEND — BIJOUTERIES ET PAGINATION
+# ============================================================
+
+
+
+# ============================================================
+# BACKEND — PERMISSIONS
+# ============================================================
+
+
+
+# ============================================================
+# BACKEND — RÔLES
+# ============================================================
+
+
+
+# ============================================================
+# MODÈLES
+# ============================================================
+
+
+
+# ============================================================
+# SERIALIZERS
+# ============================================================
+
+
+
+# ============================================================
+# SERVICES — RÉPARATIONS ET PERMISSIONS
+# ============================================================
+
+
+
+# ============================================================
+# SERVICES — PAIEMENT
+# ============================================================
+
+
+
+# ============================================================
+# SERVICES — TICKET DE DÉPÔT PDF A5
+# ============================================================
+
+
+
+# ============================================================
+# SERVICES — REÇU DE PAIEMENT PDF 80 MM
+# ============================================================
+
+
+# ============================================================
+# LISTE DES RÉPARATIONS
+# ============================================================
 
 class ReparationListAPIView(generics.ListAPIView):
     """
     Liste paginée des réparations Rio-Gold.
 
+    Permissions :
+    - Admin : toutes les réparations.
+    - Manager : réparations de ses bijouteries.
+    - Vendeur : uniquement ses propres réparations.
+    - Caissier : toutes les réparations de sa bijouterie.
+
     Filtres :
     - periode : 1_mois, 3_mois, 1_an, tout
-    - statut : en_attente, en_cours, pret,
-               restitue, annule, tout
+    - statut
     - paiement_effectue : true, false
     - bijouterie_id
     - search : numéro de réparation
 
-    Permissions :
-    - Admin : toutes les réparations.
-    - Manager : réparations de ses bijouteries.
-    - Vendor : uniquement ses réparations.
-
     Pagination :
-    - Configuration globale DRF (20 résultats).
+    - 20 résultats par défaut.
+    - 100 résultats maximum par page.
     """
 
     serializer_class = ReparationListSerializer
-    permission_classes = [IsAuthenticated]
+
+    permission_classes = [
+        IsStaffAuthenticated,
+        CanViewReparation,
+    ]
+
+    pagination_class = StandardPagination
+
+    http_method_names = [
+        "get",
+        "head",
+        "options",
+    ]
+
+    ALLOWED_ROLES = {
+        ROLE_ADMIN,
+        ROLE_MANAGER,
+        ROLE_VENDOR,
+        ROLE_CASHIER,
+    }
+
+    # ========================================================
+    # SWAGGER
+    # ========================================================
+
+    @swagger_auto_schema(
+        operation_id="reparationList",
+
+        operation_summary="Lister les réparations",
+
+        operation_description=(
+            "Retourne la liste paginée des réparations "
+            "accessibles à l'utilisateur connecté.\n\n"
+
+            "### Rôles autorisés\n"
+            "- Administrateur : toutes les réparations.\n"
+            "- Manager : réparations de ses bijouteries.\n"
+            "- Vendeur : uniquement ses propres réparations "
+            "dans sa bijouterie.\n"
+            "- Caissier : toutes les réparations "
+            "de sa bijouterie.\n"
+            "- Acheteur : accès interdit.\n\n"
+
+            "### Filtres disponibles\n"
+            "- Période.\n"
+            "- Statut de la réparation.\n"
+            "- Paiement effectué ou non.\n"
+            "- Bijouterie.\n"
+            "- Numéro de réparation.\n\n"
+
+            "Par défaut, seules les réparations "
+            "du dernier mois sont retournées."
+        ),
+
+        manual_parameters=[
+
+            openapi.Parameter(
+                "periode",
+                openapi.IN_QUERY,
+                description="Période de consultation.",
+                type=openapi.TYPE_STRING,
+                enum=[
+                    "1_mois",
+                    "3_mois",
+                    "1_an",
+                    "tout",
+                ],
+                default="1_mois",
+                required=False,
+            ),
+
+            openapi.Parameter(
+                "statut",
+                openapi.IN_QUERY,
+                description="Statut de la réparation.",
+                type=openapi.TYPE_STRING,
+                enum=[
+                    "tout",
+                    *[
+                        valeur
+                        for valeur, _
+                        in Reparation.Statut.choices
+                    ],
+                ],
+                default="tout",
+                required=False,
+            ),
+
+            openapi.Parameter(
+                "paiement_effectue",
+                openapi.IN_QUERY,
+                description=(
+                    "Filtrer les réparations payées "
+                    "ou non payées."
+                ),
+                type=openapi.TYPE_BOOLEAN,
+                required=False,
+            ),
+
+            openapi.Parameter(
+                "bijouterie_id",
+                openapi.IN_QUERY,
+                description="Identifiant de la bijouterie.",
+                type=openapi.TYPE_INTEGER,
+                required=False,
+            ),
+
+            openapi.Parameter(
+                "search",
+                openapi.IN_QUERY,
+                description="Numéro de réparation.",
+                type=openapi.TYPE_STRING,
+                required=False,
+            ),
+
+            openapi.Parameter(
+                "page",
+                openapi.IN_QUERY,
+                description="Numéro de page.",
+                type=openapi.TYPE_INTEGER,
+                default=1,
+                required=False,
+            ),
+
+            openapi.Parameter(
+                "page_size",
+                openapi.IN_QUERY,
+                description=(
+                    "Nombre de résultats par page. "
+                    "Par défaut : 20. Maximum : 100."
+                ),
+                type=openapi.TYPE_INTEGER,
+                default=20,
+                required=False,
+            ),
+        ],
+
+        responses={
+            200: openapi.Response(
+                description="Liste paginée des réparations.",
+                schema=openapi.Schema(
+                    type=openapi.TYPE_OBJECT,
+                    properties={
+
+                        "count": openapi.Schema(
+                            type=openapi.TYPE_INTEGER,
+                        ),
+
+                        "next": openapi.Schema(
+                            type=openapi.TYPE_STRING,
+                            x_nullable=True,
+                        ),
+
+                        "previous": openapi.Schema(
+                            type=openapi.TYPE_STRING,
+                            x_nullable=True,
+                        ),
+
+                        "results": openapi.Schema(
+                            type=openapi.TYPE_ARRAY,
+                            items=openapi.Schema(
+                                type=openapi.TYPE_OBJECT,
+                            ),
+                        ),
+                    },
+                ),
+            ),
+
+            400: "Paramètres invalides.",
+            401: "Authentification obligatoire.",
+            403: "Accès refusé.",
+            404: "Page introuvable.",
+        },
+
+        tags=["Gestion des Réparations"],
+    )
+    def get(self, request, *args, **kwargs):
+
+        response = super().get(
+            request,
+            *args,
+            **kwargs,
+        )
+
+        response["Cache-Control"] = (
+            "private, no-store, max-age=0"
+        )
+
+        return response
+
+    # ========================================================
+    # QUERYSET
+    # ========================================================
 
     def get_queryset(self):
 
+        # ----------------------------------------------------
+        # SWAGGER
+        # ----------------------------------------------------
+
+        if getattr(self, "swagger_fake_view", False):
+            return Reparation.objects.none()
+
         user = self.request.user
+
         params = self.request.query_params
 
-        # ----------------------------------------------------
-        # 1. Vérification du rôle
-        # ----------------------------------------------------
+        # ====================================================
+        # 1. VÉRIFICATION DU RÔLE
+        # ====================================================
 
-        role = get_role_name(user)
+        role = (
+            get_role_name(user) or ""
+        ).strip().lower()
 
-        if role not in ROLES_SUIVI:
+        if (
+            not user.is_active
+            or role not in self.ALLOWED_ROLES
+        ):
+
             raise PermissionDenied(
                 "Vous n'êtes pas autorisé à consulter "
                 "les réparations."
             )
 
+        # ====================================================
+        # 2. BIJOUTERIES ET VENDEUR CONNECTÉ
+        # ====================================================
+
+        vendor = None
+
         # ----------------------------------------------------
-        # 2. Queryset optimisé
+        # ADMINISTRATEUR — TOUTES LES BIJOUTERIES
         # ----------------------------------------------------
+
+        if role == ROLE_ADMIN:
+
+            bijouteries = get_user_bijouteries(user)
+
+        # ----------------------------------------------------
+        # MANAGER — SES BIJOUTERIES
+        # ----------------------------------------------------
+
+        elif role == ROLE_MANAGER:
+
+            manager = getattr(
+                user,
+                "staff_manager_profile",
+                None,
+            )
+
+            if not (
+                manager
+                and manager.verifie
+            ):
+
+                raise PermissionDenied(
+                    "Profil manager introuvable "
+                    "ou désactivé."
+                )
+
+            bijouteries = manager.bijouteries.all()
+
+        # ----------------------------------------------------
+        # VENDEUR — SA BIJOUTERIE
+        # ----------------------------------------------------
+
+        elif role == ROLE_VENDOR:
+
+            vendor = getattr(
+                user,
+                "staff_vendor_profile",
+                None,
+            )
+
+            if not (
+                vendor
+                and vendor.verifie
+                and vendor.bijouterie_id
+            ):
+
+                raise PermissionDenied(
+                    "Profil vendeur introuvable, "
+                    "désactivé ou sans bijouterie."
+                )
+
+            bijouteries = Bijouterie.objects.filter(
+                pk=vendor.bijouterie_id,
+            )
+
+        # ----------------------------------------------------
+        # CAISSIER — SA BIJOUTERIE
+        # ----------------------------------------------------
+
+        elif role == ROLE_CASHIER:
+
+            cashier = getattr(
+                user,
+                "staff_cashier_profile",
+                None,
+            )
+
+            if not (
+                cashier
+                and cashier.verifie
+                and cashier.bijouterie_id
+            ):
+
+                raise PermissionDenied(
+                    "Profil caissier introuvable, "
+                    "désactivé ou sans bijouterie."
+                )
+
+            bijouteries = Bijouterie.objects.filter(
+                pk=cashier.bijouterie_id,
+            )
+
+        # ----------------------------------------------------
+        # AUTRES RÔLES
+        # ----------------------------------------------------
+
+        else:
+
+            raise PermissionDenied(
+                "Accès refusé."
+            )
+
+        # ----------------------------------------------------
+        # BIJOUTERIES ACCESSIBLES
+        # ----------------------------------------------------
+
+        if not bijouteries.exists():
+
+            raise PermissionDenied(
+                "Aucune bijouterie accessible."
+            )
+
+        # ====================================================
+        # 3. QUERYSET OPTIMISÉ
+        # ====================================================
 
         queryset = (
             Reparation.objects
@@ -81,80 +484,71 @@ class ReparationListAPIView(generics.ListAPIView):
                 "vendeur",
                 "paiement",
             )
-        )
-
-        # ----------------------------------------------------
-        # 3. Périmètre des bijouteries autorisées
-        # ----------------------------------------------------
-
-        bijouteries_autorisees = get_user_bijouteries(user)
-
-        queryset = queryset.filter(
-            bijouterie_id__in=bijouteries_autorisees.values(
-                "pk"
+            .filter(
+                bijouterie__in=bijouteries,
             )
         )
 
-        # ----------------------------------------------------
-        # 4. Périmètre vendeur
-        # ----------------------------------------------------
+        # ====================================================
+        # 4. PÉRIMÈTRE VENDEUR
+        # ====================================================
 
-        if role == ROLE_VENDOR:
+        # Cette restriction concerne uniquement le vendeur.
+        # Le caissier consulte toutes les réparations
+        # de sa bijouterie, quel que soit le vendeur.
 
-            vendor = getattr(
-                user,
-                "staff_vendor_profile",
-                None,
-            )
-
-            if vendor is None or not vendor.verifie:
-                raise PermissionDenied(
-                    "Profil vendeur introuvable ou désactivé."
-                )
+        if vendor is not None:
 
             queryset = queryset.filter(
-                vendeur_id=vendor.pk
+                vendeur_id=vendor.pk,
+                bijouterie_id=vendor.bijouterie_id,
             )
 
-        # ----------------------------------------------------
-        # 5. Filtre bijouterie
-        # ----------------------------------------------------
+        # ====================================================
+        # 5. FILTRE BIJOUTERIE
+        # ====================================================
 
-        bijouterie_id = params.get(
-            "bijouterie_id",
-            "",
+        bijouterie_id = (
+            params.get("bijouterie_id") or ""
         ).strip()
 
         if bijouterie_id:
 
             try:
+
                 bijouterie_id = int(bijouterie_id)
 
-            except (TypeError, ValueError):
-                raise ValidationError({
-                    "bijouterie_id": (
-                        "L'identifiant doit être un entier."
-                    )
-                })
+                if bijouterie_id <= 0:
+                    raise ValueError
 
-            if bijouterie_id <= 0:
+            except (TypeError, ValueError):
+
                 raise ValidationError({
                     "bijouterie_id": (
                         "Identifiant de bijouterie invalide."
                     )
                 })
 
+            if not bijouteries.filter(
+                pk=bijouterie_id,
+            ).exists():
+
+                raise PermissionDenied(
+                    "Vous n'avez pas accès "
+                    "à cette bijouterie."
+                )
+
             queryset = queryset.filter(
-                bijouterie_id=bijouterie_id
+                bijouterie_id=bijouterie_id,
             )
 
-        # ----------------------------------------------------
-        # 6. Filtre période
-        # ----------------------------------------------------
+        # ====================================================
+        # 6. FILTRE PÉRIODE
+        # ====================================================
 
-        periode = params.get(
-            "periode",
-            "1_mois",
+        periode = (
+            params.get("periode", "1_mois")
+            or "1_mois"
         ).strip().lower()
 
         periodes = {
@@ -166,6 +560,7 @@ class ReparationListAPIView(generics.ListAPIView):
         if periode != "tout":
 
             if periode not in periodes:
+
                 raise ValidationError({
                     "periode": (
                         "Valeurs autorisées : "
@@ -174,20 +569,23 @@ class ReparationListAPIView(generics.ListAPIView):
                 })
 
             maintenant = timezone.now()
-            date_debut = maintenant - periodes[periode]
+
+            date_debut = (
+                maintenant - periodes[periode]
+            )
 
             queryset = queryset.filter(
                 date_depot__gte=date_debut,
                 date_depot__lte=maintenant,
             )
 
-        # ----------------------------------------------------
-        # 7. Filtre statut
-        # ----------------------------------------------------
+        # ====================================================
+        # 7. FILTRE STATUT
+        # ====================================================
 
-        statut = params.get(
-            "statut",
-            "tout",
+        statut = (
+            params.get("statut", "tout")
+            or "tout"
         ).strip().lower()
 
         statuts_valides = {
@@ -198,29 +596,36 @@ class ReparationListAPIView(generics.ListAPIView):
         if statut != "tout":
 
             if statut not in statuts_valides:
+
                 raise ValidationError({
                     "statut": (
-                        "Statut invalide. Valeurs autorisées : "
-                        + ", ".join(sorted(statuts_valides))
+                        "Statut invalide. "
+                        "Valeurs autorisées : "
+                        + ", ".join(
+                            sorted(statuts_valides)
+                        )
                     )
                 })
 
             queryset = queryset.filter(
-                statut=statut
+                statut=statut,
             )
 
-        # ----------------------------------------------------
-        # 8. Filtre paiement
-        # ----------------------------------------------------
+        # ====================================================
+        # 8. FILTRE PAIEMENT
+        # ====================================================
 
-        paiement_effectue = params.get(
-            "paiement_effectue",
-            "",
+        paiement_effectue = (
+            params.get("paiement_effectue") or ""
         ).strip().lower()
 
         if paiement_effectue:
 
-            if paiement_effectue not in {"true", "false"}:
+            if paiement_effectue not in {
+                "true",
+                "false",
+            }:
+
                 raise ValidationError({
                     "paiement_effectue": (
                         "Valeurs autorisées : true, false."
@@ -230,85 +635,201 @@ class ReparationListAPIView(generics.ListAPIView):
             queryset = queryset.filter(
                 paiement__isnull=(
                     paiement_effectue == "false"
-                )
+                ),
             )
 
-        # ----------------------------------------------------
-        # 9. Recherche par numéro de réparation
-        # ----------------------------------------------------
+        # ====================================================
+        # 9. RECHERCHE PAR NUMÉRO DE RÉPARATION
+        # ====================================================
 
-        search = params.get(
-            "search",
-            "",
+        search = (
+            params.get("search") or ""
         ).strip()
 
         if search:
+
             queryset = queryset.filter(
-                numero_reparation__icontains=search
+                numero_reparation__icontains=search,
             )
 
-        # ----------------------------------------------------
-        # 10. Tri : réparations récentes en premier
-        # ----------------------------------------------------
+        # ====================================================
+        # 10. TRI FINAL
+        # ====================================================
 
         return queryset.order_by(
             "-date_depot",
             "-pk",
         )
+        
 
-
+# ============================================================
+# CRÉATION D'UNE RÉPARATION
+# ============================================================
 
 class ReparationCreateAPIView(GenericAPIView):
     """
     Enregistre une réparation contenant un ou plusieurs bijoux.
 
-    Fonctionnement :
-    - Vérification des données par le serializer.
-    - Vérification des permissions par le service métier.
-    - Création atomique du dossier et de ses bijoux.
-    - Aucun paiement à la création.
-    - Aucune Vente, VenteAutre ou Facture.
-    - Retour de l'URL du ticket de dépôt PDF A5.
+    Rôles autorisés :
+    - Administrateur.
+    - Manager.
+    - Vendeur.
 
-    Le ticket PDF est généré à la demande.
+    Aucun paiement à la création.
+    Aucune Vente, VenteAutre ou Facture.
+    Retour du ticket de dépôt PDF A5.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [
+        IsStaffAuthenticated,
+        CanCreateReparation,
+    ]
+
     serializer_class = ReparationCreateSerializer
 
+    http_method_names = [
+        "post",
+        "options",
+    ]
+
+    # ========================================================
+    # SWAGGER
+    # ========================================================
+
+    @swagger_auto_schema(
+        operation_id="reparationCreate",
+
+        operation_summary=(
+            "Enregistrer une réparation"
+        ),
+
+        operation_description=(
+            "Enregistre un dossier de réparation "
+            "contenant un ou plusieurs bijoux.\n\n"
+
+            "### Rôles autorisés\n"
+            "- Administrateur : toutes les bijouteries.\n"
+            "- Manager : ses bijouteries.\n"
+            "- Vendeur : sa bijouterie.\n"
+            "- Caissier : accès interdit.\n"
+            "- Acheteur : accès interdit.\n\n"
+
+            "### Fonctionnement\n"
+            "- Vérification des données transmises.\n"
+            "- Vérification des permissions utilisateur.\n"
+            "- Création du dossier de réparation.\n"
+            "- Enregistrement des bijoux à réparer.\n"
+            "- Aucun paiement à la création.\n"
+            "- Aucune facture ni proforma.\n"
+            "- Retour de l'URL du ticket de dépôt PDF A5.\n\n"
+
+            "Le ticket PDF est généré à la demande."
+        ),
+
+        request_body=ReparationCreateSerializer,
+
+        responses={
+            201: openapi.Response(
+                description=(
+                    "Réparation enregistrée avec succès."
+                ),
+                schema=openapi.Schema(
+                    type=openapi.TYPE_OBJECT,
+
+                    properties={
+
+                        "success": openapi.Schema(
+                            type=openapi.TYPE_BOOLEAN,
+                        ),
+
+                        "message": openapi.Schema(
+                            type=openapi.TYPE_STRING,
+                        ),
+
+                        "reparation": openapi.Schema(
+                            type=openapi.TYPE_OBJECT,
+                            description=(
+                                "Dossier complet de réparation."
+                            ),
+                        ),
+
+                        "ticket": openapi.Schema(
+                            type=openapi.TYPE_OBJECT,
+
+                            properties={
+
+                                "format": openapi.Schema(
+                                    type=openapi.TYPE_STRING,
+                                    example="A5",
+                                ),
+
+                                "type": openapi.Schema(
+                                    type=openapi.TYPE_STRING,
+                                    example="application/pdf",
+                                ),
+
+                                "url": openapi.Schema(
+                                    type=openapi.TYPE_STRING,
+                                    format="uri",
+                                ),
+
+                                "numero_reparation": (
+                                    openapi.Schema(
+                                        type=openapi.TYPE_STRING,
+                                    )
+                                ),
+                            },
+                        ),
+                    },
+                ),
+            ),
+
+            400: "Données invalides.",
+
+            401: "Authentification obligatoire.",
+
+            403: "Accès refusé.",
+        },
+
+        tags=["Gestion des Réparations"],
+    )
     def post(self, request, *args, **kwargs):
 
-        # ----------------------------------------------------
-        # 1. Valider les données
-        # ----------------------------------------------------
+        # ====================================================
+        # 1. VALIDER LES DONNÉES
+        # ====================================================
 
         serializer = self.get_serializer(
-            data=request.data
+            data=request.data,
         )
 
-        serializer.is_valid(raise_exception=True)
+        serializer.is_valid(
+            raise_exception=True,
+        )
 
-        # ----------------------------------------------------
-        # 2. Créer la réparation
-        # ----------------------------------------------------
+        # ====================================================
+        # 2. CRÉER LA RÉPARATION
+        # ====================================================
 
         try:
+
             reparation = serializer.save()
 
         except DjangoValidationError as exc:
 
             if hasattr(exc, "message_dict"):
+
                 raise ValidationError(
-                    exc.message_dict
+                    exc.message_dict,
                 ) from exc
 
             raise ValidationError(
-                exc.messages
+                exc.messages,
             ) from exc
 
-        # ----------------------------------------------------
-        # 3. Construire l'URL du ticket PDF A5
-        # ----------------------------------------------------
+        # ====================================================
+        # 3. CONSTRUIRE L'URL DU TICKET PDF A5
+        # ====================================================
 
         ticket_url = request.build_absolute_uri(
             reverse(
@@ -319,86 +840,320 @@ class ReparationCreateAPIView(GenericAPIView):
             )
         )
 
-        # ----------------------------------------------------
-        # 4. Sérialiser le dossier complet
-        # ----------------------------------------------------
+        # ====================================================
+        # 4. SÉRIALISER LE DOSSIER COMPLET
+        # ====================================================
 
         resultat = ReparationDetailSerializer(
             reparation,
             context=self.get_serializer_context(),
         )
 
-        # ----------------------------------------------------
-        # 5. Réponse Angular
-        # ----------------------------------------------------
+        # ====================================================
+        # 5. RÉPONSE ANGULAR
+        # ====================================================
 
         return Response(
             {
                 "success": True,
+
                 "message": (
                     "Réparation enregistrée avec succès. "
                     "Le ticket de dépôt PDF A5 est disponible."
                 ),
+
                 "reparation": resultat.data,
+
                 "ticket": {
                     "format": "A5",
+
                     "type": "application/pdf",
+
                     "url": ticket_url,
+
                     "numero_reparation": (
                         reparation.numero_reparation
                     ),
                 },
             },
+
             status=status.HTTP_201_CREATED,
         )
         
 
+# ============================================================
+# TICKET DE DÉPÔT DE RÉPARATION — PDF A5
+# ============================================================
 
 class TicketDepotReparationAPIView(APIView):
     """
     Génère le ticket de dépôt PDF A5.
 
-    Accessible aux utilisateurs autorisés
-    de la bijouterie concernée.
+    Permissions :
+    - Admin : toutes les réparations.
+    - Manager : réparations de ses bijouteries.
+    - Vendeur : uniquement ses propres réparations
+                dans sa bijouterie.
+
+    Le caissier et l'acheteur ne sont pas autorisés.
 
     Le PDF est généré à la demande.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [
+        IsStaffAuthenticated,
+        CanViewReparationDepositTicket,
+    ]
 
+    http_method_names = [
+        "get",
+        "head",
+        "options",
+    ]
+
+    ALLOWED_ROLES = {
+        ROLE_ADMIN,
+        ROLE_MANAGER,
+        ROLE_VENDOR,
+    }
+
+    # ========================================================
+    # SWAGGER
+    # ========================================================
+
+    @swagger_auto_schema(
+        operation_id="reparationTicketDepot",
+
+        operation_summary=(
+            "Consulter le ticket de dépôt PDF A5"
+        ),
+
+        operation_description=(
+            "Génère le ticket de dépôt d'une réparation "
+            "au format PDF A5.\n\n"
+
+            "### Rôles autorisés\n"
+            "- Administrateur : toutes les réparations.\n"
+            "- Manager : réparations de ses bijouteries.\n"
+            "- Vendeur : uniquement ses propres réparations "
+            "dans sa bijouterie.\n"
+            "- Caissier : accès interdit.\n"
+            "- Acheteur : accès interdit.\n\n"
+
+            "### Fonctionnement\n"
+            "- Vérification des permissions.\n"
+            "- Vérification de la bijouterie.\n"
+            "- Récupération du dossier et de ses bijoux.\n"
+            "- Génération du ticket PDF A5 à la demande.\n"
+            "- Affichage du PDF dans le navigateur.\n"
+            "- Possibilité d'impression et de réimpression.\n\n"
+
+            "Cette opération ne modifie ni le statut "
+            "ni le paiement de la réparation."
+        ),
+
+        manual_parameters=[
+
+            openapi.Parameter(
+                "pk",
+                openapi.IN_PATH,
+                description=(
+                    "Identifiant de la réparation."
+                ),
+                type=openapi.TYPE_INTEGER,
+                required=True,
+            ),
+        ],
+
+        produces=["application/pdf"],
+
+        responses={
+            200: openapi.Response(
+                description="Ticket de dépôt PDF A5.",
+                schema=openapi.Schema(
+                    type=openapi.TYPE_FILE,
+                ),
+            ),
+
+            400: "Données de réparation invalides.",
+
+            401: "Authentification obligatoire.",
+
+            403: "Accès refusé.",
+
+            404: "Réparation introuvable ou inaccessible.",
+        },
+
+        tags=["Gestion des Réparations"],
+    )
     def get(self, request, pk):
 
-        reparation = get_object_or_404(
-            Reparation.objects.select_related(
+        # ====================================================
+        # 1. UTILISATEUR CONNECTÉ
+        # ====================================================
+
+        user = request.user
+
+        role = (
+            get_role_name(user) or ""
+        ).strip().lower()
+
+        if (
+            not user.is_active
+            or role not in self.ALLOWED_ROLES
+        ):
+
+            raise PermissionDenied(
+                "Vous n'êtes pas autorisé à consulter "
+                "ce ticket de dépôt."
+            )
+
+        # ====================================================
+        # 2. QUERYSET OPTIMISÉ
+        # ====================================================
+
+        queryset = (
+            Reparation.objects
+            .select_related(
                 "bijouterie",
                 "client",
                 "vendeur",
-            ).prefetch_related(
+            )
+            .prefetch_related(
                 "bijoux",
-            ),
+            )
+        )
+
+        # ====================================================
+        # 3. PÉRIMÈTRE D'ACCÈS
+        # ====================================================
+
+        # ----------------------------------------------------
+        # ADMINISTRATEUR — TOUTES LES RÉPARATIONS
+        # ----------------------------------------------------
+
+        if role == ROLE_ADMIN:
+
+            bijouteries = get_user_bijouteries(user)
+
+            queryset = queryset.filter(
+                bijouterie__in=bijouteries,
+            )
+
+        # ----------------------------------------------------
+        # MANAGER — SES BIJOUTERIES
+        # ----------------------------------------------------
+
+        elif role == ROLE_MANAGER:
+
+            manager = getattr(
+                user,
+                "staff_manager_profile",
+                None,
+            )
+
+            if not (
+                manager
+                and manager.verifie
+            ):
+
+                raise PermissionDenied(
+                    "Profil manager introuvable "
+                    "ou désactivé."
+                )
+
+            queryset = queryset.filter(
+                bijouterie__in=(
+                    manager.bijouteries.all()
+                ),
+            )
+
+        # ----------------------------------------------------
+        # VENDEUR — UNIQUEMENT SES PROPRES RÉPARATIONS
+        # ----------------------------------------------------
+
+        elif role == ROLE_VENDOR:
+
+            vendor = getattr(
+                user,
+                "staff_vendor_profile",
+                None,
+            )
+
+            if not (
+                vendor
+                and vendor.verifie
+                and vendor.bijouterie_id
+            ):
+
+                raise PermissionDenied(
+                    "Profil vendeur introuvable, "
+                    "désactivé ou sans bijouterie."
+                )
+
+            queryset = queryset.filter(
+                vendeur_id=vendor.pk,
+                bijouterie_id=vendor.bijouterie_id,
+            )
+
+        # ====================================================
+        # 4. RÉCUPÉRATION DE LA RÉPARATION
+        # ====================================================
+
+        reparation = get_object_or_404(
+            queryset,
             pk=pk,
         )
 
-        try:
-            verifier_permission_reparation(
-                user=request.user,
-                bijouterie=reparation.bijouterie,
-                roles_autorises=ROLES_SUIVI,
-            )
+        # ====================================================
+        # 5. VÉRIFICATION DES PERMISSIONS MÉTIER
+        # ====================================================
 
-            pdf = generer_ticket_depot_pdf(
-                reparation
+        try:
+
+            verifier_permission_reparation(
+                user=user,
+                bijouterie=reparation.bijouterie,
+                roles_autorises=self.ALLOWED_ROLES,
             )
 
         except DjangoValidationError as exc:
+
             if hasattr(exc, "message_dict"):
+
+                raise PermissionDenied(
+                    exc.message_dict,
+                ) from exc
+
+            raise PermissionDenied(
+                exc.messages,
+            ) from exc
+
+        # ====================================================
+        # 6. GÉNÉRATION DU TICKET PDF A5
+        # ====================================================
+
+        try:
+
+            pdf = generer_ticket_depot_pdf(
+                reparation,
+            )
+
+        except DjangoValidationError as exc:
+
+            if hasattr(exc, "message_dict"):
+
                 raise ValidationError(
-                    exc.message_dict
+                    exc.message_dict,
                 ) from exc
 
             raise ValidationError(
-                exc.messages
+                exc.messages,
             ) from exc
+
+        # ====================================================
+        # 7. RÉPONSE PDF
+        # ====================================================
 
         response = HttpResponse(
             pdf,
@@ -410,15 +1165,33 @@ class TicketDepotReparationAPIView(APIView):
             f'{reparation.numero_reparation}.pdf"'
         )
 
-        response["Cache-Control"] = "private, no-store"
-        response["X-Content-Type-Options"] = "nosniff"
+        # ====================================================
+        # 8. PROTECTION DU DOCUMENT
+        # ====================================================
+
+        response["Cache-Control"] = (
+            "private, no-store, max-age=0"
+        )
+
+        response["X-Content-Type-Options"] = (
+            "nosniff"
+        )
 
         return response
 
 
+# ============================================================
+# ENCAISSEMENT DU PAIEMENT D'UNE RÉPARATION
+# ============================================================
+
 class PaiementReparationAPIView(APIView):
     """
     Encaisse le paiement intégral d'une réparation.
+
+    Permissions :
+    - Administrateur : toutes les bijouteries.
+    - Manager : uniquement ses bijouteries.
+    - Caissier : uniquement sa bijouterie.
 
     Règles métier :
     - Réparation au statut PRET.
@@ -429,95 +1202,613 @@ class PaiementReparationAPIView(APIView):
     - Idempotence de l'encaissement.
     - Aucun objet Vente, VenteAutre ou Facture créé.
 
-    La restitution du bijou reste une opération séparée.
+    La restitution des bijoux reste une opération séparée.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [
+        IsStaffAuthenticated,
+        CanProcessReparationPayment,
+    ]
 
+    http_method_names = [
+        "post",
+        "options",
+    ]
+
+    ALLOWED_ROLES = ROLES_PAIEMENT
+
+    # ========================================================
+    # SWAGGER
+    # ========================================================
+
+    @swagger_auto_schema(
+        operation_id="paiementReparation",
+
+        operation_summary=(
+            "Encaisser le paiement d'une réparation"
+        ),
+
+        operation_description=(
+            "Permet d'encaisser intégralement "
+            "le paiement d'une réparation.\n\n"
+
+            "### Rôles autorisés\n"
+            "- Administrateur : toutes les bijouteries.\n"
+            "- Manager : uniquement ses bijouteries.\n"
+            "- Caissier : uniquement sa bijouterie.\n"
+            "- Vendeur : accès interdit.\n"
+            "- Acheteur : accès interdit.\n\n"
+
+            "### Règles métier\n"
+            "- La réparation doit être au statut PRET "
+            "pour un nouvel encaissement.\n"
+            "- Un seul mode de paiement est autorisé.\n"
+            "- Le paiement doit être intégral.\n"
+            "- Aucun paiement en double.\n"
+            "- Clé d'idempotence obligatoire.\n"
+            "- Aucun objet Vente, VenteAutre ou Facture "
+            "n'est créé.\n\n"
+
+            "### Paiement par compte dépôt\n"
+            "- Le compte doit appartenir au client "
+            "de la réparation.\n"
+            "- Le compte doit appartenir à la même "
+            "bijouterie.\n"
+            "- Le solde doit être suffisant.\n\n"
+
+            "### Restitution\n"
+            "Le paiement ne déclenche pas automatiquement "
+            "la restitution des bijoux. "
+            "La restitution reste une opération séparée."
+        ),
+
+        manual_parameters=[
+            openapi.Parameter(
+                "pk",
+                openapi.IN_PATH,
+                description=(
+                    "Identifiant de la réparation "
+                    "à encaisser."
+                ),
+                type=openapi.TYPE_INTEGER,
+                required=True,
+            ),
+        ],
+
+        request_body=PaiementReparationCreateSerializer,
+
+        responses={
+            200: openapi.Response(
+                description=(
+                    "Paiement enregistré avec succès "
+                    "ou réponse initiale retournée "
+                    "grâce à l'idempotence."
+                ),
+
+                schema=openapi.Schema(
+                    type=openapi.TYPE_OBJECT,
+
+                    properties={
+
+                        "success": openapi.Schema(
+                            type=openapi.TYPE_BOOLEAN,
+                            example=True,
+                        ),
+
+                        "paiement_id": openapi.Schema(
+                            type=openapi.TYPE_INTEGER,
+                        ),
+
+                        "numero_reparation": openapi.Schema(
+                            type=openapi.TYPE_STRING,
+                        ),
+
+                        "reparation_uuid": openapi.Schema(
+                            type=openapi.TYPE_STRING,
+                            format="uuid",
+                        ),
+
+                        "montant_paiement": openapi.Schema(
+                            type=openapi.TYPE_STRING,
+                            example="15000.00",
+                        ),
+
+                        "mode_paiement": openapi.Schema(
+                            type=openapi.TYPE_STRING,
+                            example="cash",
+                        ),
+
+                        "paiement_complet": openapi.Schema(
+                            type=openapi.TYPE_BOOLEAN,
+                            example=True,
+                        ),
+
+                        "reste_a_payer": openapi.Schema(
+                            type=openapi.TYPE_STRING,
+                            example="0.00",
+                        ),
+
+                        "statut_reparation": openapi.Schema(
+                            type=openapi.TYPE_STRING,
+                            example=Reparation.Statut.PRET,
+                        ),
+
+                        "restitution_effectuee": openapi.Schema(
+                            type=openapi.TYPE_BOOLEAN,
+                            example=False,
+                        ),
+
+                        "transaction_depot_id": openapi.Schema(
+                            type=openapi.TYPE_INTEGER,
+                            x_nullable=True,
+                        ),
+                    },
+                ),
+            ),
+
+            400: (
+                "Données invalides ou règles métier "
+                "non respectées."
+            ),
+
+            401: "Authentification obligatoire.",
+
+            403: "Accès refusé.",
+
+            404: (
+                "Réparation introuvable ou inaccessible."
+            ),
+        },
+
+        tags=["Gestion des Réparations"],
+    )
     def post(self, request, pk):
 
-        # 1. Valider les données reçues
-        serializer = PaiementReparationCreateSerializer(
-            data=request.data
-        )
-        serializer.is_valid(raise_exception=True)
+        # ====================================================
+        # 1. VÉRIFIER L'UTILISATEUR CONNECTÉ
+        # ====================================================
 
-        # 2. Vérifier l'existence de la réparation
+        user = request.user
+
+        role = (
+            get_role_name(user) or ""
+        ).strip().lower()
+
+        if (
+            not user.is_active
+            or role not in self.ALLOWED_ROLES
+        ):
+
+            raise PermissionDenied(
+                "Vous n'êtes pas autorisé à encaisser "
+                "le paiement d'une réparation."
+            )
+
+        # ====================================================
+        # 2. QUERYSET DES RÉPARATIONS
+        # ====================================================
+
+        queryset = Reparation.objects.only(
+            "id",
+            "bijouterie_id",
+        )
+
+        # ====================================================
+        # 3. PÉRIMÈTRE D'ACCÈS
+        # ====================================================
+
+        # ----------------------------------------------------
+        # ADMINISTRATEUR — TOUTES LES BIJOUTERIES
+        # ----------------------------------------------------
+
+        if role == ROLE_ADMIN:
+
+            # Aucun filtre supplémentaire.
+            pass
+
+        # ----------------------------------------------------
+        # MANAGER — UNIQUEMENT SES BIJOUTERIES
+        # ----------------------------------------------------
+
+        elif role == ROLE_MANAGER:
+
+            manager = getattr(
+                user,
+                "staff_manager_profile",
+                None,
+            )
+
+            if not (
+                manager
+                and manager.verifie
+            ):
+
+                raise PermissionDenied(
+                    "Profil manager introuvable "
+                    "ou désactivé."
+                )
+
+            queryset = queryset.filter(
+                bijouterie__in=(
+                    manager.bijouteries.all()
+                ),
+            )
+
+        # ----------------------------------------------------
+        # CAISSIER — UNIQUEMENT SA BIJOUTERIE
+        # ----------------------------------------------------
+
+        elif role == ROLE_CASHIER:
+
+            cashier = getattr(
+                user,
+                "staff_cashier_profile",
+                None,
+            )
+
+            if not (
+                cashier
+                and cashier.verifie
+                and cashier.bijouterie_id
+            ):
+
+                raise PermissionDenied(
+                    "Profil caissier introuvable, "
+                    "désactivé ou sans bijouterie."
+                )
+
+            queryset = queryset.filter(
+                bijouterie_id=cashier.bijouterie_id,
+            )
+
+        # ----------------------------------------------------
+        # AUTRES RÔLES
+        # ----------------------------------------------------
+
+        else:
+
+            raise PermissionDenied(
+                "Accès refusé."
+            )
+
+        # ====================================================
+        # 4. RÉCUPÉRER LA RÉPARATION AUTORISÉE
+        # ====================================================
+
         reparation = get_object_or_404(
-            Reparation.objects.only(
-                "id",
-                "bijouterie_id",
-            ),
+            queryset,
             pk=pk,
         )
 
-        # 3. Encaisser via le service métier
+        # ====================================================
+        # 5. VALIDER LES DONNÉES REÇUES
+        # ====================================================
+
+        serializer = PaiementReparationCreateSerializer(
+            data=request.data,
+            context={
+                "request": request,
+            },
+        )
+
+        serializer.is_valid(
+            raise_exception=True,
+        )
+
+        donnees = serializer.validated_data
+
+        # ====================================================
+        # 6. ENCAISSER VIA LE SERVICE MÉTIER
+        # ====================================================
+
         try:
+
             resultat = payer_reparation(
                 reparation_id=reparation.pk,
-                bijouterie_id=reparation.bijouterie_id,
-                user=request.user,
-                lignes_data=serializer.validated_data["lignes"],
-                idempotency_key=serializer.validated_data[
-                    "idempotency_key"
-                ],
+
+                bijouterie_id=(
+                    reparation.bijouterie_id
+                ),
+
+                user=user,
+
+                lignes_data=(
+                    donnees["lignes"]
+                ),
+
+                idempotency_key=(
+                    donnees["idempotency_key"]
+                ),
             )
 
         except DjangoValidationError as exc:
+
             if hasattr(exc, "message_dict"):
-                raise ValidationError(exc.message_dict)
 
-            raise ValidationError(exc.messages)
+                raise ValidationError(
+                    exc.message_dict,
+                ) from exc
 
-        # 4. Retourner le résultat de l'encaissement
-        return Response(
+            raise ValidationError(
+                exc.messages,
+            ) from exc
+
+        # ====================================================
+        # 7. RETOURNER LE RÉSULTAT DE L'ENCAISSEMENT
+        # ====================================================
+
+        response = Response(
             resultat,
             status=status.HTTP_200_OK,
         )
 
+        # ====================================================
+        # 8. PROTECTION DES DONNÉES FINANCIÈRES
+        # ====================================================
+
+        response["Cache-Control"] = (
+            "private, no-store, max-age=0"
+        )
+
+        return response
+    
+
+# ============================================================
+# REÇU DE PAIEMENT D'UNE RÉPARATION — PDF 80 MM
+# ============================================================
 
 class RecuPaiementReparationAPIView(APIView):
     """
     Génère le reçu thermique PDF 80 mm
     après paiement intégral.
 
-    Le reçu peut être imprimé lorsque
-    la réparation est encore PRET.
+    Autorisations :
+    - Administrateur : toutes les bijouteries.
+    - Manager : ses bijouteries.
+    - Caissier : sa bijouterie.
 
     Aucun nouveau paiement n'est créé.
+    Aucune restitution n'est effectuée.
+    Aucune facture n'est créée.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [
+        IsStaffAuthenticated,
+        CanViewReparationPaymentReceipt,
+    ]
+
+    http_method_names = [
+        "get",
+        "head",
+        "options",
+    ]
+
+    ALLOWED_ROLES = ROLES_RECU_PAIEMENT
+
+    @swagger_auto_schema(
+        operation_id="reparationRecuPaiement",
+
+        operation_summary=(
+            "Consulter le reçu de paiement "
+            "d'une réparation — PDF 80 mm"
+        ),
+
+        operation_description=(
+            "Génère le reçu thermique PDF 80 mm "
+            "d'une réparation intégralement payée.\n\n"
+
+            "**Autorisations :**\n"
+            "- Administrateur : toutes les bijouteries.\n"
+            "- Manager : ses bijouteries.\n"
+            "- Caissier : sa bijouterie.\n\n"
+
+            "**Règles métier :**\n"
+            "- Paiement intégral obligatoire.\n"
+            "- Aucun nouvel encaissement.\n"
+            "- Aucune modification du statut.\n"
+            "- Aucune création de facture.\n"
+            "- Réimpression possible."
+        ),
+
+        manual_parameters=[
+            openapi.Parameter(
+                name="pk",
+                in_=openapi.IN_PATH,
+                description="Identifiant de la réparation.",
+                type=openapi.TYPE_INTEGER,
+                required=True,
+            ),
+        ],
+
+        responses={
+            200: openapi.Response(
+                description="Reçu thermique PDF 80 mm.",
+                schema=openapi.Schema(
+                    type=openapi.TYPE_FILE,
+                ),
+            ),
+
+            400: openapi.Response(
+                description=(
+                    "Paiement incomplet ou reçu indisponible."
+                ),
+            ),
+
+            401: openapi.Response(
+                description="Authentification obligatoire.",
+            ),
+
+            403: openapi.Response(
+                description="Accès interdit.",
+            ),
+
+            404: openapi.Response(
+                description=(
+                    "Réparation introuvable "
+                    "ou inaccessible."
+                ),
+            ),
+        },
+
+        tags=["Gestion des Réparations"],
+    )
 
     def get(self, request, pk):
 
-        reparation = get_object_or_404(
-            Reparation.objects.select_related(
+        user = request.user
+
+        # ====================================================
+        # 1. VÉRIFIER LE RÔLE
+        # ====================================================
+
+        role = (
+            get_role_name(user) or ""
+        ).strip().lower()
+
+        if (
+            not user.is_active
+            or role not in self.ALLOWED_ROLES
+        ):
+
+            raise PermissionDenied(
+                "Vous n'êtes pas autorisé "
+                "à consulter ce reçu."
+            )
+
+        # ====================================================
+        # 2. PRÉPARER LE QUERYSET
+        # ====================================================
+
+        queryset = (
+            Reparation.objects
+            .select_related(
                 "bijouterie",
                 "client",
                 "vendeur",
                 "restitue_par",
                 "paiement__mode_paiement",
                 "paiement__compte_depot",
-            ).prefetch_related(
+            )
+            .prefetch_related(
                 "bijoux",
-            ),
+            )
+        )
+
+        # ====================================================
+        # 3. FILTRER SELON LE RÔLE
+        # ====================================================
+
+        # ----------------------------------------------------
+        # 3.1 Administrateur
+        # ----------------------------------------------------
+
+        if role == ROLE_ADMIN:
+
+            pass
+
+        # ----------------------------------------------------
+        # 3.2 Manager
+        # ----------------------------------------------------
+
+        elif role == ROLE_MANAGER:
+
+            manager = getattr(
+                user,
+                "staff_manager_profile",
+                None,
+            )
+
+            if not manager or not manager.verifie:
+
+                raise PermissionDenied(
+                    "Profil manager introuvable "
+                    "ou désactivé."
+                )
+
+            queryset = queryset.filter(
+                bijouterie__in=manager.bijouteries.all(),
+            )
+
+        # ----------------------------------------------------
+        # 3.3 Caissier
+        # ----------------------------------------------------
+
+        elif role == ROLE_CASHIER:
+
+            cashier = getattr(
+                user,
+                "staff_cashier_profile",
+                None,
+            )
+
+            if not (
+                cashier
+                and cashier.verifie
+                and cashier.bijouterie_id
+            ):
+
+                raise PermissionDenied(
+                    "Profil caissier introuvable, "
+                    "désactivé ou sans bijouterie."
+                )
+
+            queryset = queryset.filter(
+                bijouterie_id=cashier.bijouterie_id,
+            )
+
+        else:
+
+            raise PermissionDenied(
+                "Accès interdit."
+            )
+
+        # ====================================================
+        # 4. RÉCUPÉRER LA RÉPARATION
+        # ====================================================
+
+        reparation = get_object_or_404(
+            queryset,
             pk=pk,
         )
 
+        # ====================================================
+        # 5. VÉRIFIER LES PERMISSIONS SUR LE DOSSIER
+        # ====================================================
+
         try:
-            verifier_permission_reparation(
-                user=request.user,
-                bijouterie=reparation.bijouterie,
-                roles_autorises=ROLES_PAIEMENT,
+
+            verifier_permission_dossier_reparation(
+                user=user,
+                reparation=reparation,
+                roles_autorises=self.ALLOWED_ROLES,
             )
+
+        except DjangoValidationError as exc:
+
+            if hasattr(exc, "message_dict"):
+
+                raise PermissionDenied(
+                    exc.message_dict
+                ) from exc
+
+            raise PermissionDenied(
+                exc.messages
+            ) from exc
+
+        # ====================================================
+        # 6. GÉNÉRER LE REÇU PDF
+        # ====================================================
+
+        try:
 
             pdf = generer_recu_paiement_reparation_pdf(
                 reparation
             )
 
         except DjangoValidationError as exc:
+
             if hasattr(exc, "message_dict"):
+
                 raise ValidationError(
                     exc.message_dict
                 ) from exc
@@ -525,6 +1816,10 @@ class RecuPaiementReparationAPIView(APIView):
             raise ValidationError(
                 exc.messages
             ) from exc
+
+        # ====================================================
+        # 7. PRÉPARER LA RÉPONSE PDF
+        # ====================================================
 
         response = HttpResponse(
             pdf,
@@ -536,9 +1831,19 @@ class RecuPaiementReparationAPIView(APIView):
             f'{reparation.numero_reparation}.pdf"'
         )
 
-        response["Cache-Control"] = "private, no-store"
-        response["X-Content-Type-Options"] = "nosniff"
+        # ====================================================
+        # 8. SÉCURISER LA RÉPONSE
+        # ====================================================
+
+        response["Cache-Control"] = (
+            "private, no-store, max-age=0"
+        )
+
+        response["X-Content-Type-Options"] = (
+            "nosniff"
+        )
 
         return response
+    
 
 

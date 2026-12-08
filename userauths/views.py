@@ -20,7 +20,8 @@ from django.views.decorators.http import require_GET, require_http_methods
 from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import status
-from rest_framework.exceptions import PermissionDenied, ValidationError
+from rest_framework.exceptions import (AuthenticationFailed, PermissionDenied,
+                                       ValidationError)
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
@@ -28,12 +29,20 @@ from rest_framework.throttling import AnonRateThrottle
 from rest_framework.views import APIView
 from rest_framework_simplejwt.settings import api_settings as jwt_settings
 from rest_framework_simplejwt.tokens import RefreshToken, TokenError
+from rest_framework_simplejwt.views import TokenRefreshView
 
+from administration.services.session_service import (get_admin_session_claims,
+                                                     is_administrative_account)
 from backend.bijouteries import get_user_bijouteries
-from backend.permissions import IsAdmin, IsAdminOrManager
+from backend.jwt_serializers import (PublicTokenRefreshSerializer,
+                                     StaffTokenRefreshSerializer)
+from backend.permissions import (IsAdmin, IsAdminOrManager,
+                                 IsPublicAuthenticated, IsStaffAuthenticated)
 from backend.renderers import UserRenderer
-from backend.roles import SYSTEM_ROLES, get_role_name
+from backend.roles import (AUTH_SCOPE_PUBLIC, AUTH_SCOPE_STAFF, SYSTEM_ROLES,
+                           get_auth_scope, get_role_name, is_principal_admin)
 from store.serializers import BijouterieMiniSerializer
+from userauths.utils import ensure_non_administrative_account
 
 from .models import Profile, Role
 from .serializers import (ProfileSerializer, ProfileUpdateSerializer,
@@ -50,17 +59,86 @@ MIN_RESEND_INTERVAL = timedelta(minutes=5)
 User = get_user_model()
 
 
+# ============================================================
+# GÉNÉRATION SÉCURISÉE DES TOKENS JWT
+# ============================================================
+
 def get_tokens_for_user(user):
+    """
+    Génère les tokens JWT sécurisés de Rio-Gold.
+
+    STAFF :
+        Administrateur, manager, vendeur,
+        caissier et acheteur.
+
+    PUBLIC :
+        Utilisateur simple.
+
+    Les informations de sécurité administrative
+    sont conservées.
+    """
+
+    if not user or not user.is_active:
+        raise AuthenticationFailed(
+            "Ce compte utilisateur est inaccessible."
+        )
+
+    # ========================================================
+    # 1. IDENTIFIER LE CONTEXTE D'AUTHENTIFICATION
+    # ========================================================
+
+    auth_scope = get_auth_scope(user)
+
+    if auth_scope not in {
+        AUTH_SCOPE_STAFF,
+        AUTH_SCOPE_PUBLIC,
+    }:
+        raise AuthenticationFailed(
+            "Ce compte utilisateur n'est pas autorisé "
+            "à se connecter.",
+            code="account_not_authorized",
+        )
+
+    # ========================================================
+    # 2. SÉCURITÉ ADMINISTRATIVE EXISTANTE
+    # ========================================================
+
+    admin_claims = {}
+
+    if is_administrative_account(user):
+
+        admin_claims = get_admin_session_claims(user)
+
+    # ========================================================
+    # 3. GÉNÉRATION DU REFRESH TOKEN
+    # ========================================================
+
     refresh = RefreshToken.for_user(user)
+
+    # Informations de sécurité administrative.
+    for claim, value in admin_claims.items():
+        refresh[claim] = value
+
+    # Contexte d'authentification.
+    refresh["auth_scope"] = auth_scope
+
+    # ========================================================
+    # 4. GÉNÉRATION DE L'ACCESS TOKEN
+    # ========================================================
+
+    access = refresh.access_token
 
     return {
         "refresh": str(refresh),
-        "access": str(refresh.access_token),
+        "access": str(access),
     }
-
 
 logger = logging.getLogger(__name__)
 User = get_user_model()
+
+# ============================================================
+# PROTECTION DES COMPTES ADMINISTRATIFS
+# ============================================================
 
 MIN_RESEND_INTERVAL = timedelta(minutes=5)
 RESEND_SECONDS = int(MIN_RESEND_INTERVAL.total_seconds())
@@ -70,6 +148,24 @@ GENERIC_RESEND_MESSAGE = (
     "un nouveau lien de confirmation sera envoyé."
 )
 
+def is_email_verification_satisfied(user):
+    """
+    L'administrateur principal peut se connecter
+    sans confirmation de son adresse email.
+
+    Tous les autres utilisateurs doivent avoir
+    une adresse email vérifiée.
+    """
+
+    if not user or not user.is_active:
+        return False
+
+    if is_principal_admin(user):
+        return True
+
+    return bool(
+        getattr(user, "is_email_verified", False)
+    )
 
 # ============================================================
 # HELPERS
@@ -157,20 +253,34 @@ def try_resend_verification(user, request):
 
 
 # ============================================================
-# 1. INSCRIPTION PUBLIQUE
+# 1. INSCRIPTION — ESPACE PUBLIC
 # ============================================================
 
-class UserRegistrationView(APIView):
+class PublicRegistrationView(APIView):
+    """
+    Inscription exclusivement réservée à l'espace Public.
+
+    Création d'un utilisateur simple :
+    - Aucun rôle professionnel.
+    - Aucun privilège administratif.
+    - Compte initialement inactif.
+    - Confirmation email obligatoire.
+    """
+
+    authentication_classes = []
 
     permission_classes = [AllowAny]
+
     throttle_classes = [RegistrationThrottle]
 
     @swagger_auto_schema(
-        operation_summary="Inscription publique",
+        operation_summary="Inscription utilisateur Public",
         operation_description=(
-            "Crée un utilisateur sans rôle staff "
+            "Crée un utilisateur simple dans l'espace Public, "
+            "sans rôle professionnel ni privilège administratif, "
             "et lance la confirmation de son email."
         ),
+        security=[],
         request_body=UserRegistrationSerializer,
         responses={
             201: "Compte créé",
@@ -180,6 +290,10 @@ class UserRegistrationView(APIView):
     )
     def post(self, request, format=None):
 
+        # ====================================================
+        # 1. VALIDATION DES INFORMATIONS
+        # ====================================================
+
         serializer = UserRegistrationSerializer(
             data=request.data,
             context={"request": request},
@@ -187,24 +301,33 @@ class UserRegistrationView(APIView):
 
         serializer.is_valid(raise_exception=True)
 
+        # ====================================================
+        # 2. CRÉATION DU COMPTE PUBLIC
+        # ====================================================
+
         with transaction.atomic():
+
             user = serializer.save(
                 user_role=None,
+                is_staff=False,
+                is_superuser=False,
                 is_email_verified=False,
                 is_active=False,
             )
 
         # Important :
-        # Pour garantir l'envoi après le commit,
-        # cette vue doit être exclue d'une transaction
-        # ATOMIC_REQUESTS englobante.
-        #
-        # Si ATOMIC_REQUESTS est activé, appliquer
-        # non_atomic_requests au dispatch de cette vue.
+        # Si ATOMIC_REQUESTS est activé, cette vue doit
+        # être exclue de la transaction englobante
+        # pour garantir l'envoi après le commit.
+
+        # ====================================================
+        # 3. ENVOI DE L'EMAIL DE CONFIRMATION
+        # ====================================================
 
         email_status = "sent"
 
         try:
+
             send_verification_message(user, request)
 
             User.objects.filter(pk=user.pk).update(
@@ -212,11 +335,17 @@ class UserRegistrationView(APIView):
             )
 
         except Exception:
+
             logger.exception(
                 "Échec de l'email d'inscription user_id=%s",
                 user.pk,
             )
+
             email_status = "failed"
+
+        # ====================================================
+        # 4. MESSAGE DE CONFIRMATION
+        # ====================================================
 
         message = (
             "Inscription réussie. Vérifiez votre email."
@@ -227,6 +356,10 @@ class UserRegistrationView(APIView):
                 "Demandez un nouveau lien."
             )
         )
+
+        # ====================================================
+        # 5. RÉPONSE
+        # ====================================================
 
         return Response(
             {
@@ -243,6 +376,36 @@ class UserRegistrationView(APIView):
                 "email_status": email_status,
             },
             status=status.HTTP_201_CREATED,
+        )
+
+
+# ============================================================
+# ANCIENNE VUE — COMPATIBILITÉ TEMPORAIRE DES URLS
+# ============================================================
+
+class UserRegistrationView(APIView):
+    """
+    Ancien endpoint d'inscription.
+
+    Conservé temporairement pour éviter une erreur
+    d'importation avant la configuration des nouvelles URLs.
+    """
+
+    authentication_classes = []
+
+    permission_classes = [AllowAny]
+
+    def post(self, request, format=None):
+
+        return Response(
+            {
+                "detail": (
+                    "Cet endpoint d'inscription "
+                    "n'est plus disponible."
+                ),
+                "code": "legacy_registration_disabled",
+            },
+            status=status.HTTP_410_GONE,
         )
 
 
@@ -553,15 +716,172 @@ class LoginThrottle(AnonRateThrottle):
 
     scope = "login"
 
+# class UserLoginView(APIView):
+#     permission_classes = [AllowAny]
+#     throttle_classes = [LoginThrottle]
+
+#     @swagger_auto_schema(
+#         operation_summary="Connexion utilisateur",
+#         operation_description=(
+#             "Connexion avec une adresse email, un nom d'utilisateur "
+#             "ou un numéro de téléphone."
+#         ),
+#         request_body=openapi.Schema(
+#             type=openapi.TYPE_OBJECT,
+#             required=["user", "password"],
+#             properties={
+#                 "user": openapi.Schema(
+#                     type=openapi.TYPE_STRING,
+#                     description="Email, nom d'utilisateur ou téléphone",
+#                 ),
+#                 "password": openapi.Schema(
+#                     type=openapi.TYPE_STRING,
+#                     format=openapi.FORMAT_PASSWORD,
+#                     description="Mot de passe",
+#                 ),
+#             },
+#         ),
+#         responses={
+#             200: openapi.Response(description="Connexion réussie"),
+#             400: openapi.Response(description="Données invalides"),
+#             401: openapi.Response(
+#                 description="Identifiants invalides ou compte désactivé"
+#             ),
+#             403: openapi.Response(
+#                 description="Adresse email non vérifiée"
+#             ),
+#             429: openapi.Response(description="Trop de tentatives"),
+#         },
+#     )
+#     def post(self, request, format=None):
+#         serializer = UserLoginSerializer(data=request.data)
+#         serializer.is_valid(raise_exception=True)
+
+#         identifier = (
+#             serializer.validated_data.get("user") or ""
+#         ).strip()
+#         password = serializer.validated_data["password"]
+
+#         user = authenticate(
+#             request=request,
+#             username=identifier,
+#             password=password,
+#         )
+
+#         if user is None:
+#             return Response(
+#                 {
+#                     "errors": {
+#                         "non_field_errors": [
+#                             "Identifiants invalides ou compte désactivé."
+#                         ]
+#                     }
+#                 },
+#                 status=status.HTTP_401_UNAUTHORIZED,
+#             )
+
+#         # Ne jamais connecter un compte inactif.
+#         if not user.is_active:
+#             return Response(
+#                 {
+#                     "errors": {
+#                         "non_field_errors": [
+#                             "Ce compte est désactivé."
+#                         ]
+#                     }
+#                 },
+#                 status=status.HTTP_401_UNAUTHORIZED,
+#             )
+
+#         # Vérifier la confirmation de l'email.
+#         if not is_email_verification_satisfied(user):
+#             return Response(
+#                 {
+#                     "message": (
+#                         "Votre adresse email n'a pas encore été confirmée."
+#                     )
+#                 },
+#                 status=status.HTTP_403_FORBIDDEN,
+#             )
+
+#         # Générer les tokens uniquement après validation.
+#         tokens = get_tokens_for_user(user)
+
+#         # Identifier le rôle effectif.
+#         role = get_role_name(user)
+
+#         # Récupérer les bijouteries accessibles.
+#         bijouteries = get_user_bijouteries(user)
+#         bijouteries_data = BijouterieMiniSerializer(
+#             bijouteries,
+#             many=True,
+#         ).data
+
+#         bijouterie_unique = (
+#             bijouteries_data[0]
+#             if len(bijouteries_data) == 1
+#             else None
+#         )
+
+#         update_last_login(None, user)
+
+#         return Response(
+#             {
+#                 "refresh": tokens["refresh"],
+#                 "access": tokens["access"],
+#                 "user": {
+#                     "id": user.pk,
+#                     "email": user.email,
+#                     "username": user.username,
+#                     "telephone": getattr(user, "telephone", None),
+#                     "role": role,
+#                     "is_active": user.is_active,
+#                     "is_email_verified": user.is_email_verified,
+#                 },
+#                 "bijouteries": bijouteries_data,
+#                 "bijouterie_unique": bijouterie_unique,
+#                 "multiple_bijouteries": (
+#                     len(bijouteries_data) > 1
+#                 ),
+#                 "message": "Connexion réussie",
+#             },
+#             status=status.HTTP_200_OK,
+#         )
+
+
+# ============================================================
+# CONNEXION COMMUNE SÉCURISÉE
+# ============================================================
+
 class UserLoginView(APIView):
+    """
+    Classe de base pour les connexions Rio-Gold.
+
+    Cette classe ne permet pas une connexion directe
+    sans contexte d'authentification défini par le serveur.
+
+    STAFF :
+        Administrateur, manager, vendeur,
+        caissier et acheteur.
+
+    PUBLIC :
+        Utilisateur simple.
+    """
+
+    authentication_classes = []
     permission_classes = [AllowAny]
     throttle_classes = [LoginThrottle]
 
+    expected_auth_scope = None
+
     @swagger_auto_schema(
+        security=[],
         operation_summary="Connexion utilisateur",
         operation_description=(
-            "Connexion avec une adresse email, un nom d'utilisateur "
-            "ou un numéro de téléphone."
+            "Connexion sécurisée avec une adresse email, "
+            "un nom d'utilisateur ou un numéro de téléphone. "
+            "Le contexte d'authentification est imposé "
+            "par le serveur."
         ),
         request_body=openapi.Schema(
             type=openapi.TYPE_OBJECT,
@@ -569,7 +889,9 @@ class UserLoginView(APIView):
             properties={
                 "user": openapi.Schema(
                     type=openapi.TYPE_STRING,
-                    description="Email, nom d'utilisateur ou téléphone",
+                    description=(
+                        "Email, nom d'utilisateur ou téléphone"
+                    ),
                 ),
                 "password": openapi.Schema(
                     type=openapi.TYPE_STRING,
@@ -579,25 +901,73 @@ class UserLoginView(APIView):
             },
         ),
         responses={
-            200: openapi.Response(description="Connexion réussie"),
-            400: openapi.Response(description="Données invalides"),
+            200: openapi.Response(
+                description="Connexion réussie"
+            ),
+            400: openapi.Response(
+                description="Données invalides"
+            ),
             401: openapi.Response(
-                description="Identifiants invalides ou compte désactivé"
+                description=(
+                    "Identifiants invalides "
+                    "ou compte désactivé"
+                )
             ),
             403: openapi.Response(
-                description="Adresse email non vérifiée"
+                description=(
+                    "Compte non autorisé dans cet espace "
+                    "ou adresse email non vérifiée"
+                )
             ),
-            429: openapi.Response(description="Trop de tentatives"),
+            429: openapi.Response(
+                description="Trop de tentatives"
+            ),
         },
     )
     def post(self, request, format=None):
-        serializer = UserLoginSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
+
+        # ====================================================
+        # 1. VÉRIFIER LE CONTEXTE IMPOSÉ PAR LE SERVEUR
+        # ====================================================
+
+        expected_scope = self.expected_auth_scope
+
+        if expected_scope not in {
+            AUTH_SCOPE_STAFF,
+            AUTH_SCOPE_PUBLIC,
+        }:
+            return Response(
+                {
+                    "detail": (
+                        "Ce point de connexion "
+                        "n'est pas autorisé."
+                    ),
+                    "code": "invalid_login_scope",
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # ====================================================
+        # 2. VALIDATION DES DONNÉES
+        # ====================================================
+
+        serializer = UserLoginSerializer(
+            data=request.data,
+        )
+
+        serializer.is_valid(
+            raise_exception=True,
+        )
 
         identifier = (
             serializer.validated_data.get("user") or ""
         ).strip()
+
         password = serializer.validated_data["password"]
+
+        # ====================================================
+        # 3. AUTHENTIFICATION DES IDENTIFIANTS
+        # ====================================================
 
         user = authenticate(
             request=request,
@@ -610,14 +980,18 @@ class UserLoginView(APIView):
                 {
                     "errors": {
                         "non_field_errors": [
-                            "Identifiants invalides ou compte désactivé."
+                            "Identifiants invalides "
+                            "ou compte désactivé."
                         ]
                     }
                 },
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 
-        # Ne jamais connecter un compte inactif.
+        # ====================================================
+        # 4. VÉRIFIER L'ACTIVATION DU COMPTE
+        # ====================================================
+
         if not user.is_active:
             return Response(
                 {
@@ -630,25 +1004,76 @@ class UserLoginView(APIView):
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 
-        # Vérifier la confirmation de l'email.
-        if not getattr(user, "is_email_verified", False):
+        # ====================================================
+        # 5. IDENTIFIER LE CONTEXTE RÉEL DU COMPTE
+        # ====================================================
+
+        current_scope = get_auth_scope(user)
+
+        if current_scope not in {
+            AUTH_SCOPE_STAFF,
+            AUTH_SCOPE_PUBLIC,
+        }:
+            return Response(
+                {
+                    "detail": (
+                        "Ce compte utilisateur "
+                        "n'est pas autorisé à se connecter."
+                    ),
+                    "code": "account_not_authorized",
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # ====================================================
+        # 6. INTERDIRE LES CONNEXIONS CROISÉES
+        # ====================================================
+
+        if current_scope != expected_scope:
+            return Response(
+                {
+                    "detail": (
+                        "Ce compte n'est pas autorisé "
+                        "à se connecter dans cet espace."
+                    ),
+                    "code": "auth_scope_mismatch",
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # ====================================================
+        # 7. VÉRIFIER LA CONFIRMATION DE L'EMAIL
+        # ====================================================
+
+        if not is_email_verification_satisfied(user):
             return Response(
                 {
                     "message": (
-                        "Votre adresse email n'a pas encore été confirmée."
+                        "Votre adresse email "
+                        "n'a pas encore été confirmée."
                     )
                 },
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        # Générer les tokens uniquement après validation.
+        # ====================================================
+        # 8. GÉNÉRATION SÉCURISÉE DES JWT
+        # ====================================================
+
         tokens = get_tokens_for_user(user)
 
-        # Identifier le rôle effectif.
+        # ====================================================
+        # 9. IDENTIFIER LE RÔLE EFFECTIF
+        # ====================================================
+
         role = get_role_name(user)
 
-        # Récupérer les bijouteries accessibles.
+        # ====================================================
+        # 10. BIJOUTERIES ACCESSIBLES
+        # ====================================================
+
         bijouteries = get_user_bijouteries(user)
+
         bijouteries_data = BijouterieMiniSerializer(
             bijouteries,
             many=True,
@@ -660,7 +1085,15 @@ class UserLoginView(APIView):
             else None
         )
 
+        # ====================================================
+        # 11. DERNIÈRE CONNEXION
+        # ====================================================
+
         update_last_login(None, user)
+
+        # ====================================================
+        # 12. RÉPONSE
+        # ====================================================
 
         return Response(
             {
@@ -670,10 +1103,16 @@ class UserLoginView(APIView):
                     "id": user.pk,
                     "email": user.email,
                     "username": user.username,
-                    "telephone": getattr(user, "telephone", None),
+                    "telephone": getattr(
+                        user,
+                        "telephone",
+                        None,
+                    ),
                     "role": role,
                     "is_active": user.is_active,
-                    "is_email_verified": user.is_email_verified,
+                    "is_email_verified": (
+                        user.is_email_verified
+                    ),
                 },
                 "bijouteries": bijouteries_data,
                 "bijouterie_unique": bijouterie_unique,
@@ -686,23 +1125,92 @@ class UserLoginView(APIView):
         )
 
 
+# ============================================================
+# CONNEXION STAFF
+# ============================================================
+
+class StaffLoginView(UserLoginView):
+    """
+    Connexion réservée à l'espace professionnel.
+
+    Administrateur principal et secondaire,
+    manager, vendeur, caissier et acheteur.
+    """
+
+    expected_auth_scope = AUTH_SCOPE_STAFF
+
+
+# ============================================================
+# CONNEXION PUBLIC
+# ============================================================
+
+class PublicLoginView(UserLoginView):
+    """
+    Connexion réservée aux utilisateurs simples
+    de l'application publique Rio-Gold.
+
+    Aucun compte professionnel n'est autorisé
+    à utiliser cette connexion.
+    """
+
+    expected_auth_scope = AUTH_SCOPE_PUBLIC
+
+
+# ============================================================
+# RENOUVELLEMENT JWT — STAFF
+# ============================================================
+
+class StaffTokenRefreshView(TokenRefreshView):
+    """
+    Renouvellement des JWT de l'espace professionnel.
+    """
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    serializer_class = StaffTokenRefreshSerializer
+
+# ============================================================
+# RENOUVELLEMENT JWT — PUBLIC
+# ============================================================
+
+class PublicTokenRefreshView(TokenRefreshView):
+    """
+    Renouvellement des JWT de l'espace client.
+    """
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    serializer_class = PublicTokenRefreshSerializer
+
+
+# ============================================================
+# DÉCONNEXION COMMUNE SÉCURISÉE
+# ============================================================
+
 class UserLogoutView(APIView):
     """
-    Déconnexion sécurisée d'un utilisateur.
+    Classe commune de déconnexion sécurisée.
 
-    - Authentification obligatoire.
-    - Refresh token obligatoire.
-    - Vérification du propriétaire du token.
-    - Blacklist du refresh token.
+    Vérifie :
+    - L'authentification de l'utilisateur.
+    - Le contexte d'authentification.
+    - Le propriétaire du refresh token.
+    - Le contexte du refresh token.
+    - La mise en blacklist du refresh token.
     """
 
     permission_classes = [IsAuthenticated]
 
+    expected_auth_scope = None
+
     @swagger_auto_schema(
         operation_summary="Déconnexion utilisateur",
         operation_description=(
-            "Déconnecte l'utilisateur connecté en ajoutant "
-            "son refresh token à la blacklist."
+            "Déconnecte l'utilisateur en ajoutant "
+            "son refresh token à la blacklist, "
+            "dans son espace d'authentification."
         ),
         request_body=openapi.Schema(
             type=openapi.TYPE_OBJECT,
@@ -724,12 +1232,44 @@ class UserLogoutView(APIView):
             401: openapi.Response(
                 description="Utilisateur non authentifié"
             ),
+            403: openapi.Response(
+                description="Contexte d'authentification non autorisé"
+            ),
         },
     )
     def post(self, request):
+
+        # ====================================================
+        # 1. VÉRIFIER LE CONTEXTE ATTENDU
+        # ====================================================
+
+        expected_scope = self.expected_auth_scope
+
+        if expected_scope not in {
+            AUTH_SCOPE_STAFF,
+            AUTH_SCOPE_PUBLIC,
+        }:
+            return Response(
+                {
+                    "detail": (
+                        "Ce point de déconnexion "
+                        "n'est pas autorisé."
+                    ),
+                    "code": "invalid_logout_scope",
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # ====================================================
+        # 2. VÉRIFIER LE REFRESH TOKEN TRANSMIS
+        # ====================================================
+
         refresh_token = request.data.get("refresh")
 
-        if not isinstance(refresh_token, str) or not refresh_token.strip():
+        if (
+            not isinstance(refresh_token, str)
+            or not refresh_token.strip()
+        ):
             return Response(
                 {
                     "error": "Le refresh token est requis."
@@ -740,9 +1280,13 @@ class UserLogoutView(APIView):
         refresh_token = refresh_token.strip()
 
         try:
+
             token = RefreshToken(refresh_token)
 
-            # Vérifier le propriétaire du refresh token.
+            # ================================================
+            # 3. VÉRIFIER LE PROPRIÉTAIRE DU REFRESH TOKEN
+            # ================================================
+
             token_user_id = token.get(
                 jwt_settings.USER_ID_CLAIM
             )
@@ -766,7 +1310,28 @@ class UserLogoutView(APIView):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
-            # Invalider le refresh token.
+            # ================================================
+            # 4. VÉRIFIER LE CONTEXTE DU REFRESH TOKEN
+            # ================================================
+
+            token_scope = token.get("auth_scope")
+
+            if token_scope != expected_scope:
+                return Response(
+                    {
+                        "error": (
+                            "Ce refresh token ne correspond pas "
+                            "à cet espace d'authentification."
+                        ),
+                        "code": "auth_scope_mismatch",
+                    },
+                    status=status.HTTP_403_FORBIDDEN,
+                )
+
+            # ================================================
+            # 5. INVALIDER LE REFRESH TOKEN
+            # ================================================
+
             token.blacklist()
 
         except TokenError:
@@ -780,12 +1345,50 @@ class UserLogoutView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # ====================================================
+        # 6. CONFIRMATION DE LA DÉCONNEXION
+        # ====================================================
+
         return Response(
             {
                 "message": "Déconnexion réussie ✅"
             },
             status=status.HTTP_200_OK,
         )
+
+
+# ============================================================
+# DÉCONNEXION STAFF
+# ============================================================
+
+class StaffLogoutView(UserLogoutView):
+    """
+    Déconnexion réservée à l'espace professionnel.
+    """
+
+    permission_classes = [
+        IsStaffAuthenticated,
+    ]
+
+    expected_auth_scope = AUTH_SCOPE_STAFF
+
+
+# ============================================================
+# DÉCONNEXION PUBLIC
+# ============================================================
+
+class PublicLogoutView(UserLogoutView):
+    """
+    Déconnexion réservée à l'espace client.
+    """
+
+    permission_classes = [
+        IsPublicAuthenticated,
+    ]
+
+    expected_auth_scope = AUTH_SCOPE_PUBLIC
+
+
 class ValidateTokenView(APIView):
     """
     Vérifie l'authentification JWT de l'utilisateur.
@@ -799,6 +1402,7 @@ class ValidateTokenView(APIView):
 
     renderer_classes = [UserRenderer]
     permission_classes = [IsAuthenticated]
+    expected_auth_scope = None
 
     @swagger_auto_schema(
         operation_summary="Vérifier le token JWT",
@@ -820,6 +1424,27 @@ class ValidateTokenView(APIView):
     )
     def get(self, request):
         user = request.user
+        
+                # ====================================================
+        # VÉRIFIER LE CONTEXTE D'AUTHENTIFICATION
+        # ====================================================
+
+        expected_scope = self.expected_auth_scope
+
+        if expected_scope not in {
+            AUTH_SCOPE_STAFF,
+            AUTH_SCOPE_PUBLIC,
+        }:
+            return Response(
+                {
+                    "detail": (
+                        "Ce point de validation "
+                        "n'est pas autorisé."
+                    ),
+                    "code": "invalid_validation_scope",
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
 
         if not user.is_active:
             return Response(
@@ -829,7 +1454,7 @@ class ValidateTokenView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        if not getattr(user, "is_email_verified", False):
+        if not is_email_verification_satisfied(user):
             return Response(
                 {
                     "detail": "Adresse email non vérifiée."
@@ -847,6 +1472,44 @@ class ValidateTokenView(APIView):
             },
             status=status.HTTP_200_OK,
         )
+
+
+# ============================================================
+# VALIDATION JWT — STAFF
+# ============================================================
+
+class StaffValidateTokenView(ValidateTokenView):
+    """
+    Validation des JWT de l'espace professionnel.
+
+    Seuls les utilisateurs professionnels disposant
+    d'un AccessToken staff valide sont autorisés.
+    """
+
+    permission_classes = [
+        IsStaffAuthenticated,
+    ]
+
+    expected_auth_scope = AUTH_SCOPE_STAFF
+
+
+# ============================================================
+# VALIDATION JWT — PUBLIC
+# ============================================================
+
+class PublicValidateTokenView(ValidateTokenView):
+    """
+    Validation des JWT de l'espace client.
+
+    Seuls les utilisateurs simples disposant
+    d'un AccessToken public valide sont autorisés.
+    """
+
+    permission_classes = [
+        IsPublicAuthenticated,
+    ]
+
+    expected_auth_scope = AUTH_SCOPE_PUBLIC
 
 
 class UserDetailUpdateView(APIView):
@@ -875,7 +1538,7 @@ class UserDetailUpdateView(APIView):
     renderer_classes = [UserRenderer]
 
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         IsAdminOrManager,
     ]
 
@@ -1176,7 +1839,7 @@ class UsersView(APIView):
     renderer_classes = [UserRenderer]
 
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         IsAdminOrManager,
     ]
 
@@ -1456,7 +2119,7 @@ class ListRolesAPIView(APIView):
     renderer_classes = [UserRenderer]
 
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         IsAdminOrManager,
     ]
 
@@ -1525,7 +2188,7 @@ class CreateRoleAPIView(APIView):
     renderer_classes = [UserRenderer]
 
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         IsAdmin,
     ]
 
@@ -1609,7 +2272,7 @@ class CreateRoleAPIView(APIView):
 class GetOneRoleAPIView(APIView):
     renderer_classes = [UserRenderer]
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         IsAdminOrManager,
     ]
 
@@ -1645,7 +2308,7 @@ class GetOneRoleAPIView(APIView):
 class UpdateRoleAPIView(APIView):
     renderer_classes = [UserRenderer]
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         IsAdmin,
     ]
 
@@ -1772,7 +2435,7 @@ class UpdateRoleAPIView(APIView):
 class DeleteRoleAPIView(APIView):
     renderer_classes = [UserRenderer]
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         IsAdmin,
     ]
 
@@ -1860,6 +2523,8 @@ class ProfileView(APIView):
         "buyer": "staff_buyer_profile",
     }
 
+    expected_auth_scope = None
+    
     # ============================================================
     # PROFIL PERSONNEL
     # ============================================================
@@ -1882,6 +2547,39 @@ class ProfileView(APIView):
     # PROFIL STAFF
     # ============================================================
 
+    
+    def check_permissions(self, request):
+        """
+        Interdit l'utilisation directe de la vue commune
+        et vérifie le contexte d'authentification attendu.
+        """
+
+        super().check_permissions(request)
+
+        expected_scope = self.expected_auth_scope
+
+        if expected_scope not in {
+            AUTH_SCOPE_STAFF,
+            AUTH_SCOPE_PUBLIC,
+        }:
+            raise PermissionDenied(
+                detail=(
+                    "Ce point d'accès au profil "
+                    "n'est pas autorisé."
+                ),
+                code="invalid_profile_scope",
+            )
+
+        if get_auth_scope(request.user) != expected_scope:
+            raise PermissionDenied(
+                detail=(
+                    "Ce profil ne correspond pas "
+                    "à cet espace d'authentification."
+                ),
+                code="auth_scope_mismatch",
+            )
+    
+    
     def get_staff_data(self, user, role):
         """
         Retourne uniquement :
@@ -2061,6 +2759,40 @@ class ProfileView(APIView):
         )
 
 
+# ============================================================
+# PROFIL UTILISATEUR — STAFF
+# ============================================================
+
+class StaffProfileView(ProfileView):
+    """
+    Consultation et modification du profil personnel
+    d'un utilisateur professionnel.
+    """
+
+    permission_classes = [
+        IsStaffAuthenticated,
+    ]
+
+    expected_auth_scope = AUTH_SCOPE_STAFF
+
+
+# ============================================================
+# PROFIL UTILISATEUR — PUBLIC
+# ============================================================
+
+class PublicProfileView(ProfileView):
+    """
+    Consultation et modification du profil personnel
+    d'un utilisateur de l'espace client.
+    """
+
+    permission_classes = [
+        IsPublicAuthenticated,
+    ]
+
+    expected_auth_scope = AUTH_SCOPE_PUBLIC
+
+
 class ProfileDetailAdminView(APIView):
     """
     Consultation du profil personnel d'un utilisateur.
@@ -2079,7 +2811,7 @@ class ProfileDetailAdminView(APIView):
     renderer_classes = [UserRenderer]
 
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         IsAdminOrManager,
     ]
 

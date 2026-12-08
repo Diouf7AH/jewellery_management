@@ -17,7 +17,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from backend.permissions import IsAdminOrManager
+from backend.permissions import IsAdminOrManager, IsStaffAuthenticated
 from backend.roles import (ROLE_ADMIN, ROLE_BUYER, ROLE_CASHIER, ROLE_MANAGER,
                            ROLE_VENDOR, get_role_name)
 from purchase.models import Achat, Lot
@@ -67,7 +67,10 @@ class CreateStaffView(APIView):
     - La désactivation se fait ensuite via UpdateStaffView.
     """
 
-    permission_classes = [IsAdminOrManager]
+    permission_classes = [
+        IsStaffAuthenticated,
+        IsAdminOrManager,
+    ]
 
     @swagger_auto_schema(
         operation_id="createStaff",
@@ -276,7 +279,10 @@ class UpdateStaffView(APIView):
     - raison_desactivation est obligatoire si verifie=False.
     """
 
-    permission_classes = [IsAdminOrManager]
+    permission_classes = [
+        IsStaffAuthenticated,
+        IsAdminOrManager,
+    ]
 
     @swagger_auto_schema(
         operation_id="updateStaff",
@@ -527,7 +533,10 @@ class ListStaffView(APIView):
     - vendor
     - cashier
     """
-    permission_classes = [IsAdminOrManager]
+    permission_classes = [
+        IsStaffAuthenticated,
+        IsAdminOrManager,
+    ]
 
     @swagger_auto_schema(
         operation_id="listStaff",
@@ -810,7 +819,10 @@ class StaffDetailView(APIView):
     - admin   : peut voir manager, vendor, cashier
     - manager : peut voir seulement vendor et cashier de ses bijouteries
     """
-    permission_classes = [IsAdminOrManager]
+    permission_classes = [
+        IsStaffAuthenticated,
+        IsAdminOrManager,
+    ]
 
     MODEL_MAP = {
         ROLE_MANAGER: Manager,
@@ -1027,7 +1039,10 @@ class StaffDashboardView(APIView):
     - Manager : voit les staff rattachés à ses bijouteries.
     """
 
-    permission_classes = [IsAdminOrManager]
+    permission_classes = [
+        IsStaffAuthenticated,
+        IsAdminOrManager,
+    ]
 
     @swagger_auto_schema(
         operation_id="staffDashboard",
@@ -1483,7 +1498,9 @@ class ManagerDashboardView(APIView):
     - Historique mensuel et annuel.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [
+        IsStaffAuthenticated,
+    ]
     http_method_names = ["get", "options"]
 
     ZERO = Decimal("0.00")
@@ -2177,7 +2194,9 @@ class CashierDashboardView(APIView):
     - historique annuel dynamique à partir de 2026.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [
+        IsStaffAuthenticated,
+    ]
     http_method_names = ["get"]
 
     # ============================================================

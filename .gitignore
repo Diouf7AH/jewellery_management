@@ -1,29 +1,106 @@
-# Virtualenv
+# ============================================================
+# 1. ENVIRONNEMENTS VIRTUELS
+# ============================================================
+
 env/
 venv/
-**/env/
-**/venv/
+.venv/
+ENV/
 
-# Python
+
+# ============================================================
+# 2. PYTHON
+# ============================================================
+
 __pycache__/
 *.pyc
 *.pyo
 *.pyd
 *.sqlite3
+.pytest_cache/
+.coverage
+htmlcov/
 
-# IDE
+
+# ============================================================
+# 3. IDE / EDITEURS
+# ============================================================
+
 .vscode/
 .idea/
 
-staticfiles/
-# Environment / secrets
+
+# ============================================================
+# 4. VARIABLES D'ENVIRONNEMENT ET SECRETS
+# ============================================================
+
 .env
 .env.*
 !.env.example
 
-# User generated files
+*.pem
+*.key
+
+
+# ============================================================
+# 5. DJANGO — FICHIERS STATIQUES GENERES
+# ============================================================
+
+staticfiles/
+
+
+# ============================================================
+# 6. FICHIERS UTILISATEURS
+# ============================================================
+
 media/
 
-# Backups
+
+# ============================================================
+# 7. SAUVEGARDES
+# ============================================================
+
+backups/
 *.backup
 *.bak
+*.sql
+*.sql.gz
+*.dump
+
+
+# ============================================================
+# 8. JOURNAUX
+# ============================================================
+
+logs/
+*.log
+
+
+# ============================================================
+# 9. SYSTEME D'EXPLOITATION
+# ============================================================
+
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+
+# ============================================================
+# RIO-GOLD - FICHIERS TEMPORAIRES DE DIAGNOSTIC
+# ============================================================
+
+/verification_*.txt
+/correction_*.txt
+/diagnostic_*.txt
+/erreur_*.txt
+/erreurs_*.txt
+/integration_*.txt
+
+/compte_depot_integration.txt
+/finalisation_facture_pdf.txt
+/modeles_factories.txt
+/resultat_tests.txt
+/serializers_sale.txt
+
+# Schéma Swagger temporaire
+/swagger_verification.json

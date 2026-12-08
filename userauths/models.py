@@ -216,18 +216,26 @@ class User(AbstractUser):
 
         return self.role_name == ROLE_BUYER
 
+    # @property
+    # def is_customer(self):
+    #     """
+    #     Utilisateur public sans rôle administratif ou staff.
+    #     """
+
+    #     return (
+    #         self.is_active
+    #         and not self.is_superuser
+    #         and self.role_name is None
+    #     )
     @property
     def is_customer(self):
         """
-        Utilisateur public sans rôle administratif ou staff.
+        Utilisateur simple sans rôle administratif
+        ni profil professionnel.
         """
+        from backend.roles import is_simple_user
 
-        return (
-            self.is_active
-            and not self.is_superuser
-            and self.role_name is None
-        )
-
+        return is_simple_user(self)
     # ========================================================
     # Slug
     # ========================================================

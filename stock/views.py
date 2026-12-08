@@ -14,7 +14,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from backend.permissions import IsAdminOrManager
+from backend.permissions import IsAdminOrManager, IsStaffAuthenticated
 from backend.query_scopes import BijouterieScopedQuerysetMixin
 from backend.roles import ROLE_MANAGER, get_role_name
 from stock.models import Stock
@@ -43,7 +43,7 @@ class MagasinProduitDisponibleListView(
     """
 
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         IsAdminOrManager,
     ]
 
@@ -169,7 +169,7 @@ class BijouterieToVendorAssignmentView(APIView):
     """
 
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         IsAdminOrManager,
     ]
 

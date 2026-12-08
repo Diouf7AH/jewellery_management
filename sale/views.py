@@ -11,7 +11,6 @@ from django.core.paginator import EmptyPage, Paginator
 from django.db.models import (DecimalField, Exists, F, OuterRef, Prefetch, Q,
                               Subquery, Sum, Value, prefetch_related_objects)
 from django.db.models.functions import Coalesce
-from django.shortcuts import get_object_or_404
 from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import generics, status
@@ -27,11 +26,14 @@ from backend.bijouteries import (get_user_bijouteries,
 from backend.pagination import OperationPaiementPagination
 from backend.permissions import (ALLOWED_PAYMENT_ROLES, CanCreateSale,
                                  CanProcessInvoicePayment,
-                                 CanViewPaymentOperations)
+                                 CanViewPaymentOperations,
+                                 IsStaffAuthenticated)
 from backend.roles import (ROLE_ADMIN, ROLE_CASHIER, ROLE_MANAGER, ROLE_VENDOR,
                            get_role_name)
+from backend.swagger_auto_schema import PDFSwaggerAutoSchema
 from sale.models import Facture, PaiementLigne, Vente, VenteAutre, VenteProduit
-from sale.serializers import OperationAPayerSerializer
+from sale.serializers import (OperationAPayerSerializer,
+                              VenteCreateResponseSerializer)
 from sale.services.paiement_service import effectuer_paiement_vente
 from staff.models import Manager
 from store.models import Bijouterie
@@ -331,7 +333,10 @@ class VenteProduitCreateView(APIView):
     - Consommation du stock après paiement intégral.
     """
 
-    permission_classes = [CanCreateSale]
+    permission_classes = [
+        IsStaffAuthenticated,
+        CanCreateSale,
+    ]
     http_method_names = ["post", "options"]
 
     # ========================================================
@@ -601,13 +606,20 @@ class VenteProduitCreateView(APIView):
         request_body=VenteCreateInSerializer,
         responses={
             201: openapi.Response(
-                description="Vente créée avec proforma"
+                description="Vente créée avec proforma.",
+                schema=VenteCreateResponseSerializer,
             ),
+
             400: openapi.Response(
-                description="Erreur de validation"
+                description="Erreur de validation.",
             ),
+
+            401: openapi.Response(
+                description="Authentification obligatoire.",
+            ),
+
             403: openapi.Response(
-                description="Accès refusé"
+                description="Accès refusé.",
             ),
         },
         tags=["Ventes"],
@@ -1009,7 +1021,10 @@ class PrestationCreateAPIView(APIView):
     reste responsable des règles métier.
     """
 
-    permission_classes = [CanCreateSale]
+    permission_classes = [
+        IsStaffAuthenticated,
+        CanCreateSale,
+    ]
     http_method_names = ["post", "options"]
 
     @swagger_auto_schema(
@@ -1241,7 +1256,7 @@ class PrestationListAPIView(generics.ListAPIView):
     """
 
     serializer_class = PrestationListSerializer
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
     http_method_names = ["get", "head", "options"]
 
     # ========================================================
@@ -1746,7 +1761,7 @@ class PaiementPrestationAPIView(APIView):
     - Aucun mouvement de stock.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
     http_method_names = ["post", "options"]
 
     # ====================================================
@@ -2185,7 +2200,7 @@ class VenteListAPIView(APIView):
     - Buyer : interdit.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     http_method_names = ["get", "head", "options"]
 
@@ -2894,7 +2909,7 @@ class ListFacturesAPayerView(APIView):
     - page_size
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     DEFAULT_PAGE_SIZE = 20
     MAX_PAGE_SIZE = 100
@@ -3347,7 +3362,7 @@ class ListFacturePayeesView(APIView):
     - page_size
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     DEFAULT_PAGE_SIZE = 25
     MAX_PAGE_SIZE = 100
@@ -3879,7 +3894,7 @@ class ListOperationsAPayerView(APIView):
     """
 
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         CanViewPaymentOperations,
     ]
 
@@ -4916,7 +4931,7 @@ class ListOperationsPayeesView(APIView):
     """
 
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         CanViewPaymentOperations,
     ]
 
@@ -5861,7 +5876,7 @@ class PaiementFactureMultiModeView(APIView):
     """
 
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         CanProcessInvoicePayment,
     ]
 
@@ -5915,11 +5930,19 @@ class PaiementFactureMultiModeView(APIView):
         request_body=PaiementMultiModeSerializer,
 
         responses={
-            201: PaiementFactureMultiModeResponseSerializer,
-            400: "Données invalides ou paiement impossible.",
+            201: openapi.Response(
+                description=(
+                    "Paiement effectué avec succès."
+                ),
+                schema=(
+                    PaiementFactureMultiModeResponseSerializer
+                ),
+            ),
+            400: (
+                "Données invalides, facture introuvable "
+                "ou paiement impossible."),
             401: "Authentification obligatoire.",
             403: "Accès refusé.",
-            404: "Ressource introuvable.",
         },
 
         tags=["Gestion des paiements"],
@@ -6164,6 +6187,8 @@ class PaiementFactureMultiModeView(APIView):
         # ====================================================
 
         reponse = {
+            
+            "status": "success",
 
             "message": (
                 "Paiement effectué avec succès."
@@ -6255,10 +6280,7 @@ class PaiementFactureMultiModeView(APIView):
         )
 
         response = Response(
-            {
-                "status": "success",
-                **response_serializer.data,
-            },
+            response_serializer.data,
             status=status.HTTP_201_CREATED,
         )
 
@@ -6627,7 +6649,7 @@ class TicketProforma58mmView(APIView):
     ni la facture, ni les stocks.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
     http_method_names = ["get", "head", "options"]
 
     @staticmethod
@@ -7105,7 +7127,7 @@ class TicketPaiement80mmESCPosView(APIView):
     utilisent le reçu de paiement direct, sans facture.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     @swagger_auto_schema(
         operation_summary=(
@@ -7127,13 +7149,15 @@ class TicketPaiement80mmESCPosView(APIView):
         ),
         manual_parameters=[
             openapi.Parameter(
-                name="numero_facture",
-                in_=openapi.IN_PATH,
-                description="Numéro de la facture.",
-                type=openapi.TYPE_STRING,
-                required=True,
-                example="FAC-20260509-0001",
+            name="numero_facture",
+            in_=openapi.IN_PATH,
+            description=(
+                "Numéro de la facture. "
+                "Exemple : FAC-20260509-0001."
             ),
+            required=True,
+            type=openapi.TYPE_STRING,
+        ),
             openapi.Parameter(
                 name="debug",
                 in_=openapi.IN_QUERY,
@@ -7143,7 +7167,7 @@ class TicketPaiement80mmESCPosView(APIView):
                 ),
                 type=openapi.TYPE_STRING,
                 required=False,
-                example="1",
+                x_example="1",
             ),
         ],
         responses={
@@ -7517,350 +7541,6 @@ class TicketPaiement80mmESCPosView(APIView):
         return response
     
 
-# class FactureA5PortraitView(APIView):
-#     """
-#     Téléchargement d'une facture PDF A5 portrait.
-
-#     Format :
-#     - A5 portrait : 148 x 210 mm.
-
-#     Règles métier Rio-Gold :
-#     - Bijoux uniquement : autorisé.
-#     - Bijoux + prestations : autorisé.
-#     - Prestations uniquement : interdit.
-#     - Facture proforma : autorisée.
-#     - Facture définitive : autorisée.
-
-#     Les montants sont fournis par :
-#     build_facture_pdf_data(facture).
-
-#     Cette vue ne modifie aucune donnée métier :
-#     - Aucun paiement.
-#     - Aucun mouvement de stock.
-#     - Aucune modification de facture.
-#     """
-
-#     permission_classes = [IsAuthenticated]
-
-#     @swagger_auto_schema(
-#         operation_summary=(
-#             "Télécharger une facture PDF A5 portrait"
-#         ),
-#         operation_description="""
-# Télécharge une facture au format PDF A5 portrait.
-
-# Règles métier :
-
-# - Bijoux uniquement : autorisé.
-# - Bijoux + prestations : autorisé.
-# - Prestations uniquement : interdit.
-# - Facture proforma : autorisée.
-# - Facture définitive : autorisée.
-# - L'utilisateur doit avoir accès à la facture.
-
-# Les montants sont calculés par build_facture_pdf_data.
-
-# Aucune modification financière ou de stock.
-#         """,
-#         responses={
-#             200: openapi.Response(
-#                 description=(
-#                     "Facture PDF A5 portrait générée avec succès."
-#                 )
-#             ),
-#             400: "Facture ou vente non éligible.",
-#             403: "Accès refusé.",
-#             404: "Facture introuvable.",
-#             500: "Erreur lors de la génération PDF.",
-#         },
-#         tags=["Gestion des factures"],
-#     )
-#     def get(
-#         self,
-#         request,
-#         numero_facture: str,
-#     ):
-
-#         # =====================================================
-#         # 1. RECHERCHE DE LA FACTURE
-#         # =====================================================
-
-#         facture = (
-#             Facture.objects
-#             .select_related(
-#                 "vente",
-#                 "vente__client",
-#                 "vente__vendor",
-#                 "vente__vendor__user",
-#                 "bijouterie",
-#             )
-#             .prefetch_related(
-#                 # ---------------------------------------------
-#                 # Bijoux
-#                 # ---------------------------------------------
-#                 "vente__lignes",
-
-#                 # ProduitLine : source de vérité
-#                 "vente__lignes__produit_line",
-#                 "vente__lignes__produit_line__lot",
-
-#                 # Produit associé à ProduitLine
-#                 "vente__lignes__produit_line__produit",
-#                 "vente__lignes__produit_line__produit__purete",
-#                 "vente__lignes__produit_line__produit__marque",
-#                 "vente__lignes__produit_line__produit__categorie",
-#                 "vente__lignes__produit_line__produit__modele",
-
-#                 # ---------------------------------------------
-#                 # Prestations
-#                 # ---------------------------------------------
-#                 "vente__autres",
-
-#                 # ---------------------------------------------
-#                 # Paiements
-#                 # ---------------------------------------------
-#                 "paiements",
-#                 "paiements__lignes",
-#                 "paiements__lignes__mode_paiement",
-#             )
-#             .filter(
-#                 numero_facture__iexact=numero_facture,
-#             )
-#             .first()
-#         )
-
-#         # =====================================================
-#         # 2. FACTURE INTROUVABLE
-#         # =====================================================
-
-#         if facture is None:
-#             return error_response(
-#                 code="FACTURE_NOT_FOUND",
-#                 message=(
-#                     f"Facture introuvable : "
-#                     f"{numero_facture}."
-#                 ),
-#                 status_code=status.HTTP_404_NOT_FOUND,
-#             )
-
-#         # =====================================================
-#         # 3. PERMISSION
-#         # =====================================================
-
-#         if not _can_access_facture(
-#             request.user,
-#             facture,
-#         ):
-#             return error_response(
-#                 code="FACTURE_ACCESS_DENIED",
-#                 message="Accès refusé à cette facture.",
-#                 status_code=status.HTTP_403_FORBIDDEN,
-#             )
-
-#         # =====================================================
-#         # 4. VENTE ASSOCIÉE
-#         # =====================================================
-
-#         if not facture.vente_id:
-#             return error_response(
-#                 code="FACTURE_WITHOUT_SALE",
-#                 message=(
-#                     "Aucune vente n'est associée "
-#                     "à cette facture."
-#                 ),
-#                 status_code=status.HTTP_400_BAD_REQUEST,
-#             )
-
-#         vente = facture.vente
-
-#         # =====================================================
-#         # 5. VÉRIFICATION DES BIJOUX
-#         # =====================================================
-
-#         # Les factures sont réservées aux ventes
-#         # contenant au moins un bijou.
-#         #
-#         # Les ventes uniquement composées de prestations
-#         # doivent produire un reçu de paiement.
-
-#         if not vente.lignes.exists():
-#             return error_response(
-#                 code="SALE_WITHOUT_JEWELRY",
-#                 message=(
-#                     "Impossible de générer une facture PDF : "
-#                     "cette vente ne contient aucun bijou. "
-#                     "Les ventes composées uniquement de "
-#                     "prestations doivent utiliser un reçu "
-#                     "de paiement."
-#                 ),
-#                 status_code=status.HTTP_400_BAD_REQUEST,
-#             )
-
-#         # =====================================================
-#         # 6. COHÉRENCE BIJOUTERIE
-#         # =====================================================
-
-#         if not facture.bijouterie_id:
-#             return error_response(
-#                 code="FACTURE_WITHOUT_STORE",
-#                 message=(
-#                     "Aucune bijouterie n'est associée "
-#                     "à cette facture."
-#                 ),
-#                 status_code=status.HTTP_400_BAD_REQUEST,
-#             )
-
-#         if (
-#             vente.bijouterie_id
-#             != facture.bijouterie_id
-#         ):
-#             return error_response(
-#                 code="INVOICE_STORE_MISMATCH",
-#                 message=(
-#                     "La bijouterie de la vente ne correspond "
-#                     "pas à celle de la facture."
-#                 ),
-#                 status_code=status.HTTP_400_BAD_REQUEST,
-#             )
-
-#         # =====================================================
-#         # 7. TYPE DE FACTURE
-#         # =====================================================
-
-#         if facture.type_facture not in (
-#             Facture.TYPE_PROFORMA,
-#             Facture.TYPE_FACTURE,
-#         ):
-#             return error_response(
-#                 code="INVALID_INVOICE_TYPE",
-#                 message=(
-#                     "Seules les factures proforma "
-#                     "et définitives sont autorisées."
-#                 ),
-#                 status_code=status.HTTP_400_BAD_REQUEST,
-#             )
-
-#         # =====================================================
-#         # 8. PRÉPARATION DES DONNÉES PDF
-#         # =====================================================
-
-#         try:
-#             data = build_facture_pdf_data(
-#                 facture
-#             )
-
-#         except ValueError as exc:
-#             logger.warning(
-#                 "Données PDF invalides. Facture=%s : %s",
-#                 facture.numero_facture,
-#                 exc,
-#             )
-
-#             return error_response(
-#                 code="FACTURE_PDF_DATA_INVALID",
-#                 message=str(exc),
-#                 status_code=status.HTTP_400_BAD_REQUEST,
-#             )
-
-#         except Exception:
-#             logger.exception(
-#                 "Erreur de préparation des données PDF. "
-#                 "Facture=%s",
-#                 facture.numero_facture,
-#             )
-
-#             return error_response(
-#                 code="FACTURE_PDF_DATA_FAILED",
-#                 message=(
-#                     "Erreur lors de la préparation "
-#                     "des données de la facture."
-#                 ),
-#                 status_code=(
-#                     status.HTTP_500_INTERNAL_SERVER_ERROR
-#                 ),
-#             )
-
-#         # =====================================================
-#         # 9. GÉNÉRATION PDF A5 PORTRAIT
-#         # =====================================================
-
-#         buffer = BytesIO()
-
-#         try:
-#             build_facture_a5_portrait_pdf(
-#                 buffer,
-#                 data,
-#             )
-
-#             # Vérifier qu'un PDF a été généré.
-#             if buffer.tell() == 0:
-#                 raise ValueError(
-#                     "Le générateur a retourné un PDF vide."
-#                 )
-
-#             buffer.seek(0)
-
-#             # Vérifier la signature PDF.
-#             if buffer.read(5) != b"%PDF-":
-#                 raise ValueError(
-#                     "Le fichier généré n'est pas un PDF valide."
-#                 )
-
-#             buffer.seek(0)
-
-#         except Exception:
-#             buffer.close()
-
-#             logger.exception(
-#                 "Erreur de génération du PDF A5 portrait. "
-#                 "Facture=%s",
-#                 facture.numero_facture,
-#             )
-
-#             return error_response(
-#                 code="FACTURE_PDF_GENERATION_FAILED",
-#                 message=(
-#                     "Erreur lors de la génération "
-#                     "du PDF de la facture."
-#                 ),
-#                 status_code=(
-#                     status.HTTP_500_INTERNAL_SERVER_ERROR
-#                 ),
-#             )
-
-#         # =====================================================
-#         # 10. NOM DU FICHIER
-#         # =====================================================
-
-#         safe_numero = get_valid_filename(
-#             str(facture.numero_facture)
-#         )
-
-#         if facture.type_facture == Facture.TYPE_PROFORMA:
-#             filename = (
-#                 f"proforma_{safe_numero}.pdf"
-#             )
-#         else:
-#             filename = (
-#                 f"facture_{safe_numero}.pdf"
-#             )
-
-#         # =====================================================
-#         # 11. RÉPONSE PDF
-#         # =====================================================
-
-#         response = FileResponse(
-#             buffer,
-#             as_attachment=True,
-#             filename=filename,
-#             content_type="application/pdf",
-#         )
-
-#         response["Cache-Control"] = "no-store"
-#         response["X-Content-Type-Options"] = "nosniff"
-
-#         return response
-
 class FactureA5PortraitView(APIView):
     """
     Téléchargement sécurisé des factures Rio-Gold.
@@ -7885,7 +7565,7 @@ class FactureA5PortraitView(APIView):
     Cette API est exclusivement en lecture seule.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     http_method_names = [
         "get",
@@ -8181,10 +7861,14 @@ class FactureA5PortraitView(APIView):
     # ========================================================
 
     @swagger_auto_schema(
+        auto_schema=PDFSwaggerAutoSchema,
+
         operation_id="telecharger_facture_a5_portrait",
+
         operation_summary=(
             "Télécharger une facture PDF A5 portrait"
         ),
+
         operation_description="""
 Téléchargement sécurisé d'une facture Rio-Gold.
 
@@ -8218,19 +7902,18 @@ Téléchargement sécurisé d'une facture Rio-Gold.
 Cette API ne modifie aucune donnée financière,
 documentaire ou de stock.
         """,
-        produces=["application/pdf", "application/json"],
+
         manual_parameters=[
             openapi.Parameter(
                 name="uuid",
                 in_=openapi.IN_PATH,
-                description=(
-                    "UUID unique de la facture."
-                ),
+                description="UUID unique de la facture.",
                 type=openapi.TYPE_STRING,
                 format="uuid",
                 required=True,
             ),
         ],
+
         responses={
             200: openapi.Response(
                 description="Document PDF A5 portrait.",
@@ -8245,6 +7928,7 @@ documentaire ou de stock.
             409: "Facture non finalisée ou état incompatible.",
             500: "Erreur de génération ou de lecture PDF.",
         },
+
         tags=["Gestion des factures"],
     )
     def get(
@@ -8408,7 +8092,7 @@ class ExportFacturesExcelView(APIView):
     ou de données financières.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     @swagger_auto_schema(
         operation_summary="Exporter les factures en Excel",
@@ -8612,7 +8296,7 @@ class ExportComptableView(APIView):
     - Facture
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     @swagger_auto_schema(
         operation_summary="Exporter les données comptables en Excel",
@@ -9503,7 +9187,7 @@ class UpdateVenteProduitView(APIView):
     - Les prestations existantes sont conservées.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     @swagger_auto_schema(
         operation_summary="Modifier une vente avant paiement",
@@ -10279,7 +9963,7 @@ class CancelProformaVenteView(APIView):
     - Ne restaure aucun stock.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     @swagger_auto_schema(
         operation_summary=(
@@ -10656,7 +10340,6 @@ class RetourVenteProduitView(APIView):
 
     Effets :
     - Augmente Stock.en_stock.
-    - Augmente Stock.quantite_totale.
     - Ne modifie jamais VendorStock.
     - Crée InventoryMovement RETURN_IN.
     - Ne modifie pas les paiements ni la facture.
@@ -10664,7 +10347,7 @@ class RetourVenteProduitView(APIView):
     Les prestations ne sont pas concernées.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     @swagger_auto_schema(
         operation_summary="Retour client sous 72h après paiement",
@@ -11341,7 +11024,6 @@ Le retour :
                     bijouterie_id=bijouterie_id,
                     defaults={
                         "en_stock": 0,
-                        "quantite_totale": 0,
                     },
                 )
             )
@@ -11362,9 +11044,6 @@ Le retour :
                 .update(
                     en_stock=(
                         F("en_stock") + qty_to_return
-                    ),
-                    quantite_totale=(
-                        F("quantite_totale") + qty_to_return
                     ),
                     updated_at=timezone.now(),
                 )

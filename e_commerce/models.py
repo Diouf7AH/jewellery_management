@@ -6,6 +6,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator, URLValidator
 from django.db import models
+from django.db.models import Q
 from django.utils import timezone
 from django.utils.text import slugify
 
@@ -92,16 +93,28 @@ class EcommerceTopBar(models.Model):
         return f"Top Bar - {self.bijouterie.nom}"
     
 
-
 # ============================================================
-# 2 HEADER — PAGE D'ACCUEIL E-COMMERCE
+# 2. HEADER E-COMMERCE
+# ============================================================
+# ============================================================
+# 2. HEADER E-COMMERCE
 # ============================================================
 
 class EcommerceHeader(models.Model):
     """
-    Configuration de l'en-tête principal
+    Configuration unique de l'en-tête principal
     du site e-commerce Rio-Gold.
     """
+
+    # ========================================================
+    # CONFIGURATION UNIQUE
+    # ========================================================
+
+    singleton_key = models.PositiveSmallIntegerField(
+        default=1,
+        unique=True,
+        editable=False,
+    )
 
     # ========================================================
     # BIJOUTERIE DE RÉFÉRENCE
@@ -211,15 +224,21 @@ class EcommerceHeader(models.Model):
     # ========================================================
 
     class Meta:
+
         verbose_name = "Header e-commerce"
+
         verbose_name_plural = "Headers e-commerce"
 
-        ordering = ["-updated_at", "-pk"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(singleton_key=1),
+                name="ecommerce_header_singleton",
+            ),
+        ]
 
     def __str__(self):
-        return f"Header - {self.bijouterie.nom}"
+        return "Header - Rio-Gold"
     
-
 
 # ============================================================
 # 3 BANNIÈRE PRINCIPALE E-COMMERCE
@@ -413,6 +432,28 @@ class EcommerceBanner(models.Model):
         return (
             self.titre
             or f"Bannière e-commerce #{self.pk}"
+        )
+    
+    
+    # ========================================================
+    # VALIDITÉ DE LA PUBLICATION
+    # ========================================================
+
+    @property
+    def est_en_cours(self):
+
+        now = timezone.now()
+
+        return (
+            self.active
+            and (
+                self.date_debut is None
+                or self.date_debut <= now
+            )
+            and (
+                self.date_fin is None
+                or now < self.date_fin
+            )
         )
 
 
@@ -853,6 +894,33 @@ class EcommerceProduit(models.Model):
         default=False,
         db_index=True,
     )
+    
+    # ========================================================
+    # CATALOGUE HISTORIQUE
+    # ========================================================
+
+    afficher_historique = models.BooleanField(
+        default=True,
+        db_index=True,
+        help_text=(
+            "Autoriser l'affichage du produit dans "
+            "le catalogue historique après épuisement du stock."
+        ),
+    )
+
+    date_epuisement = models.DateTimeField(
+        null=True,
+        blank=True,
+        editable=False,
+        help_text="Date du dernier épuisement du stock disponible.",
+    )
+
+    date_premiere_disponibilite = models.DateTimeField(
+        null=True,
+        blank=True,
+        editable=False,
+        help_text="Première disponibilité du produit publié.",
+    )
 
     # ========================================================
     # RÉFÉRENCEMENT SEO
@@ -924,11 +992,7 @@ class EcommerceProduit(models.Model):
 
     @property
     def est_publie(self):
-        return (
-            self.active
-            and self.date_publication is not None
-            and self.date_publication <= timezone.now()
-        )
+        return self.active
 
     # ========================================================
     # VALIDATION
@@ -936,14 +1000,6 @@ class EcommerceProduit(models.Model):
 
     def clean(self):
         super().clean()
-
-        if self.active and not self.date_publication:
-            raise ValidationError({
-                "date_publication": (
-                    "La date de publication est obligatoire "
-                    "pour un produit actif."
-                )
-            })
 
         if self.produit_id and not self.produit.slug:
             raise ValidationError({
@@ -1096,6 +1152,150 @@ class EcommerceAvantage(models.Model):
 
     def __str__(self):
         return self.titre
+
+
+# ============================================================
+# CATÉGORIES E-COMMERCE
+# ============================================================
+
+class EcommerceCategorie(models.Model):
+    """
+    Présentation commerciale d'une catégorie
+    existante sur le site e-commerce Rio-Gold.
+
+    Ce modèle ne modifie pas la catégorie utilisée
+    dans la gestion interne de la bijouterie.
+    """
+
+    # ========================================================
+    # CATÉGORIE DE RÉFÉRENCE
+    # ========================================================
+
+    categorie = models.OneToOneField(
+        "store.Categorie",
+        on_delete=models.PROTECT,
+        related_name="ecommerce_publication",
+    )
+
+    # ========================================================
+    # CONTENU COMMERCIAL
+    # ========================================================
+
+    titre = models.CharField(
+        max_length=150,
+        blank=True,
+        default="",
+    )
+
+    description = models.TextField(
+        blank=True,
+        default="",
+    )
+
+    # ========================================================
+    # IMAGE COMMERCIALE
+    # ========================================================
+
+    image = models.ImageField(
+        upload_to="ecommerce/categories/",
+        blank=True,
+        null=True,
+    )
+
+    texte_alternatif = models.CharField(
+        max_length=255,
+        blank=True,
+        default="",
+    )
+
+    # ========================================================
+    # AFFICHAGE
+    # ========================================================
+
+    afficher_accueil = models.BooleanField(
+        default=True,
+        db_index=True,
+    )
+
+    ordre_affichage = models.PositiveIntegerField(
+        default=0,
+    )
+
+    active = models.BooleanField(
+        default=False,
+        db_index=True,
+    )
+
+    # ========================================================
+    # DATES
+    # ========================================================
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    updated_at = models.DateTimeField(
+        auto_now=True,
+    )
+
+    # ========================================================
+    # PROPRIÉTÉS
+    # ========================================================
+
+    @property
+    def nom_affichage(self):
+
+        return (
+            self.titre.strip()
+            or self.categorie.nom
+        )
+
+    @property
+    def image_affichage(self):
+
+        return (
+            self.image
+            or self.categorie.image
+        )
+
+    @property
+    def categorie_url(self):
+
+        return (
+            f"/produits/"
+            f"?categorie_id={self.categorie_id}"
+        )
+
+    # ========================================================
+    # META
+    # ========================================================
+
+    class Meta:
+
+        verbose_name = "Catégorie e-commerce"
+
+        verbose_name_plural = "Catégories e-commerce"
+
+        ordering = [
+            "ordre_affichage",
+            "-created_at",
+            "-pk",
+        ]
+
+        indexes = [
+            models.Index(
+                fields=[
+                    "active",
+                    "afficher_accueil",
+                    "ordre_affichage",
+                ],
+                name="idx_ecom_cat_accueil",
+            ),
+        ]
+
+    def __str__(self):
+
+        return self.nom_affichage
 
 
 # ============================================================
@@ -1572,14 +1772,25 @@ class EcommerceFooterLien(models.Model):
 
         lien = (self.lien or "").strip()
 
+        # Refuser les caractères de contrôle
+        # et les antislashs
+        if (
+            "\\" in lien
+            or any(ord(c) < 32 or ord(c) == 127 for c in lien)
+        ):
+            raise ValidationError({
+                "lien": "Le lien contient des caractères interdits."
+            })
+
+        # Autoriser les chemins internes
         if (
             lien.startswith("/")
             and not lien.startswith("//")
-            and "\\" not in lien
         ):
             self.lien = lien
             return
 
+        # Autoriser uniquement les URL externes HTTPS
         try:
             URLValidator(
                 schemes=["https"]
@@ -2254,39 +2465,112 @@ class EcommerceBannerNouveauArrivage(models.Model):
     def clean(self):
         super().clean()
 
+        errors = {}
+
+        # ====================================================
+        # VALIDATION DU MÉDIA IMAGE
+        # ====================================================
+
         if self.type_media == self.TYPE_IMAGE:
+
             if not self.image:
-                raise ValidationError({
-                    "image": (
-                        "Une image est obligatoire "
-                        "pour un média de type image."
-                    )
-                })
+                errors["image"] = (
+                    "Une image est obligatoire "
+                    "pour un média de type image."
+                )
 
             if self.video:
-                raise ValidationError({
-                    "video": (
-                        "Une vidéo ne doit pas être définie "
-                        "pour un média de type image."
-                    )
-                })
+                errors["video"] = (
+                    "Une vidéo ne doit pas être définie "
+                    "pour un média de type image."
+                )
+
+        # ====================================================
+        # VALIDATION DU MÉDIA VIDÉO
+        # ====================================================
 
         elif self.type_media == self.TYPE_VIDEO:
+
             if not self.video:
-                raise ValidationError({
-                    "video": (
-                        "Une vidéo est obligatoire "
-                        "pour un média de type vidéo."
-                    )
-                })
+                errors["video"] = (
+                    "Une vidéo est obligatoire "
+                    "pour un média de type vidéo."
+                )
 
             if self.image:
-                raise ValidationError({
-                    "image": (
-                        "Une image ne doit pas être définie "
-                        "pour un média de type vidéo."
+                errors["image"] = (
+                    "Une image ne doit pas être définie "
+                    "pour un média de type vidéo."
+                )
+
+        # ====================================================
+        # NORMALISATION DU BOUTON ET DU LIEN
+        # ====================================================
+
+        self.texte_bouton = (
+            self.texte_bouton or ""
+        ).strip() or None
+
+        self.lien_action = (
+            self.lien_action or ""
+        ).strip() or None
+
+        # ====================================================
+        # VALIDATION DU BOUTON
+        # ====================================================
+
+        if self.texte_bouton and not self.lien_action:
+            errors["lien_action"] = (
+                "Le lien est obligatoire lorsque "
+                "le texte du bouton est renseigné."
+            )
+
+        if self.lien_action and not self.texte_bouton:
+            errors["texte_bouton"] = (
+                "Le texte du bouton est obligatoire "
+                "lorsque le lien est renseigné."
+            )
+
+        # ====================================================
+        # SÉCURISATION DU LIEN
+        # ====================================================
+
+        if self.lien_action:
+
+            lien = self.lien_action
+
+            if (
+                "\\" in lien
+                or any(
+                    ord(c) < 32 or ord(c) == 127
+                    for c in lien
+                )
+            ):
+                errors["lien_action"] = (
+                    "Le lien contient des caractères interdits."
+                )
+
+            elif not (
+                lien.startswith("/")
+                and not lien.startswith("//")
+            ):
+                try:
+                    URLValidator(
+                        schemes=["https"]
+                    )(lien)
+
+                except ValidationError:
+                    errors["lien_action"] = (
+                        "Utilisez un chemin interne "
+                        "ou une URL HTTPS valide."
                     )
-                })
+
+        # ====================================================
+        # ERREURS
+        # ====================================================
+
+        if errors:
+            raise ValidationError(errors)
                 
     
     def save(self, *args, **kwargs):
@@ -2318,3 +2602,325 @@ class EcommerceBannerNouveauArrivage(models.Model):
             self.titre
             or f"Nouveau arrivage #{self.pk}"
         )
+        
+
+
+# ============================================================
+# RÉSERVATION DU STOCK E-COMMERCE
+# ============================================================
+
+class EcommerceStockReservation(models.Model):
+    """
+    Réservation temporaire du stock magasin pour une
+    ligne de commande e-commerce.
+
+    Règles métier :
+    - Aucun stock vendeur ne peut être réservé.
+    - La réservation ne diminue pas Stock.en_stock.
+    - Le stock physique est diminué uniquement après
+      confirmation du paiement intégral.
+    - Une réservation possède une durée limitée.
+    - Les réservations terminées restent dans l'historique.
+    """
+
+    # ========================================================
+    # 1. STATUTS
+    # ========================================================
+
+    STATUS_ACTIVE = "active"
+    STATUS_CONSUMED = "consumed"
+    STATUS_RELEASED = "released"
+    STATUS_EXPIRED = "expired"
+
+    STATUS_CHOICES = [
+        (STATUS_ACTIVE, "Active"),
+        (STATUS_CONSUMED, "Consommée"),
+        (STATUS_RELEASED, "Libérée"),
+        (STATUS_EXPIRED, "Expirée"),
+    ]
+
+    # ========================================================
+    # 2. LIGNE DE COMMANDE
+    # ========================================================
+
+    commande_ligne = models.OneToOneField(
+        "e_commerce.CommandeEcommerceLigne",
+        on_delete=models.PROTECT,
+        related_name="reservation_stock",
+    )
+
+    # ========================================================
+    # 3. STOCK MAGASIN
+    # ========================================================
+
+    stock = models.ForeignKey(
+        "stock.Stock",
+        on_delete=models.PROTECT,
+        related_name="reservations_ecommerce",
+    )
+
+    # ========================================================
+    # 4. QUANTITÉ RÉSERVÉE
+    # ========================================================
+
+    quantite = models.PositiveIntegerField(
+        validators=[
+            MinValueValidator(1),
+        ],
+    )
+
+    # ========================================================
+    # 5. STATUT
+    # ========================================================
+
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default=STATUS_ACTIVE,
+    )
+
+    # ========================================================
+    # 6. EXPIRATION
+    # ========================================================
+
+    expires_at = models.DateTimeField()
+
+    # ========================================================
+    # 7. DATES DE TRAITEMENT
+    # ========================================================
+
+    consumed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    released_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    # ========================================================
+    # 8. TRAÇABILITÉ
+    # ========================================================
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    updated_at = models.DateTimeField(
+        auto_now=True,
+    )
+
+    # ========================================================
+    # 9. CONFIGURATION
+    # ========================================================
+
+    class Meta:
+
+        verbose_name = "Réservation de stock e-commerce"
+
+        verbose_name_plural = (
+            "Réservations de stock e-commerce"
+        )
+
+        ordering = ["-created_at"]
+
+        indexes = [
+            models.Index(
+                fields=[
+                    "stock",
+                    "status",
+                    "expires_at",
+                ],
+            ),
+            models.Index(
+                fields=[
+                    "status",
+                    "expires_at",
+                ],
+            ),
+        ]
+
+        constraints = [
+
+            # Quantité strictement positive
+            models.CheckConstraint(
+                condition=Q(quantite__gt=0),
+                name="ecom_reservation_qty_gt_0",
+            ),
+
+            # Cohérence du statut et des dates
+            models.CheckConstraint(
+                condition=(
+                    Q(
+                        status="active",
+                        consumed_at__isnull=True,
+                        released_at__isnull=True,
+                    )
+                    |
+                    Q(
+                        status="consumed",
+                        consumed_at__isnull=False,
+                        released_at__isnull=True,
+                    )
+                    |
+                    Q(
+                        status__in=[
+                            "released",
+                            "expired",
+                        ],
+                        consumed_at__isnull=True,
+                        released_at__isnull=False,
+                    )
+                ),
+                name="ecom_reservation_status_dates",
+            ),
+        ]
+
+    # ========================================================
+    # 10. VALIDATION MÉTIER
+    # ========================================================
+
+    def clean(self):
+
+        super().clean()
+
+        erreurs = {}
+
+        if self.quantite is not None:
+
+            if self.quantite <= 0:
+                erreurs["quantite"] = (
+                    "La quantité réservée doit être "
+                    "strictement positive."
+                )
+
+        if self.commande_ligne_id and self.stock_id:
+
+            ligne = self.commande_ligne
+            stock = self.stock
+
+            # Vérifier la ligne de lot
+            if (
+                stock.produit_line_id
+                != ligne.produit_line_id
+            ):
+                erreurs["stock"] = (
+                    "Le stock ne correspond pas "
+                    "à la ligne de produit commandée."
+                )
+
+            # Vérifier la bijouterie
+            elif (
+                stock.bijouterie_id
+                != ligne.commande.bijouterie_id
+            ):
+                erreurs["stock"] = (
+                    "Le stock ne correspond pas "
+                    "à la bijouterie de la commande."
+                )
+
+            # Vérifier le produit
+            elif (
+                stock.produit_line.produit_id
+                != ligne.produit_id
+            ):
+                erreurs["stock"] = (
+                    "Le stock ne correspond pas "
+                    "au produit commandé."
+                )
+
+            # Vérifier la quantité
+            if self.quantite != ligne.quantite:
+
+                erreurs["quantite"] = (
+                    "La quantité réservée doit "
+                    "correspondre à la quantité commandée."
+                )
+
+        if (
+            self._state.adding
+            and self.status != self.STATUS_ACTIVE
+        ):
+            erreurs["status"] = (
+                "Une nouvelle réservation "
+                "doit être active."
+            )
+
+        if (
+            self._state.adding
+            and self.expires_at is not None
+            and self.expires_at <= timezone.now()
+        ):
+            erreurs["expires_at"] = (
+                "La date d'expiration doit "
+                "être située dans le futur."
+            )
+
+        if erreurs:
+            raise ValidationError(erreurs)
+
+    # ========================================================
+    # 11. PROPRIÉTÉS
+    # ========================================================
+
+    @property
+    def est_active(self):
+
+        return (
+            self.status == self.STATUS_ACTIVE
+            and self.expires_at is not None
+            and self.expires_at > timezone.now()
+        )
+
+    @property
+    def est_expiree(self):
+
+        return (
+            self.status == self.STATUS_EXPIRED
+            or (
+                self.status == self.STATUS_ACTIVE
+                and self.expires_at is not None
+                and self.expires_at <= timezone.now()
+            )
+        )
+
+    @property
+    def commande_id(self):
+
+        return self.commande_ligne.commande_id
+
+    @property
+    def bijouterie_id(self):
+
+        return self.stock.bijouterie_id
+
+    @property
+    def produit_line_id(self):
+
+        return self.stock.produit_line_id
+
+    # ========================================================
+    # 12. ENREGISTREMENT
+    # ========================================================
+
+    def save(self, *args, **kwargs):
+
+        self.full_clean()
+
+        super().save(*args, **kwargs)
+
+    # ========================================================
+    # 13. REPRÉSENTATION
+    # ========================================================
+
+    def __str__(self):
+
+        return (
+            f"Réservation #{self.pk} - "
+            f"Commande #{self.commande_id} - "
+            f"Quantité : {self.quantite} - "
+            f"{self.get_status_display()}"
+        )
+    
+

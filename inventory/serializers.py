@@ -277,9 +277,15 @@ class InventoryMovementSerializer(serializers.ModelSerializer):
 # ============================================================
 # Stock magasin lié à une ProduitLine
 # ============================================================
+# ============================================================
+# Stock magasin lié à une ProduitLine
+# ============================================================
 
 class ProduitLineStockSerializer(serializers.Serializer):
-    id = serializers.IntegerField(read_only=True)
+
+    id = serializers.IntegerField(
+        read_only=True,
+    )
 
     bijouterie_id = serializers.IntegerField(
         read_only=True,
@@ -294,11 +300,6 @@ class ProduitLineStockSerializer(serializers.Serializer):
     en_stock = serializers.IntegerField(
         read_only=True,
     )
-
-    quantite_totale = serializers.IntegerField(
-        read_only=True,
-    )
-
 
 # ============================================================
 # Stock vendeur lié à une ProduitLine
@@ -707,5 +708,143 @@ class ProduitLineWithInventorySerializer(
             return None
 
         return poids * obj.quantite
+    
+
+# ============================================================
+# AJUSTEMENT DU STOCK MAGASIN
+# ============================================================
+# ============================================================
+# SERIALIZER — AJUSTEMENT DU STOCK MAGASIN
+# ============================================================
+
+class InventoryAdjustmentSerializer(serializers.Serializer):
+    """
+    Validation des données d'ajustement du stock magasin.
+
+    La clé d'idempotence est obligatoire afin de protéger
+    le stock contre les doubles exécutions.
+    """
+
+    # ========================================================
+    # 1. CLÉ D'IDEMPOTENCE
+    # ========================================================
+
+    idempotency_key = serializers.UUIDField(
+        required=True,
+        allow_null=False,
+        help_text=(
+            "Clé UUID unique de l'opération. "
+            "Réutiliser la même clé en cas de nouvelle "
+            "tentative de la même requête."
+        ),
+    )
+
+    # ========================================================
+    # 2. BIJOUTERIE
+    # ========================================================
+
+    bijouterie_id = serializers.IntegerField(
+        required=True,
+        min_value=1,
+        help_text="Identifiant de la bijouterie.",
+    )
+
+    # ========================================================
+    # 3. LIGNE DE PRODUIT
+    # ========================================================
+
+    produit_line_id = serializers.IntegerField(
+        required=True,
+        min_value=1,
+        help_text="Identifiant de la ligne du lot.",
+    )
+
+    # ========================================================
+    # 4. TYPE D'AJUSTEMENT
+    # ========================================================
+
+    type_ajustement = serializers.ChoiceField(
+        choices=[
+            ("positive", "Ajustement positif"),
+            ("negative", "Ajustement négatif"),
+        ],
+        required=True,
+        help_text=(
+            "positive : augmentation du stock magasin. "
+            "negative : diminution du stock magasin."
+        ),
+    )
+
+    # ========================================================
+    # 5. QUANTITÉ
+    # ========================================================
+
+    quantite = serializers.IntegerField(
+        required=True,
+        min_value=1,
+        help_text=(
+            "Quantité strictement positive à ajouter "
+            "ou à retirer du stock magasin."
+        ),
+    )
+
+    # ========================================================
+    # 6. JUSTIFICATION
+    # ========================================================
+
+    reason = serializers.CharField(
+        required=True,
+        allow_blank=False,
+        trim_whitespace=True,
+        max_length=1000,
+        help_text=(
+            "Justification obligatoire de l'ajustement."
+        ),
+    )
+    
+
+class InventoryAdjustmentResponseSerializer(
+    serializers.Serializer
+):
+
+    status = serializers.ChoiceField(
+        choices=["success"],
+    )
+
+    message = serializers.CharField()
+
+    movement_id = serializers.IntegerField()
+
+    movement_type = serializers.CharField()
+
+    bijouterie_id = serializers.IntegerField()
+
+    bijouterie_nom = serializers.CharField()
+
+    produit_id = serializers.IntegerField()
+
+    produit_nom = serializers.CharField()
+
+    produit_line_id = serializers.IntegerField()
+
+    type_ajustement = serializers.ChoiceField(
+        choices=["positive", "negative"],
+    )
+
+    quantite = serializers.IntegerField()
+
+    variation = serializers.IntegerField()
+
+    stock_initial = serializers.IntegerField()
+
+    stock_magasin_avant = serializers.IntegerField()
+
+    stock_magasin_apres = serializers.IntegerField()
+
+    reason = serializers.CharField()
+
+    is_locked = serializers.BooleanField()
+
+    occurred_at = serializers.DateTimeField()
     
 

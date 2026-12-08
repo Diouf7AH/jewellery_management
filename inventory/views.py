@@ -1,30 +1,42 @@
 from __future__ import annotations
 
-from datetime import datetime
+import logging
+from functools import partial
 
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import F, IntegerField, OuterRef, Q, Subquery, Sum, Value
 from django.db.models.functions import Coalesce
 from django.utils.dateparse import parse_date, parse_datetime
 from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
+from rest_framework import status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.generics import ListAPIView
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from backend.permissions import IsStaffAuthenticated
 from backend.roles import (ROLE_ADMIN, ROLE_CASHIER, ROLE_MANAGER, ROLE_VENDOR,
                            get_role_name)
 from inventory.models import Bucket, InventoryMovement, MovementType
-from inventory.serializers import (InventoryBijouterieSerializer,
+from inventory.serializers import (InventoryAdjustmentResponseSerializer,
+                                   InventoryAdjustmentSerializer,
+                                   InventoryBijouterieSerializer,
                                    InventoryMovementSerializer,
                                    InventoryVendorSerializer,
                                    ProduitLineWithInventorySerializer)
+from inventory.services.idempotence_service import (
+    InventoryIdempotencyConflict, InventoryIdempotencyStateError,
+    executer_ajustement_une_seule_fois)
+from inventory.services.inventory_adjustment_service import (
+    adjust_stock, verifier_autorisations_ajustement)
 from purchase.models import ProduitLine
 from stock.models import Stock, VendorStock
 from store.models import Bijouterie
 from vendor.models import Vendor
 
+logger = logging.getLogger(__name__)
 
 class InventoryMovementListView(ListAPIView):
     """
@@ -61,7 +73,7 @@ class InventoryMovementListView(ListAPIView):
     - ordering
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
     serializer_class = InventoryMovementSerializer
     pagination_class = None
 
@@ -750,7 +762,7 @@ class ProduitLineWithInventoryListView(ListAPIView):
     - vendor : ProduitLine présentes dans son stock vendeur.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
     serializer_class = ProduitLineWithInventorySerializer
     pagination_class = None
 
@@ -1113,24 +1125,34 @@ class ProduitLineWithInventoryListView(ListAPIView):
         # Sous-requête entrées cumulées magasin
         # ----------------------------------------------------
 
-        quantite_totale_queryset = (
-            Stock.objects
+        entrees_magasin_queryset = (
+            InventoryMovement.objects
             .filter(
                 produit_line_id=OuterRef("pk"),
+
+                movement_type__in=[
+                    MovementType.PURCHASE_IN,
+                    MovementType.RETURN_IN,
+                    MovementType.ADJUSTMENT,
+                ],
+
+                src_bucket=Bucket.EXTERNAL,
+                dst_bucket=Bucket.BIJOUTERIE,
             )
         )
 
         if bijouterie_id is not None:
-            quantite_totale_queryset = (
-                quantite_totale_queryset.filter(
-                    bijouterie_id=bijouterie_id,
+            entrees_magasin_queryset = (
+                entrees_magasin_queryset.filter(
+                    dst_bijouterie_id=bijouterie_id,
                 )
             )
 
-        quantite_totale_subquery = (
-            quantite_totale_queryset
+        entrees_magasin_subquery = (
+            entrees_magasin_queryset
+            .order_by()
             .values("produit_line_id")
-            .annotate(total=Sum("quantite_totale"))
+            .annotate(total=Sum("qty"))
             .values("total")[:1]
         )
 
@@ -1237,7 +1259,7 @@ class ProduitLineWithInventoryListView(ListAPIView):
                 ),
                 quantite_entree_cumulee=Coalesce(
                     Subquery(
-                        quantite_totale_subquery,
+                        entrees_magasin_subquery,
                         output_field=IntegerField(),
                     ),
                     Value(0),
@@ -1463,7 +1485,7 @@ class InventoryBijouterieView(APIView):
     il déplace seulement le stock du magasin vers un vendeur.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     @swagger_auto_schema(
         operation_id="inventoryByBijouterie",
@@ -1932,7 +1954,7 @@ class InventoryVendorView(APIView):
     Le retour client retourne directement dans la bijouterie.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     @swagger_auto_schema(
         operation_id="inventoryByVendor",
@@ -2433,4 +2455,265 @@ class InventoryVendorView(APIView):
 
             "stock_restant": stock_restant,
         }
+    
+    
+
+# ============================================================
+# API — AJUSTEMENT DU STOCK MAGASIN
+# ============================================================
+
+class InventoryAdjustmentView(APIView):
+    """
+    Ajustement positif ou négatif du stock magasin.
+
+    Protection contre les doubles exécutions
+    par une clé UUID d'idempotence obligatoire.
+    """
+
+    permission_classes = [IsStaffAuthenticated]
+
+    http_method_names = ["post", "options"]
+
+    # ========================================================
+    # DOCUMENTATION SWAGGER
+    # ========================================================
+
+    @swagger_auto_schema(
+        operation_id="inventory_stock_adjustment",
+
+        operation_summary="Ajuster le stock magasin",
+
+        operation_description=(
+            "Effectue un ajustement positif ou négatif "
+            "du stock physique d'une bijouterie.\n\n"
+
+            "RÈGLES MÉTIER :\n"
+            "- Administrateur ou manager autorisé.\n"
+            "- Quantité strictement positive.\n"
+            "- Justification obligatoire.\n"
+            "- Aucun stock négatif.\n"
+            "- Stock initial du lot inchangé.\n"
+            "- Stock vendeur inchangé.\n"
+            "- Mouvement ADJUSTMENT verrouillé.\n"
+            "- Synchronisation e-commerce après commit.\n\n"
+
+            "IDEMPOTENCE :\n"
+            "- Une clé UUID est obligatoire.\n"
+            "- Même clé et mêmes données : "
+            "retour de la réponse originale.\n"
+            "- Même clé et données différentes : HTTP 409.\n"
+            "- Aucun double ajustement pour une même clé.\n"
+            "- Les permissions sont vérifiées à chaque requête."
+        ),
+
+        request_body=InventoryAdjustmentSerializer,
+
+        responses={
+            201: openapi.Response(
+                description=(
+                    "Ajustement enregistré ou réponse "
+                    "originale d'une opération déjà exécutée."
+                ),
+                schema=InventoryAdjustmentResponseSerializer,
+                headers={
+                    "Idempotency-Replayed": {
+                        "type": "string",
+                        "description": (
+                            "true si la réponse originale "
+                            "est retournée, false sinon."
+                        ),
+                    },
+                },
+            ),
+
+            400: openapi.Response(
+                description="Données invalides ou stock insuffisant."
+            ),
+
+            401: openapi.Response(
+                description="Authentification obligatoire."
+            ),
+
+            403: openapi.Response(
+                description="Utilisateur non autorisé."
+            ),
+
+            409: openapi.Response(
+                description="Conflit de clé d'idempotence."
+            ),
+
+            500: openapi.Response(
+                description="Erreur interne de traitement."
+            ),
+        },
+
+        tags=["Inventaire"],
+    )
+
+    def post(self, request, *args, **kwargs):
+
+        # ====================================================
+        # 1. VALIDATION DES DONNÉES
+        # ====================================================
+
+        serializer = InventoryAdjustmentSerializer(
+            data=request.data,
+        )
+
+        serializer.is_valid(raise_exception=True)
+
+        donnees = dict(serializer.validated_data)
+
+        # ====================================================
+        # 2. EXTRACTION DE LA CLÉ D'IDEMPOTENCE
+        # ====================================================
+
+        idempotency_key = donnees.pop(
+            "idempotency_key"
+        )
+
+        # ====================================================
+        # 3. PRÉPARATION DU TRAITEMENT
+        # ====================================================
+
+        def traitement():
+
+            resultat = adjust_stock(
+                **donnees,
+                user=request.user,
+            )
+
+            reponse = {
+                "status": "success",
+                "message": (
+                    "Ajustement du stock enregistré "
+                    "avec succès."
+                ),
+                **resultat,
+            }
+
+            return dict(
+                InventoryAdjustmentResponseSerializer(
+                    instance=reponse,
+                ).data
+            )
+
+        # ====================================================
+        # 4. EXÉCUTION IDEMPOTENTE
+        # ====================================================
+
+        try:
+
+            operation = executer_ajustement_une_seule_fois(
+                cle=idempotency_key,
+
+                donnees=donnees,
+
+                user=request.user,
+
+                verifier_autorisations=partial(
+                    verifier_autorisations_ajustement,
+                    user=request.user,
+                    bijouterie_id=donnees["bijouterie_id"],
+                ),
+
+                traitement=traitement,
+            )
+
+        # ====================================================
+        # 5. ERREUR DE PERMISSION
+        # ====================================================
+
+        except DjangoPermissionDenied as exc:
+
+            return Response(
+                {
+                    "status": "error",
+                    "code": "PERMISSION_DENIED",
+                    "message": str(exc),
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # ====================================================
+        # 6. ERREUR DE VALIDATION
+        # ====================================================
+
+        except DjangoValidationError as exc:
+
+            details = (
+                exc.message_dict
+                if hasattr(exc, "message_dict")
+                else exc.messages
+            )
+
+            return Response(
+                {
+                    "status": "error",
+                    "code": "STOCK_ADJUSTMENT_FAILED",
+                    "message": (
+                        "Impossible d'effectuer "
+                        "l'ajustement du stock."
+                    ),
+                    "details": details,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # ====================================================
+        # 7. CONFLIT D'IDEMPOTENCE
+        # ====================================================
+
+        except InventoryIdempotencyConflict as exc:
+
+            return Response(
+                {
+                    "status": "error",
+                    "code": "IDEMPOTENCY_CONFLICT",
+                    "message": str(exc),
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        # ====================================================
+        # 8. ERREUR INTERNE D'IDEMPOTENCE
+        # ====================================================
+
+        except InventoryIdempotencyStateError:
+
+            logger.exception(
+                "État d'idempotence incohérent "
+                "pour un ajustement de stock."
+            )
+
+            return Response(
+                {
+                    "status": "error",
+                    "code": "IDEMPOTENCY_STATE_ERROR",
+                    "message": (
+                        "Impossible de traiter "
+                        "cette opération."
+                    ),
+                },
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+
+        # ====================================================
+        # 9. RÉPONSE FINALE
+        # ====================================================
+
+        response = Response(
+            operation["reponse"],
+            status=operation["code_http"],
+        )
+
+        response["Cache-Control"] = "no-store"
+
+        response["Idempotency-Replayed"] = (
+            "true"
+            if operation["replayed"]
+            else "false"
+        )
+
+        return response
     

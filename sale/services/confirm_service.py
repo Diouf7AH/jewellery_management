@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+from functools import partial
+
 from django.core.exceptions import ValidationError
 from django.db import transaction
 
+from e_commerce.services.disponibilite_service import \
+    synchroniser_disponibilite_produit
 from inventory.models import InventoryMovement, MovementType
 from inventory.services.inventory_audit_service import \
     create_sale_out_consumption
@@ -428,7 +432,7 @@ def confirm_sale_out_from_vendor(
             "de lignes de vente."
         )
 
-    # ========================================================
+     # ========================================================
     # 10. MARQUER LA FACTURE COMME CONSOMMÉE
     # ========================================================
 
@@ -439,7 +443,26 @@ def confirm_sale_out_from_vendor(
     )
 
     # ========================================================
-    # 11. RÉSULTAT D'AUDIT
+    # 11. SYNCHRONISATION DU STOCK E-COMMERCE
+    # ========================================================
+
+    produit_ids = {
+        ligne.produit_line.produit_id
+        for ligne, _ in consumptions_by_line
+    }
+
+    for produit_id in sorted(produit_ids):
+
+        transaction.on_commit(
+            partial(
+                synchroniser_disponibilite_produit,
+                produit_id=produit_id,
+            ),
+            robust=True,
+        )
+
+    # ========================================================
+    # 12. RÉSULTAT D'AUDIT
     # ========================================================
 
     return {
@@ -448,4 +471,4 @@ def confirm_sale_out_from_vendor(
         "lines_done": lines_done,
     }
     
-
+    

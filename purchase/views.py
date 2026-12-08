@@ -1,5 +1,6 @@
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
+from functools import partial
 
 from django.db import IntegrityError, transaction
 from django.db.models import Count, DecimalField, ExpressionWrapper, F, Q, Sum
@@ -18,9 +19,11 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from backend.bijouteries import get_accessible_bijouterie
-from backend.permissions import IsAdminOrManager
+from backend.permissions import IsAdminOrManager, IsStaffAuthenticated
 from backend.query_scopes import scope_queryset_by_bijouterie
 from backend.renderers import UserRenderer
+from e_commerce.services.disponibilite_service import \
+    synchroniser_disponibilite_produit
 from inventory.models import Bucket, MovementType
 from inventory.services import log_move
 from stock.models import Stock
@@ -96,7 +99,7 @@ class AchatDashboardView(APIView):
     """
 
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         IsAdminOrManager,
     ]
 
@@ -150,7 +153,7 @@ class AchatDashboardView(APIView):
                         ),
                         "bijouterie_id": openapi.Schema(
                             type=openapi.TYPE_INTEGER,
-                            nullable=True,
+                            x_nullable=True,
                         ),
                         "total_achats": openapi.Schema(
                             type=openapi.TYPE_INTEGER,
@@ -637,7 +640,7 @@ class AchatDashboardView(APIView):
 class FournisseurGetView(APIView):
     renderer_classes = [UserRenderer]
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         IsAdminOrManager,
     ]
 
@@ -677,7 +680,7 @@ class FournisseurGetView(APIView):
 class FournisseurUpdateView(APIView):
     renderer_classes = [UserRenderer]
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         IsAdminOrManager,
     ]
 
@@ -765,9 +768,10 @@ class FournisseurUpdateView(APIView):
 class FournisseurListView(APIView):
     renderer_classes = [UserRenderer]
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         IsAdminOrManager,
     ]
+
 
     @swagger_auto_schema(
         operation_summary="Lister les fournisseurs",
@@ -829,7 +833,7 @@ class AchatProduitGetOneView(APIView):
     renderer_classes = [UserRenderer]
 
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         IsAdminOrManager,
     ]
 
@@ -1051,7 +1055,7 @@ class LotDetailView(RetrieveAPIView):
     serializer_class = LotListSerializer
 
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         IsAdminOrManager,
     ]
 
@@ -1151,7 +1155,7 @@ class ArrivageCreateView(APIView):
     """
 
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         IsAdminOrManager,
     ]
 
@@ -1481,7 +1485,21 @@ class ArrivageCreateView(APIView):
         )
 
         # ====================================================
-        # 11. RÉPONSE
+        # 11. SYNCHRONISATION DU STOCK E-COMMERCE
+        # ====================================================
+
+        for produit_id in sorted(produit_ids):
+
+            transaction.on_commit(
+                partial(
+                    synchroniser_disponibilite_produit,
+                    produit_id=produit_id,
+                ),
+                robust=True,
+            )
+
+        # ====================================================
+        # 12. RÉPONSE
         # ====================================================
 
         response_serializer = (
@@ -1500,7 +1518,6 @@ class ArrivageCreateView(APIView):
             response_serializer.data,
             status=status.HTTP_201_CREATED,
         )
-
 
 
 # class LotListView(ListAPIView):
@@ -1914,7 +1931,7 @@ class LotListView(ListAPIView):
     serializer_class = LotListSerializer
 
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         IsAdminOrManager,
     ]
 
@@ -2730,7 +2747,7 @@ class AchatListView(ListAPIView):
     """
 
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         IsAdminOrManager,
     ]
 
@@ -3554,7 +3571,7 @@ class ArrivageMetaUpdateView(APIView):
     """
 
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         IsAdminOrManager,
     ]
 
@@ -3971,7 +3988,7 @@ class ArrivageMetaUpdateView(APIView):
 class LotEtiquettesListAPIView(APIView):
 
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         IsAdminOrManager,
     ]
 
@@ -4065,7 +4082,7 @@ class LotEtiquettesListAPIView(APIView):
 class LotEtiquetteDownloadAPIView(APIView):
 
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         IsAdminOrManager,
     ]
 
@@ -4245,7 +4262,7 @@ class LotEtiquetteDownloadAPIView(APIView):
 class EtiquetteDetailAPIView(APIView):
 
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         IsAdminOrManager,
     ]
 

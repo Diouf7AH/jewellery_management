@@ -3,11 +3,12 @@ from decimal import Decimal
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError
-from rest_framework import serializers
+from rest_framework import serializers, status
+from rest_framework.exceptions import APIException
 
-from backend import settings
 from store.models import (Bijouterie, Categorie, Gallery, Marque, MarquePurete,
-                          MarquePuretePrixHistory, Modele, Produit, Purete)
+                          MarquePuretePrixHistory, Modele, Produit, Purete,
+                          PureteProtectedError)
 
 
 class BijouterieSerializer(serializers.ModelSerializer):
@@ -269,11 +270,74 @@ class ModeleSerializer(serializers.ModelSerializer):
 #         return data
 
 
+# ============================================================
+# EXCEPTION API — PURETE PROTEGEE
+# ============================================================
+
+class PureteConflictError(APIException):
+    status_code = status.HTTP_409_CONFLICT
+
+    default_detail = (
+        "Cette opération est interdite sur une pureté protégée."
+    )
+
+    default_code = "purete_protegee"
+
+
+# ============================================================
+# SERIALIZER — PURETE
+# ============================================================
+
 class PureteSerializer(serializers.ModelSerializer):
+    """
+    Serializer du référentiel global des puretés.
+
+    Les restrictions métier sont centralisées dans
+    le modèle Purete.
+    """
+
     class Meta:
         model = Purete
-        fields = '__all__'
 
+        fields = (
+            "id",
+            "purete",
+        )
+
+        read_only_fields = (
+            "id",
+        )
+
+    # ========================================================
+    # CREATION
+    # ========================================================
+
+    def create(self, validated_data):
+
+        try:
+            return super().create(validated_data)
+
+        except PureteProtectedError as exc:
+            raise PureteConflictError(
+                detail=exc.messages[0]
+            ) from exc
+
+    # ========================================================
+    # MODIFICATION
+    # ========================================================
+
+    def update(self, instance, validated_data):
+
+        try:
+            return super().update(
+                instance,
+                validated_data,
+            )
+
+        except PureteProtectedError as exc:
+            raise PureteConflictError(
+                detail=exc.messages[0]
+            ) from exc
 
 # class MarqueSerializer(serializers.ModelSerializer):
     

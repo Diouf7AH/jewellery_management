@@ -1,0 +1,52 @@
+4. Fonctionnement de la récupération
+Une seule commande :
+python manage.py recover_admin_principal
+
+
+1. Connexion sécurisée au VPS.
+2. Identification de l'administrateur principal.
+3. Choix du motif de récupération.
+4. Activation de la protection d'urgence si piratage.
+5. Révocation des anciens JWT.
+6. Modification de l'email si nécessaire.
+7. Définition du nouveau mot de passe.
+8. Restauration du compte.
+9. Enregistrement dans le journal de sécurité.
+10. Reconnexion au panel d'administration.
+
+5. Règles métier à retenir
+Règle	Décision
+Nombre d'administrateurs principaux	Un seul
+Nombre d'administrateurs secondaires	Plusieurs
+Suppression de l'administrateur principal	Interdite
+Désactivation du principal depuis le panel	Interdite
+Récupération du compte principal	VPS uniquement
+Récupération par email	Non
+Récupération par SMS	Non
+Codes de secours applicatifs	Non
+Révocation immédiate des JWT	Obligatoire
+Protection d'urgence en cas de piratage	Obligatoire
+Désactivation de la protection d'urgence	VPS uniquement
+Journal de sécurité	Obligatoire
+Sécurisation du VPS	Obligatoire
+
+6. Ordre de développement
+Étape	Fichier
+01	models.py
+02	permissions.py
+03	audit_service.py
+04	session_service.py
+05	security_service.py
+06	admin_service.py
+07	recovery_service.py
+08	recover_admin_principal.py
+09	serializers.py
+10	views.py
+11	urls.py
+12	admin.py
+13	Intégration avec notre authentification JWT
+14	Tests de sécurité
+15	Intégration Angular
+16	Sécurisation et déploiement VPS
+
+Nous allons conserver cette architecture comme référence pour le développement de notre application administration.

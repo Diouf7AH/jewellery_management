@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import timedelta
+from functools import partial
 from typing import Any
 
 from django.core.exceptions import ValidationError
@@ -13,6 +14,8 @@ from django.utils import timezone
 
 from backend.roles import ROLE_ADMIN, ROLE_MANAGER, get_role_name
 from backend.utils.helpers import user_can_access_bijouterie
+from e_commerce.services.disponibilite_service import \
+    synchroniser_disponibilite_produit
 from inventory.models import Bucket, InventoryMovement, MovementType
 from sale.models import Facture, Vente
 from stock.models import Stock
@@ -202,7 +205,6 @@ def return_paid_sale_to_bijouterie(
 
     Effets :
         Stock.en_stock += quantité
-        Stock.quantite_totale += quantité
         InventoryMovement RETURN_IN
 
     Ne modifie jamais :
@@ -453,7 +455,6 @@ def return_paid_sale_to_bijouterie(
         # Réintégration physique au stock magasin.
         Stock.objects.filter(pk=stock.pk).update(
             en_stock=F("en_stock") + quantite,
-            quantite_totale=F("quantite_totale") + quantite,
             updated_at=timezone.now(),
         )
 
@@ -492,8 +493,27 @@ def return_paid_sale_to_bijouterie(
             "movement_id": mouvement.pk,
         })
 
+     # ========================================================
+    # 8. SYNCHRONISATION DU STOCK E-COMMERCE
     # ========================================================
-    # 8. RÉSULTAT
+
+    produit_ids = {
+        item["stock"].produit_line.produit_id
+        for item in lignes_validees
+    }
+
+    for produit_id in sorted(produit_ids):
+
+        transaction.on_commit(
+            partial(
+                synchroniser_disponibilite_produit,
+                produit_id=produit_id,
+            ),
+            robust=True,
+        )
+
+    # ========================================================
+    # 9. RÉSULTAT
     # ========================================================
 
     return {

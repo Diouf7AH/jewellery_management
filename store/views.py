@@ -25,20 +25,24 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from backend.bijouteries import get_user_bijouteries
-from backend.permissions import (IsAdmin, IsAdminOrManager,
-                                 IsAdminOrManagerOrVendor)
+from backend.permissions import (CanManageBijouteries, CanManageReferentiel,
+                                 IsAdmin, IsAdminOrManager,
+                                 IsAdminOrManagerOrVendor, IsManager,
+                                 IsStaffAuthenticated)
 from backend.renderers import UserRenderer
 from backend.roles import ROLE_ADMIN, ROLE_MANAGER, ROLE_VENDOR, get_role_name
 from purchase.models import ProduitLine
 from store.models import (Bijouterie, Categorie, Gallery, Marque, MarquePurete,
-                          MarquePuretePrixHistory, Modele, Produit, Purete)
+                          MarquePuretePrixHistory, Modele, Produit, Purete,
+                          PureteProtectedError)
 from store.pagination import ProduitPagination
 from store.serializers import (BijouterieSerializer, CategorieSerializer,
                                MarquePuretePrixEvolutionPointSerializer,
                                MarquePuretePrixHistory,
                                MarquePuretePrixHistorySerializer,
                                MarquePureteSerializer, ModeleSerializer,
-                               ProduitSerializer, PureteSerializer)
+                               ProduitSerializer, PureteConflictError,
+                               PureteSerializer)
 
 from .serializers import (MarquePuretePrixHistorySerializer,
                           ProduitRechercheSerializer)
@@ -49,7 +53,10 @@ allowed_roles_admin_manager = ['admin', 'manager']
 # Create your views here.
 class BijouterieListAPIView(APIView):
     renderer_classes = [UserRenderer]
-    permission_classes = [IsAuthenticated]
+    permission_classes = [
+        IsStaffAuthenticated,
+        CanManageBijouteries | IsManager,
+    ]
 
     @swagger_auto_schema(
         operation_summary="Lister les bijouteries",
@@ -62,15 +69,22 @@ class BijouterieListAPIView(APIView):
             403: "Accès refusé"
         }
     )
+    
     def get(self, request):
 
-        user_role = getattr(request.user.user_role, 'role', None)
-        if user_role not in allowed_roles_admin_manager:
-            return Response({"message": "Access Denied"}, status=status.HTTP_403_FORBIDDEN)
+        bijouteries = get_user_bijouteries(
+            request.user
+        )
 
-        bijouteries = Bijouterie.objects.all()
-        serializer = BijouterieSerializer(bijouteries, many=True)
-        return Response(serializer.data, status=status.HTTP_200_OK)
+        serializer = BijouterieSerializer(
+            bijouteries,
+            many=True,
+        )
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_200_OK,
+        )
 
 class BijouterieCreateAPIView(APIView):
     """
@@ -87,7 +101,10 @@ class BijouterieCreateAPIView(APIView):
     - Validation par BijouterieSerializer.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [
+        IsStaffAuthenticated,
+        CanManageBijouteries,
+    ]
 
     @swagger_auto_schema(
         operation_summary="Créer une bijouterie",
@@ -197,7 +214,10 @@ class BijouterieUpdateAPIView(APIView):
 
     renderer_classes = [UserRenderer]
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [
+        IsStaffAuthenticated,
+        CanManageBijouteries | IsManager,
+    ]
 
     parser_classes = [
         MultiPartParser,
@@ -365,20 +385,24 @@ class BijouterieDeleteAPIView(APIView):
     Règles :
     - Administrateur uniquement.
     - Suppression définitive si aucune relation
-      protégée ne bloque l'opération.
+    protégée ne bloque l'opération.
     - Préservation des achats, ventes, factures
-      et autres données protégées.
+    et autres données protégées.
     """
 
     renderer_classes = [UserRenderer]
-    permission_classes = [IsAuthenticated]
+    permission_classes = [
+        IsStaffAuthenticated,
+        IsAdmin,
+    ]
 
     @swagger_auto_schema(
         operation_summary="Supprimer une bijouterie",
         operation_description=(
-            "Permet à un administrateur de supprimer "
-            "une bijouterie. La suppression est refusée "
-            "si des données liées sont protégées."
+            "Permet exclusivement à l'administrateur "
+            "principal de supprimer une bijouterie. "
+            "La suppression est refusée si des données "
+            "liées sont protégées."
         ),
         responses={
             204: "Bijouterie supprimée avec succès.",
@@ -444,329 +468,710 @@ class BijouterieDeleteAPIView(APIView):
             status=status.HTTP_204_NO_CONTENT,
         )
 
-
 class CategorieListAPIView(APIView):
+    """
+    Liste globale des catégories.
+
+    Accès :
+    - Administrateur principal.
+    - Administrateur secondaire autorisé.
+    - Manager actif et vérifié.
+    """
+
     renderer_classes = [UserRenderer]
-    permission_classes = [IsAuthenticated]
+
+    permission_classes = [
+        IsStaffAuthenticated,
+        CanManageReferentiel | IsManager,
+    ]
+
     parser_classes = [JSONParser]
 
     @swagger_auto_schema(
-        operation_description="Lister les catégories avec filtrage par nom (paramètre `search`).",
+        operation_summary="Lister les catégories",
+        operation_description=(
+            "Lister les catégories avec filtrage "
+            "par nom (paramètre search)."
+        ),
         manual_parameters=[
             openapi.Parameter(
-                'search', openapi.IN_QUERY,
+                "search",
+                openapi.IN_QUERY,
                 description="Filtrer par nom de catégorie",
-                type=openapi.TYPE_STRING
-            )
+                type=openapi.TYPE_STRING,
+            ),
         ],
-        responses={200: openapi.Response('Liste des catégories', CategorieSerializer(many=True))}
+        responses={
+            200: openapi.Response(
+                "Liste des catégories",
+                CategorieSerializer(many=True),
+            ),
+            401: "Authentification obligatoire.",
+            403: "Accès refusé.",
+        },
     )
     def get(self, request):
-        role = getattr(request.user.user_role, 'role', None)
-        if role not in ['admin', 'manager']:
-            return Response({"message": "Access Denied"}, status=403)
 
-        search_query = request.query_params.get('search')
+        search_query = request.query_params.get(
+            "search"
+        )
+
         categories = Categorie.objects.all()
 
         if search_query:
-            categories = categories.filter(nom__icontains=search_query)
+            categories = categories.filter(
+                nom__icontains=search_query,
+            )
 
-        serializer = CategorieSerializer(categories, many=True)
-        return Response(serializer.data)
+        serializer = CategorieSerializer(
+            categories,
+            many=True,
+        )
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_200_OK,
+        )
 
 
 class CategorieCreateAPIView(APIView):
+    """
+    Création d'une catégorie.
+
+    Accès :
+    - Administrateur principal.
+    - Administrateur secondaire autorisé.
+    - Manager actif et vérifié.
+    """
+
     renderer_classes = [UserRenderer]
-    permission_classes = [IsAuthenticated]
-    parser_classes = (FormParser, MultiPartParser, FileUploadParser)
+
+    permission_classes = [
+        IsStaffAuthenticated,
+        CanManageReferentiel | IsManager,
+    ]
+
+    parser_classes = (
+        FormParser,
+        MultiPartParser,
+        FileUploadParser,
+    )
 
     @swagger_auto_schema(
-        operation_description="Créer une nouvelle catégorie avec un nom et une image.",
+        operation_summary="Créer une catégorie",
+        operation_description=(
+            "Créer une nouvelle catégorie "
+            "avec un nom et une image."
+        ),
         request_body=CategorieSerializer,
         responses={
-            status.HTTP_201_CREATED: openapi.Response('Catégorie créée avec succès', CategorieSerializer),
-            status.HTTP_400_BAD_REQUEST: openapi.Response('Requête invalide')
-        }
+            201: openapi.Response(
+                "Catégorie créée avec succès.",
+                CategorieSerializer,
+            ),
+            400: "Données invalides.",
+            401: "Authentification obligatoire.",
+            403: "Accès refusé.",
+        },
     )
     def post(self, request):
-        role = getattr(request.user.user_role, 'role', None)
-        if role not in ['admin', 'manager']:
-            return Response({"message": "Access Denied"}, status=status.HTTP_403_FORBIDDEN)
 
-        serializer = CategorieSerializer(data=request.data)
-        if serializer.is_valid():
-            try:
+        serializer = CategorieSerializer(
+            data=request.data,
+        )
+
+        serializer.is_valid(
+            raise_exception=True,
+        )
+
+        try:
+            with transaction.atomic():
+
                 serializer.save()
-                return Response(serializer.data, status=status.HTTP_201_CREATED)
-            except Exception as e:
-                return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-    
+
+        except IntegrityError:
+
+            return Response(
+                {
+                    "detail": (
+                        "Impossible de créer la catégorie. "
+                        "Une contrainte d'intégrité "
+                        "n'est pas respectée."
+                    ),
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_201_CREATED,
+        )
+
 
 class CategorieUpdateAPIView(APIView):
+    """
+    Modification complète ou partielle
+    d'une catégorie.
+
+    Accès :
+    - Administrateur principal.
+    - Administrateur secondaire autorisé.
+    - Manager actif et vérifié.
+    """
+
     renderer_classes = [UserRenderer]
-    permission_classes = [IsAuthenticated]
-    parser_classes = (FormParser, MultiPartParser, FileUploadParser)
+
+    permission_classes = [
+        IsStaffAuthenticated,
+        CanManageReferentiel | IsManager,
+    ]
+
+    parser_classes = (
+        FormParser,
+        MultiPartParser,
+        FileUploadParser,
+    )
 
     def get_object(self, pk):
+
         try:
             return Categorie.objects.get(pk=pk)
+
         except Categorie.DoesNotExist:
             return None
 
-    def has_access(self, user):
-        return user.user_role and user.user_role.role in ['admin', 'manager']
+    def update_categorie(
+        self,
+        request,
+        pk,
+        partial=False,
+    ):
+
+        categorie = self.get_object(pk)
+
+        if categorie is None:
+
+            return Response(
+                {
+                    "message": "Catégorie non trouvée",
+                },
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        serializer = CategorieSerializer(
+            categorie,
+            data=request.data,
+            partial=partial,
+        )
+
+        serializer.is_valid(
+            raise_exception=True,
+        )
+
+        try:
+            with transaction.atomic():
+
+                serializer.save()
+
+        except IntegrityError:
+
+            return Response(
+                {
+                    "detail": (
+                        "Impossible de modifier la catégorie. "
+                        "Une contrainte d'intégrité "
+                        "n'est pas respectée."
+                    ),
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_200_OK,
+        )
 
     @swagger_auto_schema(
-        operation_summary="Modifier une catégorie (PUT)",
-        operation_description="Remplace complètement une catégorie existante.",
+        operation_summary=(
+            "Modifier une catégorie (PUT)"
+        ),
+        operation_description=(
+            "Remplace complètement "
+            "une catégorie existante."
+        ),
         request_body=CategorieSerializer,
         responses={
-            200: openapi.Response("Catégorie mise à jour avec succès", CategorieSerializer),
-            400: "Erreur de validation",
-            403: "Accès refusé",
-            404: "Catégorie non trouvée"
-        }
+            200: openapi.Response(
+                "Catégorie mise à jour avec succès.",
+                CategorieSerializer,
+            ),
+            400: "Erreur de validation.",
+            401: "Authentification obligatoire.",
+            403: "Accès refusé.",
+            404: "Catégorie non trouvée.",
+        },
     )
     def put(self, request, pk):
-        if not self.has_access(request.user):
-            return Response({"message": "Access Denied"}, status=status.HTTP_403_FORBIDDEN)
 
-        categorie = self.get_object(pk)
-        if not categorie:
-            return Response({"message": "Catégorie non trouvée"}, status=status.HTTP_404_NOT_FOUND)
-
-        serializer = CategorieSerializer(categorie, data=request.data)
-        if serializer.is_valid():
-            serializer.save()
-            return Response(serializer.data, status=status.HTTP_200_OK)
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        return self.update_categorie(
+            request=request,
+            pk=pk,
+            partial=False,
+        )
 
     @swagger_auto_schema(
-        operation_summary="Modifier partiellement une catégorie (PATCH)",
-        operation_description="Met à jour partiellement les champs d'une catégorie existante.",
+        operation_summary=(
+            "Modifier partiellement une catégorie (PATCH)"
+        ),
+        operation_description=(
+            "Met à jour partiellement les champs "
+            "d'une catégorie existante."
+        ),
         request_body=CategorieSerializer,
         responses={
-            200: openapi.Response("Catégorie mise à jour avec succès", CategorieSerializer),
-            400: "Erreur de validation",
-            403: "Accès refusé",
-            404: "Catégorie non trouvée"
-        }
+            200: openapi.Response(
+                "Catégorie mise à jour avec succès.",
+                CategorieSerializer,
+            ),
+            400: "Erreur de validation.",
+            401: "Authentification obligatoire.",
+            403: "Accès refusé.",
+            404: "Catégorie non trouvée.",
+        },
     )
     def patch(self, request, pk):
-        if not self.has_access(request.user):
-            return Response({"message": "Access Denied"}, status=status.HTTP_403_FORBIDDEN)
 
-        categorie = self.get_object(pk)
-        if not categorie:
-            return Response({"message": "Catégorie non trouvée"}, status=status.HTTP_404_NOT_FOUND)
+        return self.update_categorie(
+            request=request,
+            pk=pk,
+            partial=True,
+        )
 
-        serializer = CategorieSerializer(categorie, data=request.data, partial=True)
-        if serializer.is_valid():
-            serializer.save()
-            return Response(serializer.data, status=status.HTTP_200_OK)
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-    
 
 class CategorieDeleteAPIView(APIView):
+    """
+    Suppression d'une catégorie.
+
+    Accès :
+    - Administrateur principal.
+    - Administrateur secondaire autorisé.
+    - Manager actif et vérifié.
+
+    La suppression est interdite lorsque
+    la catégorie est protégée par une
+    relation avec un autre objet.
+    """
+
     renderer_classes = [UserRenderer]
-    permission_classes = [IsAuthenticated]
+
+    permission_classes = [
+        IsStaffAuthenticated,
+        CanManageReferentiel | IsManager,
+    ]
 
     @swagger_auto_schema(
         operation_summary="Supprimer une catégorie",
-        operation_description="Supprime une catégorie existante par son ID.",
+        operation_description=(
+            "Supprime une catégorie existante "
+            "si les contraintes d'intégrité "
+            "référentielle le permettent."
+        ),
         manual_parameters=[
             openapi.Parameter(
-                'pk',
+                "pk",
                 openapi.IN_PATH,
-                description="ID de la catégorie à supprimer",
+                description=(
+                    "ID de la catégorie à supprimer"
+                ),
                 type=openapi.TYPE_INTEGER,
-                required=True
-            )
+                required=True,
+            ),
         ],
         responses={
-            204: openapi.Response(description="Catégorie supprimée avec succès"),
-            403: "Accès refusé",
-            404: "Catégorie non trouvée"
-        }
+            204: openapi.Response(
+                description=(
+                    "Catégorie supprimée avec succès."
+                ),
+            ),
+            401: "Authentification obligatoire.",
+            403: "Accès refusé.",
+            404: "Catégorie non trouvée.",
+            409: (
+                "Catégorie utilisée ou protégée "
+                "par une relation existante."
+            ),
+        },
     )
     def delete(self, request, pk):
-        user = request.user
-        if not user.user_role or user.user_role.role not in ['admin', 'manager']:
-            return Response({"message": "Access Denied"}, status=status.HTTP_403_FORBIDDEN)
 
         try:
-            categorie = Categorie.objects.get(pk=pk)
-        except Categorie.DoesNotExist:
-            return Response({"message": "Catégorie non trouvée"}, status=status.HTTP_404_NOT_FOUND)
+            categorie = Categorie.objects.get(
+                pk=pk,
+            )
 
-        categorie.delete()
-        return Response({"message": "Catégorie supprimée avec succès."}, status=status.HTTP_204_NO_CONTENT)
+        except Categorie.DoesNotExist:
+
+            return Response(
+                {
+                    "message": "Catégorie non trouvée",
+                },
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        try:
+            with transaction.atomic():
+
+                categorie.delete()
+
+        except (ProtectedError, RestrictedError):
+
+            return Response(
+                {
+                    "detail": (
+                        "Impossible de supprimer cette "
+                        "catégorie car elle est utilisée "
+                        "par d'autres éléments du référentiel."
+                    ),
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        except IntegrityError:
+
+            return Response(
+                {
+                    "detail": (
+                        "Impossible de supprimer cette "
+                        "catégorie en raison d'une "
+                        "contrainte d'intégrité."
+                    ),
+                },
+                status=status.HTTP_409_CONFLICT,
+            )
+
+        return Response(
+            status=status.HTTP_204_NO_CONTENT,
+        )
 
 
 class PureteListAPIView(APIView):
+    """
+    Consultation du référentiel global des puretés.
+    """
+
     renderer_classes = [UserRenderer]
-    permission_classes = [IsAuthenticated]
+
+    permission_classes = [
+        IsStaffAuthenticated,
+        CanManageReferentiel | IsManager,
+    ]
 
     @swagger_auto_schema(
         operation_summary="Lister les puretés",
-        operation_description="Retourne la liste de toutes les puretés, avec option de filtrage par valeur partielle (`?search=`).",
+        operation_description=(
+            "Retourne la liste des puretés avec "
+            "une option de recherche par valeur."
+        ),
         manual_parameters=[
             openapi.Parameter(
-                'search', openapi.IN_QUERY,
-                description="Recherche partielle par valeur de pureté (ex: 18 ou 24K)",
-                type=openapi.TYPE_STRING
+                "search",
+                openapi.IN_QUERY,
+                description="Recherche partielle (ex : 18 ou 24)",
+                type=openapi.TYPE_STRING,
             )
         ],
-        responses={200: openapi.Response('Liste des puretés', PureteSerializer(many=True))}
+        responses={
+            200: openapi.Response(
+                "Liste des puretés",
+                PureteSerializer(many=True),
+            ),
+            401: "Authentification requise",
+            403: "Accès refusé",
+        },
     )
     def get(self, request):
-        user = request.user
-        if not user.user_role or user.user_role.role not in ['admin', 'manager']:
-            return Response({"message": "Access Denied"}, status=status.HTTP_403_FORBIDDEN)
 
-        search = request.query_params.get('search', None)
+        search = request.query_params.get("search")
+
         queryset = Purete.objects.all()
+
         if search:
-            queryset = queryset.filter(Q(purete__icontains=search))
+            queryset = queryset.filter(
+                purete__icontains=search
+            )
 
-        serializer = PureteSerializer(queryset, many=True)
-        return Response(serializer.data)
+        serializer = PureteSerializer(
+            queryset,
+            many=True,
+        )
 
+        return Response(
+            serializer.data,
+            status=status.HTTP_200_OK,
+        )
 
 
 class PureteCreateAPIView(APIView):
+    """
+    Création d'une pureté dans le référentiel global.
+    """
+
     renderer_classes = [UserRenderer]
-    permission_classes = [IsAuthenticated]
+
+    permission_classes = [
+        IsStaffAuthenticated,
+        CanManageReferentiel | IsManager,
+    ]
 
     @swagger_auto_schema(
         operation_summary="Créer une nouvelle pureté",
-        operation_description="Permet à un administrateur ou un manager d'ajouter une nouvelle pureté (ex : 18K, 24K).",
+        operation_description=(
+            "Permet à un utilisateur Staff autorisé "
+            "de créer une nouvelle pureté."
+        ),
         request_body=PureteSerializer,
         responses={
-            status.HTTP_201_CREATED: openapi.Response('Pureté créée avec succès', PureteSerializer),
-            status.HTTP_400_BAD_REQUEST: openapi.Response('Erreur de validation')
-        }
+            201: openapi.Response(
+                "Pureté créée avec succès",
+                PureteSerializer,
+            ),
+            400: "Erreur de validation",
+            401: "Authentification requise",
+            403: "Accès refusé",
+            409: "Conflit avec une protection métier",
+        },
     )
     def post(self, request):
-        user = request.user
-        if not user.user_role or user.user_role.role not in ['admin', 'manager']:
-            return Response({"message": "Access Denied"}, status=status.HTTP_403_FORBIDDEN)
 
-        serializer = PureteSerializer(data=request.data)
-        if serializer.is_valid():
-            serializer.save()
-            return Response(serializer.data, status=status.HTTP_201_CREATED)
-        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-    
+        serializer = PureteSerializer(
+            data=request.data
+        )
+
+        serializer.is_valid(
+            raise_exception=True
+        )
+
+        try:
+            with transaction.atomic():
+                serializer.save()
+
+        except IntegrityError:
+            return Response(
+                {
+                    "detail": (
+                        "Impossible de créer cette pureté. "
+                        "Vérifiez son unicité."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_201_CREATED,
+        )
+
 
 
 class PureteUpdateAPIView(APIView):
+    """
+    Modification d'une pureté non initiale et inutilisée.
+    """
+
     renderer_classes = [UserRenderer]
-    permission_classes = [IsAuthenticated]
+
+    permission_classes = [
+        IsStaffAuthenticated,
+        CanManageReferentiel | IsManager,
+    ]
+
+    # ========================================================
+    # METHODE COMMUNE DE MODIFICATION
+    # ========================================================
+
+    def update_purete(self, request, pk, partial=False):
+
+        try:
+            with transaction.atomic():
+
+                purete = get_object_or_404(
+                    Purete.objects.select_for_update(),
+                    pk=pk,
+                )
+
+                serializer = PureteSerializer(
+                    purete,
+                    data=request.data,
+                    partial=partial,
+                )
+
+                serializer.is_valid(
+                    raise_exception=True
+                )
+
+                serializer.save()
+
+        except IntegrityError:
+            return Response(
+                {
+                    "detail": (
+                        "Impossible de modifier cette pureté. "
+                        "Vérifiez son unicité."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        return Response(
+            serializer.data,
+            status=status.HTTP_200_OK,
+        )
+
+    # ========================================================
+    # MODIFICATION COMPLETE
+    # ========================================================
 
     @swagger_auto_schema(
         operation_summary="Modifier une pureté",
-        operation_description="Permet à un admin ou un manager de mettre à jour une pureté existante (PUT).",
+        operation_description=(
+            "Modification complète d'une pureté. "
+            "Les puretés initiales et utilisées "
+            "sont protégées."
+        ),
         request_body=PureteSerializer,
         responses={
-            200: openapi.Response("Mise à jour réussie", PureteSerializer),
+            200: openapi.Response(
+                "Mise à jour réussie",
+                PureteSerializer,
+            ),
             400: "Erreur de validation",
+            401: "Authentification requise",
             403: "Accès refusé",
-            404: "Pureté non trouvée"
-        }
+            404: "Pureté introuvable",
+            409: "Pureté protégée",
+        },
     )
     def put(self, request, pk):
-        user = request.user
-        if not user.user_role or user.user_role.role not in ['admin', 'manager']:
-            return Response({"message": "Access Denied"}, status=403)
 
-        purete = self.get_object(pk)
-        if not purete:
-            return Response({"message": "Pureté introuvable"}, status=404)
+        return self.update_purete(
+            request,
+            pk,
+            partial=False,
+        )
 
-        serializer = PureteSerializer(purete, data=request.data)
-        if serializer.is_valid():
-            serializer.save()
-            return Response(serializer.data)
-        return Response(serializer.errors, status=400)
+    # ========================================================
+    # MODIFICATION PARTIELLE
+    # ========================================================
 
     @swagger_auto_schema(
         operation_summary="Modifier partiellement une pureté",
-        operation_description="Permet de modifier partiellement une pureté existante (PATCH).",
+        operation_description=(
+            "Modification partielle d'une pureté. "
+            "Les puretés initiales et utilisées "
+            "sont protégées."
+        ),
         request_body=PureteSerializer,
         responses={
-            200: openapi.Response("Mise à jour partielle réussie", PureteSerializer),
+            200: openapi.Response(
+                "Mise à jour partielle réussie",
+                PureteSerializer,
+            ),
             400: "Erreur de validation",
+            401: "Authentification requise",
             403: "Accès refusé",
-            404: "Pureté non trouvée"
-        }
+            404: "Pureté introuvable",
+            409: "Pureté protégée",
+        },
     )
     def patch(self, request, pk):
-        user = request.user
-        if not user.user_role or user.user_role.role not in ['admin', 'manager']:
-            return Response({"message": "Access Denied"}, status=403)
 
-        purete = self.get_object(pk)
-        if not purete:
-            return Response({"message": "Pureté introuvable"}, status=404)
-
-        serializer = PureteSerializer(purete, data=request.data, partial=True)
-        if serializer.is_valid():
-            serializer.save()
-            return Response(serializer.data)
-        return Response(serializer.errors, status=400)
-
-    def get_object(self, pk):
-        try:
-            return Purete.objects.get(pk=pk)
-        except Purete.DoesNotExist:
-            return None
+        return self.update_purete(
+            request,
+            pk,
+            partial=True,
+        )
 
 
 class PureteDeleteAPIView(APIView):
+    """
+    Suppression d'une pureté non initiale et inutilisée.
+    """
+
     renderer_classes = [UserRenderer]
-    permission_classes = [IsAuthenticated]
+
+    permission_classes = [
+        IsStaffAuthenticated,
+        CanManageReferentiel | IsManager,
+    ]
 
     @swagger_auto_schema(
         operation_summary="Supprimer une pureté",
-        operation_description="Supprime une pureté par son ID. Accès réservé aux rôles admin ou manager.",
+        operation_description=(
+            "Supprime une pureté non initiale et inutilisée. "
+            "Les puretés initiales 18K et 21K ainsi que "
+            "les puretés utilisées sont protégées."
+        ),
         manual_parameters=[
             openapi.Parameter(
-                name='pk',
+                name="pk",
                 in_=openapi.IN_PATH,
                 description="ID de la pureté à supprimer",
-                type=openapi.TYPE_INTEGER
+                type=openapi.TYPE_INTEGER,
+                required=True,
             )
         ],
         responses={
-            204: "Supprimée avec succès",
+            204: "Pureté supprimée avec succès",
+            401: "Authentification requise",
             403: "Accès refusé",
-            404: "Pureté introuvable"
-        }
+            404: "Pureté introuvable",
+            409: "Pureté protégée ou déjà utilisée",
+        },
     )
     def delete(self, request, pk):
-        user = request.user
-        if not user.user_role or user.user_role.role not in ['admin', 'manager']:
-            return Response({"message": "Access Denied"}, status=403)
 
-        purete = self.get_object(pk)
-        if not purete:
-            return Response({"detail": "Pureté introuvable"}, status=404)
-
-        purete.delete()
-        return Response({"message": "Pureté supprimée avec succès"}, status=204)
-
-    def get_object(self, pk):
         try:
-            return Purete.objects.get(pk=pk)
-        except Purete.DoesNotExist:
-            return None
+            with transaction.atomic():
+
+                purete = get_object_or_404(
+                    Purete.objects.select_for_update(),
+                    pk=pk,
+                )
+
+                purete.delete()
+
+        except PureteProtectedError as exc:
+
+            raise PureteConflictError(
+                detail=exc.messages[0]
+            ) from exc
+
+        except (ProtectedError, RestrictedError):
+
+            raise PureteConflictError(
+                detail=(
+                    "Cette pureté est liée à des données "
+                    "existantes et ne peut être supprimée."
+                )
+            )
+
+        except IntegrityError:
+
+            raise PureteConflictError(
+                detail=(
+                    "La suppression de cette pureté "
+                    "est impossible en raison de "
+                    "contraintes d'intégrité."
+                )
+            )
+
+        return Response(
+            status=status.HTTP_204_NO_CONTENT
+        )
 
 
 class ListMarquePureteView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     @swagger_auto_schema(
         operation_summary="Lister les marques avec puretés et prix",
@@ -819,7 +1224,7 @@ class ListMarquePureteView(APIView):
     
 
 class CreateMarquePureteView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     @swagger_auto_schema(
         operation_summary="Créer/mettre à jour Marque–Pureté (et journaliser l'ancien prix)",
@@ -941,7 +1346,7 @@ class CreateMarquePureteView(APIView):
         
 
 class MarqueUpdateAPIView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     allowed_roles_admin_manager = ["admin", "manager"]
 
@@ -1116,7 +1521,7 @@ class MarqueUpdateAPIView(APIView):
 
 
 class MarquePureteHistoryListView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     @swagger_auto_schema(
         operation_summary="Lister l'historique des prix Marque ↔ Pureté",
@@ -1143,7 +1548,10 @@ class MarquePureteHistoryListView(APIView):
                             "ancien_prix": openapi.Schema(type=openapi.TYPE_STRING),
                             "nouveau_prix": openapi.Schema(type=openapi.TYPE_STRING),
                             "date_modification": openapi.Schema(type=openapi.TYPE_STRING, format="date-time"),
-                            "modifier_par": openapi.Schema(type=openapi.TYPE_STRING, nullable=True),
+                            "modifier_par": openapi.Schema(
+                                type=openapi.TYPE_STRING,
+                                x_nullable=True,
+                            ),
                         }
                     )
                 )
@@ -1271,7 +1679,7 @@ class MarquePureteHistoryListView(APIView):
 
 class MarqueDeleteAPIView(APIView):
     renderer_classes = [UserRenderer]
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     # ✅ Rôles autorisés à supprimer une marque
     allowed_roles_admin_manager = ['admin', 'manager']
@@ -1314,7 +1722,7 @@ class MarqueDeleteAPIView(APIView):
 
 class ModeleListAPIView(APIView):
     renderer_classes = [UserRenderer]
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     # ✅ Rôles autorisés
     allowed_roles_admin_manager = ['admin', 'manager']
@@ -1360,7 +1768,7 @@ class ModeleListAPIView(APIView):
 
 class ModeleCreateAPIView(APIView):
     renderer_classes = [UserRenderer]
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     # ✅ Rôles autorisés pour créer un modèle
     allowed_roles_admin_manager = ['admin', 'manager']
@@ -1400,7 +1808,7 @@ class ModeleCreateAPIView(APIView):
 
 class ModeleUpdateAPIView(APIView):
     renderer_classes = [UserRenderer]
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     # ✅ Liste des rôles autorisés
     allowed_roles_admin_manager = ['admin', 'manager']
@@ -1465,7 +1873,7 @@ class ModeleUpdateAPIView(APIView):
     
 class ModeleDeleteAPIView(APIView):
     renderer_classes = [UserRenderer]
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
     def get_object(self, pk):
         try:
             return Modele.objects.get(pk=pk)
@@ -1502,7 +1910,7 @@ class ProduitRecherchePagination(PageNumberPagination):
 
 class ProduitRechercheQRView(APIView):
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     @swagger_auto_schema(
         operation_id="rechercherProduitParQR",
@@ -1633,7 +2041,7 @@ class ProduitRechercheView(APIView):
     Recherche insensible à la casse.
     """
 
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     @swagger_auto_schema(
         operation_summary="Rechercher un produit du catalogue",
@@ -1807,7 +2215,7 @@ class ProduitListAPIView(APIView):
     renderer_classes = [UserRenderer]
 
     permission_classes = [
-        IsAuthenticated,
+        IsStaffAuthenticated,
         IsAdminOrManager,
     ]
 
@@ -1945,7 +2353,10 @@ class ProduitCreateAPIView(APIView):
     caractéristiques correspondent.
     """
 
-    permission_classes = [IsAdminOrManager]
+    permission_classes = [
+        IsStaffAuthenticated,
+        IsAdminOrManager,
+    ]
     parser_classes = [MultiPartParser, FormParser]
 
     @swagger_auto_schema(
@@ -2117,7 +2528,7 @@ class ProduitCreateAPIView(APIView):
 
 
 class ProduitDetailSlugView(APIView):
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
     renderer_classes = [UserRenderer]
 
     @swagger_auto_schema(
@@ -2195,7 +2606,7 @@ class ProduitDetailSlugView(APIView):
 
 class ProduitGetOneAPIView(APIView):
     renderer_classes = [UserRenderer]
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     def get_object(self, pk):
         try:
@@ -2266,7 +2677,7 @@ class ProduitGetOneAPIView(APIView):
 
 class ProduitUpdateAPIView(APIView):
     renderer_classes = [UserRenderer]
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
     parser_classes = [MultiPartParser, FormParser]
 
     def get_object(self, pk):
@@ -2402,7 +2813,7 @@ class ProduitUpdateAPIView(APIView):
 
 class ProduitDeleteAPIView(APIView):
     renderer_classes = [UserRenderer]
-    permission_classes = [IsAuthenticated]
+    permission_classes = [IsStaffAuthenticated]
 
     def get_object(self, pk):
         try:
@@ -2513,7 +2924,10 @@ class ProduitDeleteAPIView(APIView):
 
 
 class MarquePuretePriceEvolutionView(APIView):
-    permission_classes = [IsAuthenticated, IsAdminOrManagerOrVendor]
+    permission_classes = [
+        IsStaffAuthenticated,
+        IsAdminOrManagerOrVendor,
+    ]
 
     @swagger_auto_schema(
         operation_id="getMarquePuretePriceEvolution",
@@ -2649,7 +3063,10 @@ class MarquePuretePrixHistoryListView(ListAPIView):
     """
     Audit des changements de prix marque/pureté.
     """
-    permission_classes = [IsAuthenticated, IsAdminOrManager]
+    permission_classes = [
+        IsStaffAuthenticated,
+        IsAdminOrManager,
+    ]
     serializer_class = MarquePuretePrixHistorySerializer
     filter_backends = [DjangoFilterBackend]
     filterset_fields = ["bijouterie", "marque", "purete", "source", "changed_by"]
@@ -2771,7 +3188,10 @@ class MarquePuretePrixEvolutionView(APIView):
     """
     Retourne les points chronologiques d'évolution du prix.
     """
-    permission_classes = [IsAuthenticated, IsAdminOrManagerOrVendor]
+    permission_classes = [
+        IsStaffAuthenticated,
+        IsAdminOrManagerOrVendor,
+    ]
 
     @swagger_auto_schema(
         operation_id="getMarquePuretePrixEvolution",
@@ -2938,7 +3358,10 @@ class MarquePuretePriceRollbackView(APIView):
     """
     Restaure un ancien prix à partir d'une ligne d'historique.
     """
-    permission_classes = [IsAuthenticated, IsAdminOrManager]
+    permission_classes = [
+        IsStaffAuthenticated,
+        IsAdminOrManager,
+    ]
 
     @swagger_auto_schema(
         operation_id="rollbackMarquePuretePrice",
@@ -3065,7 +3488,10 @@ class MarquePuretePriceCompareDatesView(APIView):
     """
     Compare le prix d'une combinaison marque / pureté entre deux dates.
     """
-    permission_classes = [IsAuthenticated, IsAdminOrManagerOrVendor]
+    permission_classes = [
+        IsStaffAuthenticated,
+        IsAdminOrManagerOrVendor,
+    ]
 
     def get_price_at(self, *, marque, purete, bijouterie_id, dt):
         qs = MarquePuretePrixHistory.objects.filter(

@@ -1,11 +1,10 @@
 # backend/roles.py
-
 from __future__ import annotations
 
 from typing import Optional
 
 # ============================================================
-# Constantes des rôles
+# 1. CONSTANTES DES RÔLES
 # ============================================================
 
 ROLE_ADMIN = "admin"
@@ -13,6 +12,8 @@ ROLE_MANAGER = "manager"
 ROLE_VENDOR = "vendor"
 ROLE_CASHIER = "cashier"
 ROLE_BUYER = "buyer"
+ROLE_USER = "user"
+
 
 
 ALL_ROLES = frozenset({
@@ -24,7 +25,6 @@ ALL_ROLES = frozenset({
 })
 
 
-# Alias utile si d'autres fichiers l'utilisent déjà.
 SYSTEM_ROLES = ALL_ROLES
 
 
@@ -34,14 +34,27 @@ ALLOWED_ROLES_ADMIN_MANAGER = frozenset({
 })
 
 
-# Ordre de priorité des profils staff.
-#
-# Important :
-# normalement un utilisateur ne doit avoir qu'un seul
-# profil staff vérifié.
-#
-# Cet ordre sert uniquement de sécurité en présence
-# d'anciennes données incohérentes.
+# ============================================================
+# CONTEXTES D'AUTHENTIFICATION — STAFF / PUBLIC
+# ============================================================
+
+AUTH_SCOPE_STAFF = "staff"
+
+AUTH_SCOPE_PUBLIC = "public"
+
+
+ALL_AUTH_SCOPES = frozenset({
+    AUTH_SCOPE_STAFF,
+    AUTH_SCOPE_PUBLIC,
+})
+
+# ============================================================
+# 2. PROFILS STAFF
+# ============================================================
+
+ADMIN_PROFILE_ATTRIBUTE = "staff_admin_profile"
+
+
 STAFF_ROLE_PROFILES = (
     (
         ROLE_MANAGER,
@@ -63,20 +76,12 @@ STAFF_ROLE_PROFILES = (
 
 
 # ============================================================
-# Helpers internes
+# 3. HELPERS INTERNES
 # ============================================================
 
 def _normalize(
     value: Optional[str],
 ) -> Optional[str]:
-    """
-    Normalise une valeur de rôle.
-
-    Exemples :
-        " Manager " -> "manager"
-        ""          -> None
-        None        -> None
-    """
 
     if value is None:
         return None
@@ -87,12 +92,6 @@ def _normalize(
 
 
 def _is_verified_profile(profile) -> bool:
-    """
-    Retourne True uniquement si :
-
-    - le profil existe ;
-    - le profil possède verifie=True.
-    """
 
     return bool(
         profile
@@ -105,13 +104,6 @@ def _is_verified_profile(profile) -> bool:
 
 
 def _is_active_authenticated_user(user) -> bool:
-    """
-    Vérifie que l'utilisateur :
-
-    - existe ;
-    - est authentifié ;
-    - est actif.
-    """
 
     return bool(
         user
@@ -129,25 +121,46 @@ def _is_active_authenticated_user(user) -> bool:
 
 
 # ============================================================
-# Profils staff
+# 4. RÔLE DÉCLARÉ
+# ============================================================
+
+def get_declared_role_name(
+    user,
+) -> Optional[str]:
+    """
+    Retourne le rôle enregistré dans user_role.
+
+    Cette fonction ne donne aucune permission.
+
+    Elle peut notamment être utilisée lors de la
+    réactivation d'un profil professionnel.
+    """
+
+    if user is None:
+        return None
+
+    user_role = getattr(
+        user,
+        "user_role",
+        None,
+    )
+
+    return _normalize(
+        getattr(
+            user_role,
+            "role",
+            None,
+        )
+    )
+
+
+# ============================================================
+# 5. PROFILS STAFF VÉRIFIÉS
 # ============================================================
 
 def get_verified_staff_roles(
     user,
 ) -> list[str]:
-    """
-    Retourne tous les rôles staff vérifiés de l'utilisateur.
-
-    En fonctionnement normal, cette liste doit contenir
-    au maximum un rôle.
-
-    Exemple :
-
-        ["manager"]
-
-    Une liste contenant plusieurs rôles indique généralement
-    une incohérence dans les données.
-    """
 
     if not _is_active_authenticated_user(user):
         return []
@@ -155,6 +168,7 @@ def get_verified_staff_roles(
     verified_roles: list[str] = []
 
     for role_name, profile_attribute in STAFF_ROLE_PROFILES:
+
         profile = getattr(
             user,
             profile_attribute,
@@ -170,12 +184,6 @@ def get_verified_staff_roles(
 def has_multiple_verified_staff_roles(
     user,
 ) -> bool:
-    """
-    Indique si l'utilisateur possède plusieurs
-    profils staff vérifiés.
-
-    Cette situation ne devrait normalement jamais arriver.
-    """
 
     return len(
         get_verified_staff_roles(user)
@@ -183,7 +191,65 @@ def has_multiple_verified_staff_roles(
 
 
 # ============================================================
-# Résolution du rôle
+# 6. PROFIL ADMINISTRATEUR
+# ============================================================
+
+def get_verified_administrator_profile(user):
+    """
+    Retourne un profil administrateur valide.
+
+    Principal :
+        is_superuser=True
+        is_staff=True
+        user_role=admin
+        is_principal=True
+
+    Secondaire :
+        is_superuser=False
+        is_staff=True
+        user_role=admin
+        is_principal=False
+    """
+
+    if not _is_active_authenticated_user(user):
+        return None
+
+    if not getattr(user, "is_staff", False):
+        return None
+
+    if get_declared_role_name(user) != ROLE_ADMIN:
+        return None
+
+    administrator = getattr(
+        user,
+        ADMIN_PROFILE_ATTRIBUTE,
+        None,
+    )
+
+    if not _is_verified_profile(administrator):
+        return None
+
+    # Aucun cumul de rôles professionnels vérifiés.
+    if get_verified_staff_roles(user):
+        return None
+
+    is_superuser = bool(
+        getattr(user, "is_superuser", False)
+    )
+
+    is_principal = bool(
+        getattr(administrator, "is_principal", False)
+    )
+
+    # Les deux valeurs doivent correspondre.
+    if is_superuser != is_principal:
+        return None
+
+    return administrator
+
+
+# ============================================================
+# 7. RÉSOLUTION DU RÔLE EFFECTIF
 # ============================================================
 
 def get_role_name(
@@ -192,124 +258,80 @@ def get_role_name(
     """
     Retourne le rôle effectif de l'utilisateur.
 
-    Priorité :
+    Un compte désactivé ne possède aucun rôle actif.
 
-    1. Superuser Django actif
-        -> admin
+    Un administrateur doit avoir un profil
+    Administrator vérifié.
 
-    2. Profil staff vérifié
-        -> manager / cashier / vendor / buyer
-
-    3. user_role.role == "admin"
-        -> admin
-
-    4. Sinon
-        -> None
-
-
-    Règles importantes
-    -------------------
-
-    - un utilisateur non authentifié n'a aucun rôle ;
-
-    - un utilisateur désactivé (is_active=False)
-      n'a aucun rôle actif ;
-
-    - un profil staff n'est actif que si verifie=True ;
-
-    - les rôles staff sont déterminés par les profils ;
-
-    - user_role est utilisé uniquement pour
-      l'administrateur applicatif ;
-
-    - un utilisateur devrait normalement avoir
-      au maximum un profil staff vérifié.
-
-
-    Compatibilité historique
-    -------------------------
-
-    Si plusieurs profils staff sont vérifiés par erreur,
-    le premier rôle défini dans STAFF_ROLE_PROFILES
-    est retenu.
-
-    L'ordre actuel est :
-
-        manager
-        cashier
-        vendor
-        buyer
+    Les autres rôles professionnels restent
+    déterminés par les profils staff vérifiés.
     """
 
     if not _is_active_authenticated_user(user):
         return None
 
-    # --------------------------------------------------------
-    # Superuser Django
-    # --------------------------------------------------------
+    declared_role = get_declared_role_name(user)
 
-    if getattr(
+    administrator = getattr(
         user,
-        "is_superuser",
-        False,
-    ):
-        return ROLE_ADMIN
+        ADMIN_PROFILE_ATTRIBUTE,
+        None,
+    )
 
     # --------------------------------------------------------
-    # Profils staff
+    # ADMINISTRATEUR
+    # --------------------------------------------------------
+
+    if (
+        getattr(user, "is_superuser", False)
+        or declared_role == ROLE_ADMIN
+        or administrator is not None
+    ):
+
+        if get_verified_administrator_profile(user):
+            return ROLE_ADMIN
+
+        # Aucun retour vers un autre rôle si le
+        # compte administrateur est invalide.
+        return None
+
+    # --------------------------------------------------------
+    # PROFILS STAFF
     # --------------------------------------------------------
 
     verified_staff_roles = get_verified_staff_roles(
         user
     )
 
-    if verified_staff_roles:
-        return verified_staff_roles[0]
+    # Refuser les profils multiples incohérents.
+    if len(verified_staff_roles) > 1:
+        return None
 
-    # --------------------------------------------------------
-    # Administrateur applicatif
-    # --------------------------------------------------------
+    if len(verified_staff_roles) == 1:
 
-    user_role = getattr(
-        user,
-        "user_role",
-        None,
-    )
+        effective_role = verified_staff_roles[0]
 
-    role_name = _normalize(
-        getattr(
-            user_role,
-            "role",
+        # Compatibilité avec les anciens comptes
+        # dont user_role est encore NULL.
+        if declared_role not in {
             None,
-        )
-    )
+            effective_role,
+        }:
+            return None
 
-    if role_name == ROLE_ADMIN:
-        return ROLE_ADMIN
+        return effective_role
 
     return None
 
 
 # ============================================================
-# Vérifications de rôles
+# 8. VÉRIFICATION DES RÔLES
 # ============================================================
 
 def has_role(
     user,
     *roles: str,
 ) -> bool:
-    """
-    Vérifie si l'utilisateur possède au moins
-    l'un des rôles demandés.
-
-    Exemple :
-
-        has_role(
-            request.user,
-            ROLE_ADMIN,
-            ROLE_MANAGER,
-        )
-    """
 
     if not roles:
         return False
@@ -328,10 +350,11 @@ def has_role(
     return get_role_name(user) in normalized_roles
 
 
+# ============================================================
+# 9. ADMINISTRATEURS
+# ============================================================
+
 def is_admin(user) -> bool:
-    """
-    Vérifie si l'utilisateur est administrateur.
-    """
 
     return has_role(
         user,
@@ -339,10 +362,43 @@ def is_admin(user) -> bool:
     )
 
 
+def is_principal_admin(user) -> bool:
+    """
+    Vérifie si l'utilisateur est
+    l'administrateur principal.
+    """
+
+    administrator = get_verified_administrator_profile(
+        user
+    )
+
+    return bool(
+        administrator
+        and administrator.is_principal
+    )
+
+
+def is_secondary_admin(user) -> bool:
+    """
+    Vérifie si l'utilisateur est
+    un administrateur secondaire.
+    """
+
+    administrator = get_verified_administrator_profile(
+        user
+    )
+
+    return bool(
+        administrator
+        and not administrator.is_principal
+    )
+
+
+# ============================================================
+# 10. AUTRES RÔLES PROFESSIONNELS
+# ============================================================
+
 def is_manager(user) -> bool:
-    """
-    Vérifie si l'utilisateur est manager.
-    """
 
     return has_role(
         user,
@@ -351,9 +407,6 @@ def is_manager(user) -> bool:
 
 
 def is_vendor(user) -> bool:
-    """
-    Vérifie si l'utilisateur est vendeur.
-    """
 
     return has_role(
         user,
@@ -362,9 +415,6 @@ def is_vendor(user) -> bool:
 
 
 def is_cashier(user) -> bool:
-    """
-    Vérifie si l'utilisateur est caissier.
-    """
 
     return has_role(
         user,
@@ -373,9 +423,6 @@ def is_cashier(user) -> bool:
 
 
 def is_buyer(user) -> bool:
-    """
-    Vérifie si l'utilisateur est responsable rachat.
-    """
 
     return has_role(
         user,
@@ -384,14 +431,211 @@ def is_buyer(user) -> bool:
 
 
 def is_admin_or_manager(user) -> bool:
-    """
-    Vérifie si l'utilisateur est admin ou manager.
-    """
 
     return has_role(
         user,
         ROLE_ADMIN,
         ROLE_MANAGER,
     )
-    
 
+
+# ============================================================
+# 11. UTILISATEUR SIMPLE
+# ============================================================
+
+def is_simple_user(user) -> bool:
+    """
+    Un utilisateur simple :
+
+    - possède un compte actif ;
+    - est authentifié ;
+    - n'est pas superuser ;
+    - n'est pas staff ;
+    - ne possède aucun profil administrateur ;
+    - ne possède aucun profil professionnel ;
+    - ne possède aucun rôle professionnel.
+    """
+
+    if not _is_active_authenticated_user(user):
+        return False
+
+    if getattr(user, "is_superuser", False):
+        return False
+
+    if getattr(user, "is_staff", False):
+        return False
+
+    # Profil administrateur actif ou désactivé.
+    if getattr(
+        user,
+        ADMIN_PROFILE_ATTRIBUTE,
+        None,
+    ) is not None:
+        return False
+
+    # Profils professionnels actifs ou désactivés.
+    for _, profile_attribute in STAFF_ROLE_PROFILES:
+
+        profile = getattr(
+            user,
+            profile_attribute,
+            None,
+        )
+
+        if profile is not None:
+            return False
+
+    declared_role = get_declared_role_name(user)
+
+    return declared_role in {
+        None,
+        ROLE_USER,
+    }
+
+
+# ============================================================
+# 12. RÉSOLUTION DU RÔLE POUR LES JWT
+# ============================================================
+
+def get_jwt_role_name(
+    user,
+) -> Optional[str]:
+    """
+    Retourne le rôle utilisé pour déterminer
+    les durées de validité des JWT.
+
+    Ne donne aucune permission supplémentaire.
+    """
+
+    if not _is_active_authenticated_user(user):
+        return None
+
+    role_name = get_role_name(user)
+
+    if role_name in ALL_ROLES:
+        return role_name
+
+    if is_simple_user(user):
+        return ROLE_USER
+
+    return None
+
+
+
+# ============================================================
+# 13. SÉPARATION DES ESPACES STAFF ET PUBLIC
+# ============================================================
+
+def is_staff_user(user) -> bool:
+    """
+    Vérifie si le compte possède un rôle
+    professionnel valide.
+
+    Ne pas confondre avec user.is_staff,
+    utilisé notamment par Django Admin.
+    """
+
+    return get_role_name(user) in ALL_ROLES
+
+
+def is_public_user(user) -> bool:
+    """
+    Vérifie si le compte est un utilisateur simple.
+
+    Un profil professionnel désactivé ne peut
+    pas devenir automatiquement un compte public.
+    """
+
+    return is_simple_user(user)
+
+
+# ============================================================
+# DÉTERMINATION DU CONTEXTE D'AUTHENTIFICATION
+# ============================================================
+
+def get_auth_scope(user) -> Optional[str]:
+    """
+    Détermine l'espace d'authentification
+    auquel le compte est éligible.
+
+    Retourne :
+
+        staff  : compte professionnel valide.
+        public : utilisateur simple valide.
+        None   : compte non autorisé.
+
+    Cette fonction ne délivre aucun token et
+    ne remplace pas les contrôles de sécurité.
+    """
+
+    if not _is_active_authenticated_user(user):
+        return None
+
+    if getattr(user, "pk", None) is None:
+        return None
+
+    if is_staff_user(user):
+        return AUTH_SCOPE_STAFF
+
+    if is_public_user(user):
+        return AUTH_SCOPE_PUBLIC
+
+    return None
+
+
+# ============================================================
+# VÉRIFICATION DU CONTEXTE D'AUTHENTIFICATION
+# ============================================================
+
+def has_auth_scope(
+    user,
+    scope: str,
+) -> bool:
+    """
+    Vérifie si le compte appartient
+    au contexte demandé.
+    """
+
+    if (
+        not isinstance(scope, str)
+        or scope not in ALL_AUTH_SCOPES
+    ):
+        return False
+
+    return get_auth_scope(user) == scope
+
+
+# ============================================================
+# ÉLIGIBILITÉ À L'ESPACE PRIVÉ — STAFF
+# ============================================================
+
+def can_authenticate_staff(user) -> bool:
+    """
+    Vérifie l'éligibilité du compte
+    à l'espace professionnel.
+
+    Les contrôles du mot de passe, du mode
+    d'urgence et de la session administrative
+    restent obligatoires.
+    """
+
+    return has_auth_scope(
+        user,
+        AUTH_SCOPE_STAFF,
+    )
+
+
+# ============================================================
+# ÉLIGIBILITÉ À L'ESPACE PUBLIC — CLIENT
+# ============================================================
+
+def can_authenticate_public(user) -> bool:
+    """
+    Vérifie l'éligibilité du compte
+    à l'espace client authentifié.
+    """
+
+    return has_auth_scope(
+        user,
+        AUTH_SCOPE_PUBLIC,
+    )

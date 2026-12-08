@@ -5,48 +5,51 @@ from __future__ import annotations
 from decimal import Decimal
 
 from django.conf import settings
-from django.core.exceptions import ValidationError
-from django.db import models
-from django.db.models import Q
+from django.core.exceptions import ObjectDoesNotExist, ValidationError
+from django.db import models, transaction
+from django.db.models import F, Q
 from django.utils import timezone
 
 # ============================================================
-# Types de mouvements
+# TYPES DE MOUVEMENTS
 # ============================================================
 
 class MovementType(models.TextChoices):
-    # Entrées
+
     PURCHASE_IN = "PURCHASE_IN", "Entrée fournisseur"
     RETURN_IN = "RETURN_IN", "Retour client"
 
-    # Sorties
     SALE_OUT = "SALE_OUT", "Vente"
 
-    # Gestion interne
     VENDOR_ASSIGN = "VENDOR_ASSIGN", "Affectation vendeur"
+    VENDOR_RETURN = "VENDOR_RETURN", "Retour stock vendeur"
 
-    # Annulation
+    ECOMMERCE_ASSIGN = "ECOMMERCE_ASSIGN", "Affectation e-commerce"
+    ECOMMERCE_RETURN = "ECOMMERCE_RETURN", "Retour stock e-commerce"
+
     CANCEL_PURCHASE = "CANCEL_PURCHASE", "Annulation achat"
 
-    # Inventaire
     ADJUSTMENT = "ADJUSTMENT", "Ajustement manuel"
 
 
 # ============================================================
-# Emplacements physiques
+# EMPLACEMENTS DE STOCK
 # ============================================================
 
 class Bucket(models.TextChoices):
+
     EXTERNAL = "EXTERNAL", "Externe"
-    BIJOUTERIE = "BIJOUTERIE", "Bijouterie"
+    BIJOUTERIE = "BIJOUTERIE", "Stock libre"
     VENDOR = "VENDOR", "Vendeur"
+    ECOMMERCE = "ECOMMERCE", "E-commerce"
 
 
 # ============================================================
-# Journal des mouvements d'inventaire
+# JOURNAL DES MOUVEMENTS D'INVENTAIRE
 # ============================================================
 
 class InventoryMovement(models.Model):
+
     produit = models.ForeignKey(
         "store.Produit",
         on_delete=models.PROTECT,
@@ -82,7 +85,7 @@ class InventoryMovement(models.Model):
     )
 
     # ========================================================
-    # Source
+    # SOURCE
     # ========================================================
 
     src_bucket = models.CharField(
@@ -101,7 +104,7 @@ class InventoryMovement(models.Model):
     )
 
     # ========================================================
-    # Destination
+    # DESTINATION
     # ========================================================
 
     dst_bucket = models.CharField(
@@ -120,7 +123,7 @@ class InventoryMovement(models.Model):
     )
 
     # ========================================================
-    # Achat / lot
+    # ACHAT / LOT
     # ========================================================
 
     produit_line = models.ForeignKey(
@@ -139,6 +142,10 @@ class InventoryMovement(models.Model):
         related_name="movements",
     )
 
+    # ========================================================
+    # PROTECTION CONTRE LES DOUBLES SORTIES
+    # ========================================================
+
     sale_out_unique_key = models.CharField(
         max_length=100,
         unique=True,
@@ -151,8 +158,9 @@ class InventoryMovement(models.Model):
             "NULL pour les autres types de mouvements."
         ),
     )
+
     # ========================================================
-    # Vente / facture
+    # VENTE / FACTURE
     # ========================================================
 
     facture = models.ForeignKey(
@@ -181,7 +189,7 @@ class InventoryMovement(models.Model):
     )
 
     # ========================================================
-    # Vendeur
+    # VENDEUR
     # ========================================================
 
     vendor = models.ForeignKey(
@@ -193,7 +201,7 @@ class InventoryMovement(models.Model):
     )
 
     # ========================================================
-    # Contrôle
+    # CONTRÔLE ET TRAÇABILITÉ
     # ========================================================
 
     stock_consumed = models.BooleanField(
@@ -223,7 +231,12 @@ class InventoryMovement(models.Model):
         related_name="inventory_movements_created",
     )
 
+    # ========================================================
+    # MÉTADONNÉES
+    # ========================================================
+
     class Meta:
+
         ordering = [
             "-occurred_at",
             "-id",
@@ -273,14 +286,20 @@ class InventoryMovement(models.Model):
         ]
 
         constraints = [
-            # Quantité obligatoirement positive.
+
+            # ================================================
+            # 1. QUANTITÉ STRICTEMENT POSITIVE
+            # ================================================
+
             models.CheckConstraint(
                 condition=Q(qty__gt=0),
                 name="inv_move_qty_gt_0",
             ),
 
-            # Bijouterie source obligatoire lorsque la source
-            # est une bijouterie.
+            # ================================================
+            # 2. BIJOUTERIE SOURCE
+            # ================================================
+
             models.CheckConstraint(
                 condition=(
                     ~Q(src_bucket=Bucket.BIJOUTERIE)
@@ -289,8 +308,10 @@ class InventoryMovement(models.Model):
                 name="inv_move_src_bijouterie_required",
             ),
 
-            # Bijouterie destination obligatoire lorsque
-            # la destination est une bijouterie.
+            # ================================================
+            # 3. BIJOUTERIE DESTINATION
+            # ================================================
+
             models.CheckConstraint(
                 condition=(
                     ~Q(dst_bucket=Bucket.BIJOUTERIE)
@@ -299,13 +320,20 @@ class InventoryMovement(models.Model):
                 name="inv_move_dst_bijouterie_required",
             ),
 
-            # PURCHASE_IN :
-            # fournisseur/externe -> bijouterie.
+            # ================================================
+            # 4. PURCHASE_IN
+            # EXTERNAL -> BIJOUTERIE
+            # ================================================
+
             models.CheckConstraint(
                 condition=(
-                    ~Q(movement_type=MovementType.PURCHASE_IN)
+                    ~Q(
+                        movement_type=MovementType.PURCHASE_IN
+                    )
                     | (
-                        Q(src_bucket=Bucket.EXTERNAL)
+                        Q(src_bucket__isnull=False)
+                        & Q(dst_bucket__isnull=False)
+                        & Q(src_bucket=Bucket.EXTERNAL)
                         & Q(dst_bucket=Bucket.BIJOUTERIE)
                         & Q(dst_bijouterie_id__isnull=False)
                         & Q(produit_line_id__isnull=False)
@@ -315,13 +343,20 @@ class InventoryMovement(models.Model):
                 name="ck_purchase_in_external_to_shop",
             ),
 
-            # VENDOR_ASSIGN :
-            # bijouterie -> vendeur.
+            # ================================================
+            # 5. VENDOR_ASSIGN
+            # BIJOUTERIE -> VENDOR
+            # ================================================
+
             models.CheckConstraint(
                 condition=(
-                    ~Q(movement_type=MovementType.VENDOR_ASSIGN)
+                    ~Q(
+                        movement_type=MovementType.VENDOR_ASSIGN
+                    )
                     | (
-                        Q(src_bucket=Bucket.BIJOUTERIE)
+                        Q(src_bucket__isnull=False)
+                        & Q(dst_bucket__isnull=False)
+                        & Q(src_bucket=Bucket.BIJOUTERIE)
                         & Q(dst_bucket=Bucket.VENDOR)
                         & Q(src_bijouterie_id__isnull=False)
                         & Q(dst_bijouterie_id__isnull=False)
@@ -333,30 +368,160 @@ class InventoryMovement(models.Model):
                 name="ck_vendor_assign_shop_to_vendor",
             ),
 
-            # SALE_OUT :
-            # vendeur -> client/externe.
+            # ================================================
+            # 6. VENDOR_RETURN
+            # VENDOR -> BIJOUTERIE
+            # ================================================
+
             models.CheckConstraint(
                 condition=(
-                    ~Q(movement_type=MovementType.SALE_OUT)
+                    ~Q(
+                        movement_type=MovementType.VENDOR_RETURN
+                    )
                     | (
-                        Q(src_bucket=Bucket.VENDOR)
-                        & Q(dst_bucket=Bucket.EXTERNAL)
+                        Q(src_bucket__isnull=False)
+                        & Q(dst_bucket__isnull=False)
+                        & Q(src_bucket=Bucket.VENDOR)
+                        & Q(dst_bucket=Bucket.BIJOUTERIE)
+                        & Q(src_bijouterie_id__isnull=False)
+                        & Q(dst_bijouterie_id__isnull=False)
+                        & Q(
+                            src_bijouterie_id=F(
+                                "dst_bijouterie_id"
+                            )
+                        )
                         & Q(vendor_id__isnull=False)
+                        & Q(produit_line_id__isnull=False)
+                        & Q(lot_id__isnull=False)
+                        & Q(vente_id__isnull=True)
+                        & Q(vente_ligne_id__isnull=True)
+                        & Q(facture_id__isnull=True)
+                        & Q(stock_consumed=False)
+                    )
+                ),
+                name="ck_vendor_return_to_shop",
+            ),
+
+            # ================================================
+            # 7. ECOMMERCE_ASSIGN
+            # BIJOUTERIE -> ECOMMERCE
+            # ================================================
+
+            models.CheckConstraint(
+                condition=(
+                    ~Q(
+                        movement_type=MovementType.ECOMMERCE_ASSIGN
+                    )
+                    | (
+                        Q(src_bucket__isnull=False)
+                        & Q(dst_bucket__isnull=False)
+                        & Q(src_bucket=Bucket.BIJOUTERIE)
+                        & Q(dst_bucket=Bucket.ECOMMERCE)
+                        & Q(src_bijouterie_id__isnull=False)
+                        & Q(dst_bijouterie_id__isnull=False)
+                        & Q(
+                            src_bijouterie_id=F(
+                                "dst_bijouterie_id"
+                            )
+                        )
+                        & Q(vendor_id__isnull=True)
+                        & Q(produit_line_id__isnull=False)
+                        & Q(lot_id__isnull=False)
+                        & Q(vente_id__isnull=True)
+                        & Q(vente_ligne_id__isnull=True)
+                        & Q(facture_id__isnull=True)
+                        & Q(stock_consumed=False)
+                    )
+                ),
+                name="ck_ecommerce_assign",
+            ),
+
+            # ================================================
+            # 8. ECOMMERCE_RETURN
+            # ECOMMERCE -> BIJOUTERIE
+            # ================================================
+
+            models.CheckConstraint(
+                condition=(
+                    ~Q(
+                        movement_type=MovementType.ECOMMERCE_RETURN
+                    )
+                    | (
+                        Q(src_bucket__isnull=False)
+                        & Q(dst_bucket__isnull=False)
+                        & Q(src_bucket=Bucket.ECOMMERCE)
+                        & Q(dst_bucket=Bucket.BIJOUTERIE)
+                        & Q(src_bijouterie_id__isnull=False)
+                        & Q(dst_bijouterie_id__isnull=False)
+                        & Q(
+                            src_bijouterie_id=F(
+                                "dst_bijouterie_id"
+                            )
+                        )
+                        & Q(vendor_id__isnull=True)
+                        & Q(produit_line_id__isnull=False)
+                        & Q(lot_id__isnull=False)
+                        & Q(vente_id__isnull=True)
+                        & Q(vente_ligne_id__isnull=True)
+                        & Q(facture_id__isnull=True)
+                        & Q(stock_consumed=False)
+                    )
+                ),
+                name="ck_ecommerce_return",
+            ),
+
+            # ================================================
+            # 9. SALE_OUT
+            #
+            # VENDOR -> EXTERNAL
+            # ECOMMERCE -> EXTERNAL
+            # ================================================
+
+            models.CheckConstraint(
+                condition=(
+                    ~Q(
+                        movement_type=MovementType.SALE_OUT
+                    )
+                    | (
+                        Q(src_bucket__isnull=False)
+                        & Q(dst_bucket__isnull=False)
+                        & Q(dst_bucket=Bucket.EXTERNAL)
                         & Q(vente_id__isnull=False)
                         & Q(vente_ligne_id__isnull=False)
                         & Q(produit_line_id__isnull=False)
+                        & (
+                            (
+                                Q(src_bucket=Bucket.VENDOR)
+                                & Q(vendor_id__isnull=False)
+                            )
+                            |
+                            (
+                                Q(src_bucket=Bucket.ECOMMERCE)
+                                & Q(vendor_id__isnull=True)
+                                & Q(
+                                    src_bijouterie_id__isnull=False
+                                )
+                            )
+                        )
                     )
                 ),
-                name="ck_sale_out_vendor_to_external",
+                name="ck_sale_out_to_external",
             ),
 
-            # RETURN_IN :
-            # client/externe -> bijouterie.
+            # ================================================
+            # 10. RETURN_IN
+            # EXTERNAL -> BIJOUTERIE
+            # ================================================
+
             models.CheckConstraint(
                 condition=(
-                    ~Q(movement_type=MovementType.RETURN_IN)
+                    ~Q(
+                        movement_type=MovementType.RETURN_IN
+                    )
                     | (
-                        Q(src_bucket=Bucket.EXTERNAL)
+                        Q(src_bucket__isnull=False)
+                        & Q(dst_bucket__isnull=False)
+                        & Q(src_bucket=Bucket.EXTERNAL)
                         & Q(dst_bucket=Bucket.BIJOUTERIE)
                         & Q(dst_bijouterie_id__isnull=False)
                         & Q(vente_id__isnull=False)
@@ -367,13 +532,20 @@ class InventoryMovement(models.Model):
                 name="ck_return_in_external_to_shop",
             ),
 
-            # CANCEL_PURCHASE :
-            # bijouterie -> fournisseur/externe.
+            # ================================================
+            # 11. CANCEL_PURCHASE
+            # BIJOUTERIE -> EXTERNAL
+            # ================================================
+
             models.CheckConstraint(
                 condition=(
-                    ~Q(movement_type=MovementType.CANCEL_PURCHASE)
+                    ~Q(
+                        movement_type=MovementType.CANCEL_PURCHASE
+                    )
                     | (
-                        Q(src_bucket=Bucket.BIJOUTERIE)
+                        Q(src_bucket__isnull=False)
+                        & Q(dst_bucket__isnull=False)
+                        & Q(src_bucket=Bucket.BIJOUTERIE)
                         & Q(dst_bucket=Bucket.EXTERNAL)
                         & Q(src_bijouterie_id__isnull=False)
                         & Q(produit_line_id__isnull=False)
@@ -382,21 +554,34 @@ class InventoryMovement(models.Model):
                 name="ck_cancel_purchase_shop_to_external",
             ),
 
-            # ADJUSTMENT :
-            # entrée ou sortie de bijouterie.
+            # ================================================
+            # 12. ADJUSTMENT
+            # ================================================
+
             models.CheckConstraint(
                 condition=(
-                    ~Q(movement_type=MovementType.ADJUSTMENT)
+                    ~Q(
+                        movement_type=MovementType.ADJUSTMENT
+                    )
                     | (
-                        (
-                            Q(src_bucket=Bucket.EXTERNAL)
-                            & Q(dst_bucket=Bucket.BIJOUTERIE)
-                            & Q(dst_bijouterie_id__isnull=False)
-                        )
-                        | (
-                            Q(src_bucket=Bucket.BIJOUTERIE)
-                            & Q(dst_bucket=Bucket.EXTERNAL)
-                            & Q(src_bijouterie_id__isnull=False)
+                        Q(src_bucket__isnull=False)
+                        & Q(dst_bucket__isnull=False)
+                        & (
+                            (
+                                Q(src_bucket=Bucket.EXTERNAL)
+                                & Q(dst_bucket=Bucket.BIJOUTERIE)
+                                & Q(
+                                    dst_bijouterie_id__isnull=False
+                                )
+                            )
+                            |
+                            (
+                                Q(src_bucket=Bucket.BIJOUTERIE)
+                                & Q(dst_bucket=Bucket.EXTERNAL)
+                                & Q(
+                                    src_bijouterie_id__isnull=False
+                                )
+                            )
                         )
                     )
                 ),
@@ -404,9 +589,21 @@ class InventoryMovement(models.Model):
             ),
         ]
 
+    # ========================================================
+    # REPRÉSENTATION
+    # ========================================================
+
     def __str__(self):
+
         def side(bucket, bijouterie_id):
-            if bucket == Bucket.BIJOUTERIE and bijouterie_id:
+
+            if (
+                bucket in (
+                    Bucket.BIJOUTERIE,
+                    Bucket.ECOMMERCE,
+                )
+                and bijouterie_id
+            ):
                 return f"{bucket}({bijouterie_id})"
 
             if bucket == Bucket.VENDOR and self.vendor_id:
@@ -423,10 +620,11 @@ class InventoryMovement(models.Model):
         )
 
     # ========================================================
-    # Validation générale
+    # VALIDATION GÉNÉRALE
     # ========================================================
 
     def clean(self):
+
         super().clean()
 
         errors = {}
@@ -434,30 +632,60 @@ class InventoryMovement(models.Model):
         if not self.produit_id:
             errors["produit"] = "Produit requis."
 
-        if not self.movement_type:
-            errors["movement_type"] = "Type de mouvement requis."
-
-        if not self.qty or self.qty <= 0:
-            errors["qty"] = "La quantité doit être supérieure à zéro."
-
-        if (
-            self.src_bucket == Bucket.BIJOUTERIE
-            and not self.src_bijouterie_id
-        ):
-            errors["src_bijouterie"] = (
-                "Bijouterie source requise."
+        if self.movement_type not in MovementType.values:
+            errors["movement_type"] = (
+                "Type de mouvement non pris en charge."
             )
 
         if (
-            self.dst_bucket == Bucket.BIJOUTERIE
+            self.qty is None
+            or isinstance(self.qty, bool)
+            or not isinstance(self.qty, int)
+            or self.qty <= 0
+        ):
+            errors["qty"] = (
+                "La quantité doit être un entier "
+                "strictement supérieur à zéro."
+            )
+
+        if self.src_bucket not in Bucket.values:
+            errors["src_bucket"] = (
+                "Un emplacement source valide est obligatoire."
+            )
+
+        if self.dst_bucket not in Bucket.values:
+            errors["dst_bucket"] = (
+                "Un emplacement destination valide est obligatoire."
+            )
+
+        internal_buckets = (
+            Bucket.BIJOUTERIE,
+            Bucket.VENDOR,
+            Bucket.ECOMMERCE,
+        )
+
+        if (
+            self.src_bucket in internal_buckets
+            and not self.src_bijouterie_id
+        ):
+            errors["src_bijouterie"] = (
+                "La bijouterie source est obligatoire "
+                "pour un emplacement interne."
+            )
+
+        if (
+            self.dst_bucket in internal_buckets
             and not self.dst_bijouterie_id
         ):
             errors["dst_bijouterie"] = (
-                "Bijouterie destination requise."
+                "La bijouterie destination est obligatoire "
+                "pour un emplacement interne."
             )
 
         if errors:
             raise ValidationError(errors)
+
+        # Validation selon le type de mouvement.
 
         movement_type = self.movement_type
 
@@ -466,6 +694,15 @@ class InventoryMovement(models.Model):
 
         elif movement_type == MovementType.VENDOR_ASSIGN:
             self._validate_vendor_assign()
+
+        elif movement_type == MovementType.VENDOR_RETURN:
+            self._validate_vendor_return()
+
+        elif movement_type == MovementType.ECOMMERCE_ASSIGN:
+            self._validate_ecommerce_assign()
+
+        elif movement_type == MovementType.ECOMMERCE_RETURN:
+            self._validate_ecommerce_return()
 
         elif movement_type == MovementType.SALE_OUT:
             self._validate_sale_out()
@@ -479,18 +716,14 @@ class InventoryMovement(models.Model):
         elif movement_type == MovementType.ADJUSTMENT:
             self._validate_adjustment()
 
-        else:
-            raise ValidationError({
-                "movement_type": "Type de mouvement non pris en charge."
-            })
-
         self._validate_relations()
 
     # ========================================================
-    # Validation PURCHASE_IN
+    # VALIDATION PURCHASE_IN
     # ========================================================
 
     def _validate_purchase_in(self):
+
         errors = {}
 
         if self.src_bucket != Bucket.EXTERNAL:
@@ -509,7 +742,9 @@ class InventoryMovement(models.Model):
             )
 
         if not self.produit_line_id:
-            errors["produit_line"] = "ProduitLine requise."
+            errors["produit_line"] = (
+                "ProduitLine requise."
+            )
 
         if not self.lot_id:
             errors["lot"] = "Lot requis."
@@ -518,10 +753,11 @@ class InventoryMovement(models.Model):
             raise ValidationError(errors)
 
     # ========================================================
-    # Validation VENDOR_ASSIGN
+    # VALIDATION VENDOR_ASSIGN
     # ========================================================
 
     def _validate_vendor_assign(self):
+
         errors = {}
 
         if self.src_bucket != Bucket.BIJOUTERIE:
@@ -531,7 +767,7 @@ class InventoryMovement(models.Model):
 
         if self.dst_bucket != Bucket.VENDOR:
             errors["dst_bucket"] = (
-                "VENDOR_ASSIGN doit arriver chez VENDOR."
+                "VENDOR_ASSIGN doit arriver dans VENDOR."
             )
 
         if not self.src_bijouterie_id:
@@ -541,7 +777,7 @@ class InventoryMovement(models.Model):
 
         if not self.dst_bijouterie_id:
             errors["dst_bijouterie"] = (
-                "Bijouterie du vendeur requise."
+                "Bijouterie destination requise."
             )
 
         if not self.vendor_id:
@@ -554,24 +790,84 @@ class InventoryMovement(models.Model):
             errors["lot"] = "Lot requis."
 
         if (
-            self.vendor_id
-            and self.src_bijouterie_id
-            and self.vendor.bijouterie_id
-            != self.src_bijouterie_id
-        ):
-            errors["vendor"] = (
-                "Le vendeur n'appartient pas à la bijouterie source."
-            )
-
-        if (
-            self.vendor_id
+            self.src_bijouterie_id
             and self.dst_bijouterie_id
-            and self.vendor.bijouterie_id
+            and self.src_bijouterie_id
             != self.dst_bijouterie_id
         ):
             errors["dst_bijouterie"] = (
-                "La bijouterie destination ne correspond pas "
-                "à la bijouterie du vendeur."
+                "L'affectation doit être effectuée "
+                "dans la même bijouterie."
+            )
+
+        if self.vendor_id:
+
+            try:
+                vendor_bijouterie_id = (
+                    self.vendor.bijouterie_id
+                )
+
+            except ObjectDoesNotExist:
+                errors["vendor"] = (
+                    "Le vendeur sélectionné est introuvable."
+                )
+
+            else:
+
+                if (
+                    self.src_bijouterie_id
+                    and vendor_bijouterie_id
+                    != self.src_bijouterie_id
+                ):
+                    errors["vendor"] = (
+                        "Le vendeur n'appartient pas "
+                        "à la bijouterie source."
+                    )
+
+                if (
+                    self.dst_bijouterie_id
+                    and vendor_bijouterie_id
+                    != self.dst_bijouterie_id
+                ):
+                    errors["vendor"] = (
+                        "Le vendeur n'appartient pas "
+                        "à la bijouterie destination."
+                    )
+
+        if errors:
+            raise ValidationError(errors)
+
+    # ========================================================
+    # VALIDATION VENDOR_RETURN
+    # ========================================================
+
+    def _validate_vendor_return(self):
+        """
+        Retour du stock vendeur vers le stock libre.
+
+        VENDOR -> BIJOUTERIE
+        """
+
+        errors = {}
+
+        if self.src_bucket != Bucket.VENDOR:
+            errors["src_bucket"] = (
+                "VENDOR_RETURN doit partir de VENDOR."
+            )
+
+        if self.dst_bucket != Bucket.BIJOUTERIE:
+            errors["dst_bucket"] = (
+                "VENDOR_RETURN doit arriver dans BIJOUTERIE."
+            )
+
+        if not self.src_bijouterie_id:
+            errors["src_bijouterie"] = (
+                "La bijouterie source est obligatoire."
+            )
+
+        if not self.dst_bijouterie_id:
+            errors["dst_bijouterie"] = (
+                "La bijouterie destination est obligatoire."
             )
 
         if (
@@ -581,23 +877,291 @@ class InventoryMovement(models.Model):
             != self.dst_bijouterie_id
         ):
             errors["dst_bijouterie"] = (
-                "Pour VENDOR_ASSIGN, la bijouterie source et la "
-                "bijouterie du vendeur doivent être identiques."
+                "Le retour doit être effectué "
+                "dans la même bijouterie."
+            )
+
+        if not self.vendor_id:
+            errors["vendor"] = (
+                "Le vendeur est obligatoire."
+            )
+
+        else:
+
+            try:
+                vendor_bijouterie_id = (
+                    self.vendor.bijouterie_id
+                )
+
+            except ObjectDoesNotExist:
+                errors["vendor"] = (
+                    "Le vendeur sélectionné est introuvable."
+                )
+
+            else:
+
+                if (
+                    self.src_bijouterie_id
+                    and vendor_bijouterie_id
+                    != self.src_bijouterie_id
+                ):
+                    errors["vendor"] = (
+                        "Le vendeur n'appartient pas "
+                        "à la bijouterie source."
+                    )
+
+                if (
+                    self.dst_bijouterie_id
+                    and vendor_bijouterie_id
+                    != self.dst_bijouterie_id
+                ):
+                    errors["vendor"] = (
+                        "Le vendeur n'appartient pas "
+                        "à la bijouterie destination."
+                    )
+
+        if not self.produit_line_id:
+            errors["produit_line"] = (
+                "La ProduitLine est obligatoire."
+            )
+
+        if not self.lot_id:
+            errors["lot"] = (
+                "Le lot est obligatoire."
+            )
+
+        if self.vente_id:
+            errors["vente"] = (
+                "Un retour du stock vendeur ne doit pas "
+                "être associé à une vente."
+            )
+
+        if self.vente_ligne_id:
+            errors["vente_ligne"] = (
+                "Un retour du stock vendeur ne doit pas "
+                "être associé à une ligne de vente."
+            )
+
+        if self.facture_id:
+            errors["facture"] = (
+                "Un retour du stock vendeur ne doit pas "
+                "être associé à une facture."
+            )
+
+        if self.stock_consumed:
+            errors["stock_consumed"] = (
+                "Un retour du stock vendeur ne constitue "
+                "pas une consommation définitive du stock."
             )
 
         if errors:
             raise ValidationError(errors)
 
     # ========================================================
-    # Validation SALE_OUT
+    # VALIDATION ECOMMERCE_ASSIGN
+    # ========================================================
+
+    def _validate_ecommerce_assign(self):
+        """
+        Affectation du stock libre vers le stock e-commerce.
+
+        BIJOUTERIE -> ECOMMERCE
+
+        La modification des quantités est effectuée
+        dans le service transactionnel.
+        """
+
+        errors = {}
+
+        if self.src_bucket != Bucket.BIJOUTERIE:
+            errors["src_bucket"] = (
+                "ECOMMERCE_ASSIGN doit partir de BIJOUTERIE."
+            )
+
+        if self.dst_bucket != Bucket.ECOMMERCE:
+            errors["dst_bucket"] = (
+                "ECOMMERCE_ASSIGN doit arriver dans ECOMMERCE."
+            )
+
+        if not self.src_bijouterie_id:
+            errors["src_bijouterie"] = (
+                "La bijouterie source est obligatoire."
+            )
+
+        if not self.dst_bijouterie_id:
+            errors["dst_bijouterie"] = (
+                "La bijouterie destination est obligatoire."
+            )
+
+        if (
+            self.src_bijouterie_id
+            and self.dst_bijouterie_id
+            and self.src_bijouterie_id
+            != self.dst_bijouterie_id
+        ):
+            errors["dst_bijouterie"] = (
+                "L'affectation du stock e-commerce doit "
+                "être effectuée dans la même bijouterie."
+            )
+
+        if not self.produit_line_id:
+            errors["produit_line"] = (
+                "La ProduitLine est obligatoire."
+            )
+
+        if not self.lot_id:
+            errors["lot"] = (
+                "Le lot est obligatoire."
+            )
+
+        if self.vendor_id:
+            errors["vendor"] = (
+                "Une affectation au stock e-commerce "
+                "ne doit pas être associée à un vendeur."
+            )
+
+        if self.vente_id:
+            errors["vente"] = (
+                "Une affectation au stock e-commerce "
+                "ne doit pas être associée à une vente."
+            )
+
+        if self.vente_ligne_id:
+            errors["vente_ligne"] = (
+                "Une affectation au stock e-commerce "
+                "ne doit pas être associée à une ligne de vente."
+            )
+
+        if self.facture_id:
+            errors["facture"] = (
+                "Une affectation au stock e-commerce "
+                "ne doit pas être associée à une facture."
+            )
+
+        if self.stock_consumed:
+            errors["stock_consumed"] = (
+                "Une affectation au stock e-commerce "
+                "ne constitue pas une consommation "
+                "définitive du stock."
+            )
+
+        if errors:
+            raise ValidationError(errors)
+
+    # ========================================================
+    # VALIDATION ECOMMERCE_RETURN
+    # ========================================================
+
+    def _validate_ecommerce_return(self):
+        """
+        Retour du stock e-commerce vers le stock libre.
+
+        ECOMMERCE -> BIJOUTERIE
+
+        La protection des quantités réservées est effectuée
+        dans le service transactionnel.
+        """
+
+        errors = {}
+
+        if self.src_bucket != Bucket.ECOMMERCE:
+            errors["src_bucket"] = (
+                "ECOMMERCE_RETURN doit partir de ECOMMERCE."
+            )
+
+        if self.dst_bucket != Bucket.BIJOUTERIE:
+            errors["dst_bucket"] = (
+                "ECOMMERCE_RETURN doit arriver dans BIJOUTERIE."
+            )
+
+        if not self.src_bijouterie_id:
+            errors["src_bijouterie"] = (
+                "La bijouterie source est obligatoire."
+            )
+
+        if not self.dst_bijouterie_id:
+            errors["dst_bijouterie"] = (
+                "La bijouterie destination est obligatoire."
+            )
+
+        if (
+            self.src_bijouterie_id
+            and self.dst_bijouterie_id
+            and self.src_bijouterie_id
+            != self.dst_bijouterie_id
+        ):
+            errors["dst_bijouterie"] = (
+                "Le retour du stock e-commerce doit "
+                "être effectué dans la même bijouterie."
+            )
+
+        if not self.produit_line_id:
+            errors["produit_line"] = (
+                "La ProduitLine est obligatoire."
+            )
+
+        if not self.lot_id:
+            errors["lot"] = (
+                "Le lot est obligatoire."
+            )
+
+        if self.vendor_id:
+            errors["vendor"] = (
+                "Un retour du stock e-commerce ne doit "
+                "pas être associé à un vendeur."
+            )
+
+        if self.vente_id:
+            errors["vente"] = (
+                "Un retour du stock e-commerce ne doit "
+                "pas être associé à une vente."
+            )
+
+        if self.vente_ligne_id:
+            errors["vente_ligne"] = (
+                "Un retour du stock e-commerce ne doit "
+                "pas être associé à une ligne de vente."
+            )
+
+        if self.facture_id:
+            errors["facture"] = (
+                "Un retour du stock e-commerce ne doit "
+                "pas être associé à une facture."
+            )
+
+        if self.stock_consumed:
+            errors["stock_consumed"] = (
+                "Un retour du stock e-commerce ne constitue "
+                "pas une consommation définitive du stock."
+            )
+
+        if errors:
+            raise ValidationError(errors)
+
+    # ========================================================
+    # VALIDATION SALE_OUT
     # ========================================================
 
     def _validate_sale_out(self):
+        """
+        Valide les sorties définitives de stock.
+
+        Vente physique :
+            VENDOR -> EXTERNAL
+
+        Vente e-commerce :
+            ECOMMERCE -> EXTERNAL
+        """
+
         errors = {}
 
-        if self.src_bucket != Bucket.VENDOR:
+        if self.src_bucket not in (
+            Bucket.VENDOR,
+            Bucket.ECOMMERCE,
+        ):
             errors["src_bucket"] = (
-                "SALE_OUT doit partir de VENDOR."
+                "SALE_OUT doit partir de VENDOR "
+                "ou de ECOMMERCE."
             )
 
         if self.dst_bucket != Bucket.EXTERNAL:
@@ -605,8 +1169,54 @@ class InventoryMovement(models.Model):
                 "SALE_OUT doit arriver vers EXTERNAL."
             )
 
-        if not self.vendor_id:
-            errors["vendor"] = "Vendeur requis."
+        if not self.src_bijouterie_id:
+            errors["src_bijouterie"] = (
+                "La bijouterie source est obligatoire."
+            )
+
+        # Vente physique.
+
+        if self.src_bucket == Bucket.VENDOR:
+
+            if not self.vendor_id:
+                errors["vendor"] = (
+                    "Le vendeur est obligatoire "
+                    "pour une vente physique."
+                )
+
+            else:
+
+                try:
+                    vendor_bijouterie_id = (
+                        self.vendor.bijouterie_id
+                    )
+
+                except ObjectDoesNotExist:
+                    errors["vendor"] = (
+                        "Le vendeur sélectionné est introuvable."
+                    )
+
+                else:
+
+                    if (
+                        self.src_bijouterie_id
+                        and vendor_bijouterie_id
+                        != self.src_bijouterie_id
+                    ):
+                        errors["vendor"] = (
+                            "Le vendeur n'appartient pas "
+                            "à la bijouterie source."
+                        )
+
+        # Vente e-commerce.
+
+        elif self.src_bucket == Bucket.ECOMMERCE:
+
+            if self.vendor_id:
+                errors["vendor"] = (
+                    "Une vente e-commerce ne doit pas "
+                    "être associée à un vendeur."
+                )
 
         if not self.vente_id:
             errors["vente"] = "Vente requise."
@@ -624,10 +1234,8 @@ class InventoryMovement(models.Model):
         if errors:
             raise ValidationError(errors)
 
-        # Cette vérification concerne uniquement SALE_OUT.
-        #
-        # Elle ne bloque donc plus RETURN_IN utilisant la même
-        # vente_ligne et la même ProduitLine.
+        # Protection contre les doubles sorties.
+
         duplicate_exists = (
             InventoryMovement.objects
             .filter(
@@ -642,16 +1250,26 @@ class InventoryMovement(models.Model):
         if duplicate_exists:
             raise ValidationError({
                 "non_field_errors": (
-                    "Un mouvement SALE_OUT existe déjà pour cette "
-                    "ligne de vente et cette ProduitLine."
+                    "Un mouvement SALE_OUT existe déjà "
+                    "pour cette ligne de vente "
+                    "et cette ProduitLine."
                 )
             })
 
     # ========================================================
-    # Validation RETURN_IN
+    # VALIDATION RETURN_IN
     # ========================================================
 
     def _validate_return_in(self):
+        """
+        Retour client vers le stock libre.
+
+        EXTERNAL -> BIJOUTERIE
+
+        La quantité retournée ne doit pas dépasser
+        la quantité initialement vendue.
+        """
+
         errors = {}
 
         if self.src_bucket != Bucket.EXTERNAL:
@@ -670,64 +1288,58 @@ class InventoryMovement(models.Model):
             )
 
         if not self.vente_id:
-            errors["vente"] = (
-                "Vente d'origine requise."
-            )
+            errors["vente"] = "Vente requise."
 
         if not self.vente_ligne_id:
             errors["vente_ligne"] = (
-                "Ligne de vente d'origine requise."
+                "Ligne de vente requise."
             )
 
         if not self.produit_line_id:
             errors["produit_line"] = (
-                "ProduitLine d'origine requise."
+                "ProduitLine requise."
             )
 
         if errors:
             raise ValidationError(errors)
 
-        # Le retour doit correspondre à une sortie de vente existante.
-        sale_out_exists = (
-            InventoryMovement.objects
-            .filter(
+        # Recherche de la sortie initiale.
+
+        sale_out_queryset = (
+            InventoryMovement.objects.filter(
                 movement_type=MovementType.SALE_OUT,
                 vente_ligne_id=self.vente_ligne_id,
                 produit_line_id=self.produit_line_id,
                 vendor_id=self.vendor_id,
             )
-            .exists()
         )
 
-        if not sale_out_exists:
+        sold_qty = (
+            sale_out_queryset
+            .aggregate(total=models.Sum("qty"))
+            .get("total")
+            or 0
+        )
+
+        if sold_qty <= 0:
             raise ValidationError({
                 "vente_ligne": (
-                    "Aucun mouvement SALE_OUT correspondant n'a été trouvé."
+                    "Aucun mouvement SALE_OUT correspondant "
+                    "à cette ligne de vente."
                 )
             })
 
-        # Quantité cumulée retournée.
+        # Quantités déjà retournées.
+
         returned_qty = (
             InventoryMovement.objects
             .filter(
                 movement_type=MovementType.RETURN_IN,
                 vente_ligne_id=self.vente_ligne_id,
                 produit_line_id=self.produit_line_id,
+                vendor_id=self.vendor_id,
             )
             .exclude(pk=self.pk)
-            .aggregate(total=models.Sum("qty"))
-            .get("total")
-            or 0
-        )
-
-        # Quantité réellement vendue sur cette ProduitLine.
-        sold_qty = (
-            InventoryMovement.objects
-            .filter(
-                movement_type=MovementType.SALE_OUT,
-                vente_ligne_id=self.vente_ligne_id,
-                produit_line_id=self.produit_line_id,
-            )
             .aggregate(total=models.Sum("qty"))
             .get("total")
             or 0
@@ -736,16 +1348,18 @@ class InventoryMovement(models.Model):
         if returned_qty + self.qty > sold_qty:
             raise ValidationError({
                 "qty": (
-                    "La quantité totale retournée ne peut pas dépasser "
+                    "La quantité totale retournée "
+                    "ne peut pas dépasser "
                     f"la quantité vendue ({sold_qty})."
                 )
             })
 
     # ========================================================
-    # Validation CANCEL_PURCHASE
+    # VALIDATION CANCEL_PURCHASE
     # ========================================================
 
     def _validate_cancel_purchase(self):
+
         errors = {}
 
         if self.src_bucket != Bucket.BIJOUTERIE:
@@ -777,10 +1391,11 @@ class InventoryMovement(models.Model):
             raise ValidationError(errors)
 
     # ========================================================
-    # Validation ADJUSTMENT
+    # VALIDATION ADJUSTMENT
     # ========================================================
 
     def _validate_adjustment(self):
+
         positive_adjustment = (
             self.src_bucket == Bucket.EXTERNAL
             and self.dst_bucket == Bucket.BIJOUTERIE
@@ -817,25 +1432,23 @@ class InventoryMovement(models.Model):
             })
 
     # ========================================================
-    # Cohérence des relations
+    # VALIDATION DES RELATIONS
     # ========================================================
 
     def _validate_relations(self):
         """
-        Vérifie la cohérence des relations du mouvement.
+        Vérifie la cohérence des relations :
 
         - ProduitLine -> Produit
         - ProduitLine -> Lot
         - VenteProduit -> Vente
-        - VenteProduit -> ProduitLine exacte
+        - VenteProduit -> ProduitLine
         - Facture -> Vente
         """
 
         errors = {}
 
-        # ========================================================
-        # 1. PRODUITLINE / PRODUIT
-        # ========================================================
+        # ProduitLine / Produit.
 
         if self.produit_line_id:
 
@@ -845,9 +1458,7 @@ class InventoryMovement(models.Model):
                     "au produit du mouvement."
                 )
 
-        # ========================================================
-        # 2. PRODUITLINE / LOT
-        # ========================================================
+        # ProduitLine / Lot.
 
         if (
             self.produit_line_id
@@ -858,9 +1469,7 @@ class InventoryMovement(models.Model):
                 "Le lot ne correspond pas à la ProduitLine."
             )
 
-        # ========================================================
-        # 3. LIGNE DE VENTE / VENTE
-        # ========================================================
+        # Ligne de vente / Vente.
 
         if (
             self.vente_ligne_id
@@ -871,9 +1480,7 @@ class InventoryMovement(models.Model):
                 "La ligne de vente ne correspond pas à la vente."
             )
 
-        # ========================================================
-        # 4. LIGNE DE VENTE / PRODUITLINE EXACTE
-        # ========================================================
+        # Ligne de vente / ProduitLine exacte.
 
         if self.vente_ligne_id:
 
@@ -904,9 +1511,7 @@ class InventoryMovement(models.Model):
                     "pas au produit de la ligne de vente."
                 )
 
-        # ========================================================
-        # 5. FACTURE / VENTE
-        # ========================================================
+        # Facture / Vente.
 
         if (
             self.facture_id
@@ -917,27 +1522,23 @@ class InventoryMovement(models.Model):
                 "La facture ne correspond pas à la vente."
             )
 
-        # ========================================================
-        # 6. VALIDATION FINALE
-        # ========================================================
-
         if errors:
             raise ValidationError(errors)
 
-
     # ========================================================
-    # Coût
+    # COÛT TOTAL
     # ========================================================
 
     @property
     def total_cost(self) -> Decimal:
+
         return (
             Decimal(self.qty or 0)
             * Decimal(self.unit_cost or 0)
         )
 
     # ========================================================
-    # Enregistrement
+    # ENREGISTREMENT
     # ========================================================
 
     def save(self, *args, **kwargs):
@@ -945,18 +1546,19 @@ class InventoryMovement(models.Model):
         Enregistre un mouvement d'inventaire.
 
         Garanties :
-        - Un mouvement verrouillé ne peut pas être modifié.
-        - Les relations ProduitLine, lot et achat sont complétées.
-        - La vente est récupérée depuis la ligne de vente.
-        - Une clé unique protège les SALE_OUT.
-        - Les validations métier sont exécutées.
+        - Protection des mouvements verrouillés.
+        - Complétion des relations ProduitLine, lot et achat.
+        - Récupération de la vente depuis la ligne de vente.
+        - Clé unique des mouvements SALE_OUT.
+        - Validation métier avant enregistrement.
         """
 
-        # ========================================================
+        # ====================================================
         # 1. PROTECTION DES MOUVEMENTS VERROUILLÉS
-        # ========================================================
+        # ====================================================
 
         if self.pk:
+
             locked_in_db = (
                 type(self).objects
                 .filter(
@@ -972,12 +1574,15 @@ class InventoryMovement(models.Model):
                     "Créez un mouvement inverse."
                 )
 
-        # ========================================================
+        # ====================================================
         # 2. COMPLÉTER LES RELATIONS PRODUITLINE
-        # ========================================================
+        # ====================================================
 
         if self.produit_line_id:
-            produit_line_lot_id = self.produit_line.lot_id
+
+            produit_line_lot_id = (
+                self.produit_line.lot_id
+            )
 
             if not self.lot_id and produit_line_lot_id:
                 self.lot_id = produit_line_lot_id
@@ -995,6 +1600,7 @@ class InventoryMovement(models.Model):
                 })
 
             if self.lot_id and not self.achat_id:
+
                 lot_achat_id = getattr(
                     self.produit_line.lot,
                     "achat_id",
@@ -1004,27 +1610,33 @@ class InventoryMovement(models.Model):
                 if lot_achat_id:
                     self.achat_id = lot_achat_id
 
-        # ========================================================
+        # ====================================================
         # 3. COMPLÉTER LA VENTE
-        # ========================================================
+        # ====================================================
 
         if self.vente_ligne_id and not self.vente_id:
-            self.vente_id = self.vente_ligne.vente_id
 
-        # ========================================================
+            self.vente_id = (
+                self.vente_ligne.vente_id
+            )
+
+        # ====================================================
         # 4. DATE DU MOUVEMENT
-        # ========================================================
+        # ====================================================
 
         if self.occurred_at is None:
             self.occurred_at = timezone.now()
 
-        # ========================================================
+        # ====================================================
         # 5. CLÉ UNIQUE SALE_OUT
-        # ========================================================
+        # ====================================================
 
         if self.movement_type == MovementType.SALE_OUT:
 
-            if not self.vente_ligne_id or not self.produit_line_id:
+            if (
+                not self.vente_ligne_id
+                or not self.produit_line_id
+            ):
                 raise ValidationError({
                     "sale_out_unique_key": (
                         "SALE_OUT nécessite une ligne de vente "
@@ -1037,20 +1649,24 @@ class InventoryMovement(models.Model):
             )
 
         else:
+
             self.sale_out_unique_key = None
 
-        # ========================================================
+        # ====================================================
         # 6. VALIDATION MÉTIER
-        # ========================================================
+        # ====================================================
 
         self.full_clean()
 
-        # ========================================================
+        # ====================================================
         # 7. ENREGISTREMENT
-        # ========================================================
+        # ====================================================
 
         return super().save(*args, **kwargs)
 
+    # ========================================================
+    # VERROUILLAGE DU MOUVEMENT
+    # ========================================================
 
     def freeze(self, by_user=None):
         """
@@ -1062,12 +1678,12 @@ class InventoryMovement(models.Model):
 
         if not self.pk:
             raise ValidationError(
-                "Impossible de verrouiller un mouvement non enregistré."
+                "Impossible de verrouiller "
+                "un mouvement non enregistré."
             )
 
-        from django.db import transaction
-
         with transaction.atomic():
+
             movement = (
                 type(self).objects
                 .select_for_update()
@@ -1075,14 +1691,19 @@ class InventoryMovement(models.Model):
             )
 
             if movement.is_locked:
+
                 self.is_locked = True
+
                 return
 
             update_fields = ["is_locked"]
+
             movement.is_locked = True
 
             if by_user and not movement.created_by_id:
+
                 movement.created_by = by_user
+
                 update_fields.append("created_by")
 
             super(InventoryMovement, movement).save(
@@ -1090,6 +1711,114 @@ class InventoryMovement(models.Model):
             )
 
             self.is_locked = True
+
             self.created_by_id = movement.created_by_id
 
-        
+
+# ============================================================
+# PROTECTION CONTRE LES AJUSTEMENTS DE STOCK EN DOUBLE
+# ============================================================
+
+class InventoryAdjustmentIdempotence(models.Model):
+    """
+    Protection contre les doubles ajustements de stock.
+
+    Une clé UUID correspond à une seule opération.
+
+    La réponse originale est conservée afin de permettre
+    la répétition sécurisée d'une requête sans modifier
+    une nouvelle fois le stock magasin.
+    """
+
+    # ========================================================
+    # 1. IDENTIFICATION DE LA REQUÊTE
+    # ========================================================
+
+    idempotency_key = models.UUIDField(
+        unique=True,
+        editable=False,
+    )
+
+    request_fingerprint = models.CharField(
+        max_length=64,
+        editable=False,
+    )
+
+    # ========================================================
+    # 2. UTILISATEUR
+    # ========================================================
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="inventory_adjustment_requests",
+        editable=False,
+    )
+
+    # ========================================================
+    # 3. MOUVEMENT D'INVENTAIRE
+    # ========================================================
+
+    movement = models.OneToOneField(
+        "inventory.InventoryMovement",
+        on_delete=models.PROTECT,
+        related_name="adjustment_idempotence",
+        null=True,
+        blank=True,
+        editable=False,
+    )
+
+    # ========================================================
+    # 4. RÉPONSE ORIGINALE
+    # ========================================================
+
+    response_snapshot = models.JSONField(
+        null=True,
+        blank=True,
+        editable=False,
+    )
+
+    code_http = models.PositiveSmallIntegerField(
+        null=True,
+        blank=True,
+        editable=False,
+    )
+
+    # ========================================================
+    # 5. TRAÇABILITÉ
+    # ========================================================
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    # ========================================================
+    # 6. MÉTADONNÉES
+    # ========================================================
+
+    class Meta:
+
+        verbose_name = (
+            "Idempotence d'ajustement de stock"
+        )
+
+        verbose_name_plural = (
+            "Idempotences des ajustements de stock"
+        )
+
+        ordering = ["-created_at"]
+
+        indexes = [
+            models.Index(
+                fields=["created_at"],
+            ),
+        ]
+
+    # ========================================================
+    # 7. REPRÉSENTATION
+    # ========================================================
+
+    def __str__(self):
+
+        return str(self.idempotency_key)
+    

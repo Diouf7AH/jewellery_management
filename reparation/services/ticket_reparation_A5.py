@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
 from io import BytesIO
 from xml.sax.saxutils import escape
 
@@ -28,7 +29,10 @@ MARGE_HAUT = 12 * mm
 MARGE_BAS = 12 * mm
 
 LARGEUR_CONTENU = (
-    PAGE_WIDTH - MARGE_GAUCHE - MARGE_DROITE
+    PAGE_WIDTH
+    - MARGE_GAUCHE
+    - MARGE_DROITE
+    - 12
 )
 
 COULEUR_PRINCIPALE = colors.HexColor("#17212B")
@@ -53,30 +57,86 @@ def _texte(valeur, defaut="-"):
 def _html(valeur, defaut="-"):
     return escape(_texte(valeur, defaut))
 
+def _decimal(valeur):
+    """
+    Convertit une valeur en Decimal valide.
+    """
+
+    try:
+        resultat = Decimal(str(valeur))
+
+    except (
+        InvalidOperation,
+        TypeError,
+        ValueError,
+    ) as exc:
+
+        raise ValidationError(
+            "Une valeur numérique du ticket est invalide."
+        ) from exc
+
+    if not resultat.is_finite():
+
+        raise ValidationError(
+            "Une valeur numérique du ticket est invalide."
+        )
+
+    return resultat
+
 
 def _montant(valeur):
-    montant = Decimal(str(valeur or "0"))
 
-    return f"{montant:,.2f}".replace(",", " ") + " FCFA"
+    montant = _decimal(valeur)
+
+    if montant < 0:
+
+        raise ValidationError(
+            "Le montant ne peut pas être négatif."
+        )
+
+    return (
+        f"{montant:,.2f}".replace(",", " ")
+        + " FCFA"
+    )
 
 
 def _poids(valeur):
+
     if valeur is None:
         return "-"
 
-    return f"{Decimal(str(valeur)):.3f} g"
+    poids = _decimal(valeur)
+
+    if poids <= 0:
+
+        raise ValidationError(
+            "Le poids doit être supérieur à zéro."
+        )
+
+    return f"{poids:.3f} g"
 
 
 def _date(valeur):
-    if not valeur:
+
+    if valeur is None:
         return "-"
 
-    if timezone.is_aware(valeur):
-        valeur = timezone.localtime(valeur)
+    if isinstance(valeur, datetime):
 
-    return valeur.strftime("%d/%m/%Y %H:%M")
+        if timezone.is_aware(valeur):
+            valeur = timezone.localtime(valeur)
 
+        return valeur.strftime("%d/%m/%Y %H:%M")
 
+    if isinstance(valeur, date):
+
+        return valeur.strftime("%d/%m/%Y")
+
+    raise ValidationError(
+        "Une date du ticket est invalide."
+    )
+    
+    
 def _nom_client(client):
     if client is None:
         return "-"
@@ -272,6 +332,35 @@ def _bloc_bijou(bijou, numero, styles):
     elements.append(Spacer(1, 4 * mm))
 
     return KeepTogether(elements)
+
+
+# ============================================================
+# PIED DE PAGE
+# ============================================================
+
+def _pied_de_page(canvas, document):
+
+    canvas.saveState()
+
+    canvas.setFont("Helvetica", 7)
+
+    canvas.setFillColor(
+        COULEUR_SECONDAIRE
+    )
+
+    canvas.drawString(
+        MARGE_GAUCHE,
+        6 * mm,
+        "RIO-GOLD - Ticket de dépôt",
+    )
+
+    canvas.drawRightString(
+        PAGE_WIDTH - MARGE_DROITE,
+        6 * mm,
+        f"Page {document.page}",
+    )
+
+    canvas.restoreState()
 
 
 # ============================================================
@@ -598,7 +687,11 @@ def generer_ticket_depot_pdf(reparation) -> bytes:
     # 10. Construire le PDF
     # --------------------------------------------------------
 
-    document.build(elements)
+    document.build(
+        elements,
+        onFirstPage=_pied_de_page,
+        onLaterPages=_pied_de_page,
+    )
 
     pdf = buffer.getvalue()
 

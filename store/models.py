@@ -3,14 +3,12 @@ import re
 import unicodedata
 import uuid
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
-from io import BytesIO
-from random import SystemRandom
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.files import File
 from django.core.validators import MaxValueValidator, MinValueValidator
-from django.db import models, transaction
+from django.db import models, router, transaction
 from django.db.models import CheckConstraint, Q
 from django.db.models.signals import post_migrate
 from django.dispatch import receiver
@@ -34,13 +32,6 @@ MATIERE = (
     ("or", "Or"),
     ("argent", "Argent"),
     ("mixte", "Mixte")
-)
-
-STATUS = (
-    ("désactivé", "Désactivé"),
-    ("rejetée", "Rejetée"),
-    ("en_revue", "En Revue"),
-    ("publié", "Publié"),
 )
 
 GENRE = (
@@ -364,14 +355,255 @@ class Modele(models.Model):
         categorie = self.categorie.nom if self.categorie else "Aucune"
         return f"{self.modele or 'Sans modèle'} (Catégorie: {categorie})"
 
-# Purity model
+
+# ============================================================
+# PROTECTION DES PURETES
+# ============================================================
+
+class PureteProtectedError(ValidationError):
+    """
+    Opération interdite sur une pureté protégée.
+    """
+    pass
+
+
+
+class PureteQuerySet(models.QuerySet):
+    """
+    QuerySet sécurisé du référentiel des puretés.
+
+    Les écritures massives directes sont interdites.
+    Les suppressions collectives respectent les règles métier.
+    """
+
+    def update(self, **kwargs):
+        raise PureteProtectedError(
+            "La modification directe des puretés par QuerySet "
+            "est interdite. Utilisez la méthode save()."
+        )
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        raise PureteProtectedError(
+            "La modification massive des puretés est interdite."
+        )
+
+    def bulk_create(self, objs, *args, **kwargs):
+        raise PureteProtectedError(
+            "La création massive des puretés est interdite."
+        )
+
+    def delete(self):
+        """
+        Vérifie toutes les puretés sélectionnées avant
+        d'autoriser leur suppression.
+        """
+
+        if self.query.is_sliced:
+            raise TypeError(
+                "Impossible de supprimer un QuerySet découpé."
+            )
+
+        queryset = self._chain()
+        queryset._for_write = True
+        using = queryset.db
+
+        with transaction.atomic(using=using):
+
+            puretes = list(
+                queryset.select_for_update().order_by("pk")
+            )
+
+            # Vérifier toutes les puretés avant suppression.
+            for purete in puretes:
+                purete.verifier_protection(using=using)
+
+            ids = [purete.pk for purete in puretes]
+
+            # Supprimer uniquement les lignes vérifiées.
+            queryset_verifie = (
+                self.model._default_manager
+                .using(using)
+                .filter(pk__in=ids)
+            )
+
+            return super(
+                PureteQuerySet,
+                queryset_verifie,
+            ).delete()
+
+     # ========================================================
+    # COMPORTEMENT STANDARD DJANGO
+    # ========================================================
+
+    delete.alters_data = True
+    delete.queryset_only = True
+    
+    
+
 class Purete(models.Model):
-    # purete = models.IntegerField()
-    purete = models.CharField(unique=True, max_length=15)
+    """
+    Référentiel global des puretés de RIO-GOLD.
+
+    Règles métier :
+    - Les puretés initiales 18K et 21K sont protégées.
+    - Une pureté utilisée ne peut être modifiée ni supprimée.
+    - Une pureté non initiale et inutilisée reste modifiable
+    et supprimable.
+    """
+
+    PURETES_INITIALES = {
+        1: "21",
+        2: "18",
+    }
+
+    purete = models.CharField(
+        unique=True,
+        max_length=15,
+    )
     
-    def __str__(self):  
+    objects = PureteQuerySet.as_manager()
+    
+    class Meta:
+        base_manager_name = "objects"
+        default_manager_name = "objects"
+
+    def __str__(self):
         return f"{self.purete}K"
-    
+
+    # ========================================================
+    # PURETES INITIALES
+    # ========================================================
+
+    @property
+    def est_initiale(self):
+        return (
+            self.pk in self.PURETES_INITIALES
+            or str(self.purete) in self.PURETES_INITIALES.values()
+        )
+
+    # ========================================================
+    # VERIFICATION DES UTILISATIONS
+    # ========================================================
+
+    def est_utilisee(self, using=None):
+        if self.pk is None:
+            return False
+
+        using = using or router.db_for_write(
+            type(self),
+            instance=self,
+        )
+
+        for relation in self._meta.related_objects:
+
+            if not (
+                relation.one_to_many
+                or relation.one_to_one
+            ):
+                continue
+
+            queryset = (
+                relation.related_model
+                ._base_manager
+                .using(using)
+            )
+
+            if queryset.filter(
+                **{relation.field.attname: self.pk}
+            ).exists():
+                return True
+
+        return False
+
+    # ========================================================
+    # PROTECTION METIER
+    # ========================================================
+
+    def verifier_protection(self, using=None):
+
+        if self.est_initiale:
+            raise PureteProtectedError(
+                "Les puretés initiales 18K et 21K "
+                "ne peuvent être modifiées ni supprimées."
+            )
+
+        if self.est_utilisee(using=using):
+            raise PureteProtectedError(
+                "Cette pureté est déjà utilisée. "
+                "Elle ne peut être modifiée ni supprimée."
+            )
+
+    # ========================================================
+    # ENREGISTREMENT
+    # ========================================================
+
+    def save(self, *args, **kwargs):
+
+        using = kwargs.get("using") or router.db_for_write(
+            type(self),
+            instance=self,
+        )
+
+        with transaction.atomic(using=using):
+
+            ancienne = None
+
+            if self.pk is not None:
+                ancienne = (
+                    type(self)._base_manager
+                    .using(using)
+                    .select_for_update()
+                    .filter(pk=self.pk)
+                    .first()
+                )
+
+            if ancienne is not None:
+
+                if ancienne.purete != str(self.purete):
+                    ancienne.verifier_protection(using=using)
+
+            # Préserver la correspondance des identifiants
+            # réservés lors de l'initialisation.
+            if self.pk in self.PURETES_INITIALES:
+
+                valeur_attendue = self.PURETES_INITIALES[self.pk]
+
+                if str(self.purete) != valeur_attendue:
+                    raise PureteProtectedError(
+                        "Cet identifiant est réservé "
+                        "à une pureté initiale."
+                    )
+
+            return super().save(*args, **kwargs)
+
+    # ========================================================
+    # SUPPRESSION
+    # ========================================================
+
+    def delete(self, using=None, keep_parents=False):
+
+        using = using or router.db_for_write(
+            type(self),
+            instance=self,
+        )
+
+        with transaction.atomic(using=using):
+
+            actuelle = (
+                type(self)._base_manager
+                .using(using)
+                .select_for_update()
+                .get(pk=self.pk)
+            )
+
+            actuelle.verifier_protection(using=using)
+
+            return super().delete(
+                using=using,
+                keep_parents=keep_parents,
+            )
+
+
 
 class Marque(models.Model):
     marque = models.CharField(max_length=50, unique=True)
@@ -387,8 +619,17 @@ class Marque(models.Model):
 
 
 class MarquePurete(models.Model):
-    marque = models.ForeignKey("Marque", on_delete=models.CASCADE, related_name="marque_puretes")
-    purete = models.ForeignKey("Purete", on_delete=models.CASCADE, related_name="purete_marques")
+    marque = models.ForeignKey(
+        "Marque",
+        on_delete=models.PROTECT,
+        related_name="marque_puretes",
+    )
+
+    purete = models.ForeignKey(
+        "Purete",
+        on_delete=models.PROTECT,
+        related_name="purete_marques",
+    )
     prix = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     date_ajout = models.DateTimeField(auto_now_add=True)
     date_modification = models.DateTimeField(auto_now=True)  # utile pour l’historiquex
@@ -432,19 +673,22 @@ class MarquePuretePrixHistory(models.Model):
 
     marque_purete = models.ForeignKey(
         "store.MarquePurete",
-        on_delete=models.CASCADE,
+        on_delete=models.PROTECT,
         related_name="historiques_prix",
     )
+
     marque = models.ForeignKey(
         "store.Marque",
         on_delete=models.PROTECT,
         related_name="historiques_prix",
     )
+
     purete = models.ForeignKey(
         "store.Purete",
         on_delete=models.PROTECT,
         related_name="historiques_prix",
     )
+
     bijouterie = models.ForeignKey(
         "store.Bijouterie",
         on_delete=models.PROTECT,

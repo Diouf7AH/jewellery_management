@@ -1,178 +1,182 @@
+# administration/permissions.py
+
 from __future__ import annotations
+
+from typing import Optional
 
 from rest_framework.permissions import BasePermission
 
-from administration.models import AdminProfile
-from backend.roles import ROLE_ADMIN, get_role_name
+from administration.models import Administrator
+from administration.services.security_service import is_emergency_mode
+from backend.roles import get_verified_administrator_profile
 
 # ============================================================
-# HELPERS
+# 1. HELPERS INTERNES
 # ============================================================
 
-def get_admin_profile(user):
+def get_administrator_profile(
+    user,
+) -> Optional[Administrator]:
     """
-    Retourne le profil administrateur actif et vérifié.
+    Retourne un profil administrateur valide.
 
-    Aucun accès si :
-    - utilisateur non authentifié ;
-    - compte utilisateur désactivé ;
-    - rôle différent de admin ;
-    - profil administrateur absent ;
-    - profil administrateur désactivé.
-    """
+    Les vérifications sont centralisées
+    dans backend/roles.py.
 
-    if not user or not user.is_authenticated:
-        return None
+    Conditions :
+    - utilisateur authentifié ;
+    - compte utilisateur actif ;
+    - is_staff=True ;
+    - user_role=admin ;
+    - profil Administrator existant ;
+    - profil administrateur vérifié ;
+    - cohérence entre is_superuser et is_principal ;
+    - absence de cumul de profils staff vérifiés.
 
-    if not user.is_active:
-        return None
-
-    if get_role_name(user) != ROLE_ADMIN:
-        return None
-
-    return (
-        AdminProfile.objects
-        .filter(
-            user=user,
-            verifie=True,
-        )
-        .first()
-    )
-
-
-def is_admin_principal(user):
-    profile = get_admin_profile(user)
-
-    return bool(
-        profile
-        and profile.niveau == AdminProfile.Niveau.PRINCIPAL
-    )
-
-
-def is_admin_secondaire(user):
-    profile = get_admin_profile(user)
-
-    return bool(
-        profile
-        and profile.niveau == AdminProfile.Niveau.SECONDAIRE
-    )
-
-
-# ============================================================
-# ADMIN PRINCIPAL UNIQUEMENT
-# ============================================================
-
-class IsAdminPrincipal(BasePermission):
-    """
-    Réservé à l'administrateur principal.
-
-    Exemples :
-    - créer un administrateur secondaire ;
-    - modifier ses permissions ;
-    - désactiver un administrateur secondaire ;
-    - transférer le rôle principal.
+    Cette fonction ne bloque pas le principal
+    pendant la protection d'urgence.
     """
 
-    message = (
-        "Seul l'administrateur principal "
-        "peut effectuer cette opération."
-    )
-
-    def has_permission(self, request, view):
-        return is_admin_principal(request.user)
+    return get_verified_administrator_profile(user)
 
 
 # ============================================================
-# TOUS LES ADMINISTRATEURS ACTIFS
+# 2. ADMINISTRATEUR ACTIF
 # ============================================================
 
-class IsAdminPrincipalOrSecondaire(BasePermission):
+class IsAdministrator(BasePermission):
     """
-    Accessible aux administrateurs principaux
+    Autorise les administrateurs principaux
     et secondaires actifs.
-    """
 
-    message = "Accès réservé aux administrateurs actifs."
+    En mode d'urgence :
+    - administrateur principal autorisé ;
+    - administrateurs secondaires bloqués.
 
-    def has_permission(self, request, view):
-        return get_admin_profile(request.user) is not None
-
-
-# ============================================================
-# GESTION DES BIJOUTERIES
-# ============================================================
-
-class CanManageBijouteries(BasePermission):
-    """
-    Principal : autorisé.
-    Secondaire : selon peut_gerer_bijouteries.
+    Pour les opérations sensibles, combiner
+    avec IsNormalSecurityMode.
     """
 
     message = (
-        "Vous n'êtes pas autorisé "
-        "à gérer les bijouteries."
+        "Vous devez disposer d'un profil "
+        "administrateur actif et autorisé."
     )
+
+    code = "administrator_required"
 
     def has_permission(self, request, view):
 
-        profile = get_admin_profile(request.user)
+        administrator = get_administrator_profile(
+            request.user,
+        )
 
-        if profile is None:
+        if administrator is None:
             return False
 
-        if profile.niveau == AdminProfile.Niveau.PRINCIPAL:
-            return True
+        if is_emergency_mode():
 
-        return bool(profile.peut_gerer_bijouteries)
+            return administrator.is_principal
+
+        return True
 
 
 # ============================================================
-# CONSULTATION DES FINANCES
+# 3. ADMINISTRATEUR PRINCIPAL
 # ============================================================
 
-class CanViewFinances(BasePermission):
+class IsPrincipalAdministrator(BasePermission):
     """
-    Principal : autorisé.
-    Secondaire : selon peut_voir_finances.
+    Autorise uniquement l'administrateur principal
+    actif et vérifié.
+
+    Cette permission reste utilisable pendant
+    la protection d'urgence pour les consultations
+    de sécurité.
+
+    Les opérations sensibles doivent également
+    utiliser IsNormalSecurityMode.
     """
 
     message = (
-        "Vous n'êtes pas autorisé "
-        "à consulter les rapports financiers."
+        "Cette opération est réservée "
+        "à l'administrateur principal."
     )
+
+    code = "principal_administrator_required"
 
     def has_permission(self, request, view):
 
-        profile = get_admin_profile(request.user)
+        administrator = get_administrator_profile(
+            request.user,
+        )
 
-        if profile is None:
+        return bool(
+            administrator
+            and administrator.is_principal
+        )
+
+
+# ============================================================
+# 4. ADMINISTRATEUR SECONDAIRE
+# ============================================================
+
+class IsSecondaryAdministrator(BasePermission):
+    """
+    Autorise uniquement les administrateurs
+    secondaires actifs et vérifiés.
+
+    Les administrateurs secondaires sont bloqués
+    pendant la protection d'urgence.
+    """
+
+    message = (
+        "Cette opération est réservée "
+        "aux administrateurs secondaires autorisés."
+    )
+
+    code = "secondary_administrator_required"
+
+    def has_permission(self, request, view):
+
+        administrator = get_administrator_profile(
+            request.user,
+        )
+
+        if administrator is None:
             return False
 
-        if profile.niveau == AdminProfile.Niveau.PRINCIPAL:
-            return True
+        if administrator.is_principal:
+            return False
 
-        return bool(profile.peut_voir_finances)
+        if is_emergency_mode():
+            return False
+
+        return True
 
 
 # ============================================================
-# GESTION DU PERSONNEL
+# 5. MODE NORMAL DE SÉCURITÉ
 # ============================================================
 
-class CanManageStaff(BasePermission):
+class IsNormalSecurityMode(BasePermission):
     """
-    Autorise les administrateurs actifs à gérer
-    les managers, vendeurs, caissiers et buyers.
+    Autorise une opération uniquement lorsque
+    la protection d'urgence est désactivée.
 
-    Ne donne aucun droit de gestion
-    des autres administrateurs.
+    Cette permission doit être combinée avec
+    une permission d'authentification et de rôle.
+
+    Elle ne donne aucune autorisation à elle seule.
     """
 
     message = (
-        "Vous n'êtes pas autorisé "
-        "à gérer le personnel."
+        "Cette opération est temporairement bloquée "
+        "par la protection d'urgence du système."
     )
 
+    code = "emergency_mode_active"
+
     def has_permission(self, request, view):
-        return get_admin_profile(request.user) is not None
-    
-    
+
+        return not is_emergency_mode()
+

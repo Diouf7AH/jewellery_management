@@ -1,10 +1,11 @@
+# backend/query_scopes.py
 from __future__ import annotations
 
 from django.db.models import Q, QuerySet
 
 from backend.bijouteries import get_user_bijouteries
 from backend.roles import (ROLE_ADMIN, ROLE_CASHIER, ROLE_MANAGER, ROLE_VENDOR,
-                           get_role_name)
+                           can_authenticate_staff, get_role_name)
 
 # ============================================================
 # Helpers internes
@@ -35,15 +36,11 @@ def _normalize_scope_field(field: str) -> str:
 
 def _active_authenticated_user(user) -> bool:
     """
-    Vérifie que l'utilisateur existe,
-    est authentifié et actif.
+    Vérifie que l'utilisateur possède un compte actif
+    et un profil professionnel valide.
     """
-    return bool(
-        user
-        and getattr(user, "is_authenticated", False)
-        and getattr(user, "is_active", False)
-    )
 
+    return can_authenticate_staff(user)
 
 # ============================================================
 # Scope générique par bijouterie
@@ -56,36 +53,16 @@ def scope_bijouterie_q(
     """
     Retourne un objet Q limitant les résultats
     aux bijouteries accessibles.
-
-    ADMIN : toutes les bijouteries.
-    MANAGER : ses bijouteries.
-    VENDOR : sa bijouterie.
-    CASHIER : sa bijouterie.
-    BUYER : sa bijouterie.
-
-    Aucun accès : aucun résultat.
     """
 
     field = _normalize_scope_field(field)
 
-    # Sécurité : aucun accès pour un compte inactif
-    # ou non authentifié.
     if not _active_authenticated_user(user):
         return _empty_scope_q()
 
-    role = get_role_name(user)
-
-    if role is None:
-        return _empty_scope_q()
-
-    # ADMIN : accès global uniquement si
-    # le compte est authentifié et actif.
-    if role == ROLE_ADMIN:
-        return Q()
-
-    # Autres rôles : périmètre des bijouteries.
     bijouterie_ids = (
         get_user_bijouteries(user)
+        .order_by()
         .values_list("pk", flat=True)
     )
 
@@ -94,7 +71,6 @@ def scope_bijouterie_q(
             f"{field}__in": bijouterie_ids,
         }
     )
-
 
 # ============================================================
 # Application du scope à un QuerySet

@@ -1,30 +1,52 @@
 import re
 
-from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.core.mail import send_mail
+from django.db import transaction
 from rest_framework import serializers
-from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework.exceptions import PermissionDenied
 
-from backend.roles import get_role_name
-from userauths.utils import send_confirmation_email
+from administration.services.session_service import is_administrative_account
+from backend.roles import SYSTEM_ROLES, get_role_name
+from userauths.utils import ensure_non_administrative_account
 
 from .models import Profile, Role
 
 User = get_user_model()
 
 
+# ============================================================
+# SERIALIZER GÉNÉRAL UTILISATEUR
+# ============================================================
+
 class UserSerializer(serializers.ModelSerializer):
+
+    role = serializers.SerializerMethodField()
+
     class Meta:
+
         model = User
-        fields = "__all__"
-        extra_kwargs = {
-            "password": {
-                "write_only": True,
-            },
-        }
+
+        fields = [
+            "id",
+            "email",
+            "username",
+            "telephone",
+            "first_name",
+            "last_name",
+            "role",
+            "is_active",
+            "is_email_verified",
+            "date_joined",
+            "last_login",
+        ]
+
+        read_only_fields = fields
+
+    def get_role(self, obj):
+
+        return get_role_name(obj)
 
 
 class UserRegistrationSerializer(serializers.ModelSerializer):
@@ -176,19 +198,14 @@ class UserRegistrationSerializer(serializers.ModelSerializer):
 
         return username
 
+    @transaction.atomic
     def create(self, validated_data):
-        validated_data.pop(
-            "password2",
-            None,
-        )
 
-        password = validated_data.pop(
-            "password",
-        )
+        validated_data.pop("password2", None)
 
-        email = validated_data.pop(
-            "email",
-        )
+        password = validated_data.pop("password")
+
+        email = validated_data.pop("email")
 
         username = validated_data.pop(
             "username",
@@ -201,22 +218,39 @@ class UserRegistrationSerializer(serializers.ModelSerializer):
         )
 
         if not username:
+
             username = self._generate_unique_username(
                 email,
             )
+
+        # ========================================================
+        # INSCRIPTION PUBLIQUE SANS PRIVILÈGES
+        # ========================================================
 
         user = User.objects.create_user(
             email=email,
             username=username,
             telephone=telephone,
             password=password,
-            **validated_data,
+
+            # Aucun privilège administratif.
+            is_superuser=False,
+            is_staff=False,
+            user_role=None,
+
+            # Activation après confirmation email.
+            is_active=False,
+            is_email_verified=False,
         )
 
         return user
 
+# ============================================================
+# CONNEXION UTILISATEUR
+# ============================================================
 
 class UserLoginSerializer(serializers.Serializer):
+
     user = serializers.CharField(
         trim_whitespace=True,
     )
@@ -227,18 +261,25 @@ class UserLoginSerializer(serializers.Serializer):
     )
 
     def validate_user(self, value):
+
         value = value.strip()
 
         if not value:
+
             raise serializers.ValidationError(
                 "L'identifiant est requis."
             )
 
         return value
-    
 
-# change password
-class UserChangePasswordSerializer(serializers.ModelSerializer):
+# ============================================================
+# MODIFICATION DU MOT DE PASSE
+# ============================================================
+
+class UserChangePasswordSerializer(
+    serializers.ModelSerializer
+):
+
     password = serializers.CharField(
         write_only=True,
         required=True,
@@ -247,32 +288,96 @@ class UserChangePasswordSerializer(serializers.ModelSerializer):
     )
 
     class Meta:
+
         model = User
-        fields = ["password"]
+
+        fields = [
+            "password",
+        ]
+
+    def validate(self, attrs):
+
+        if self.instance is None:
+
+            raise serializers.ValidationError(
+                "Utilisateur introuvable."
+            )
+
+        ensure_non_administrative_account(
+            self.instance,
+        )
+
+        return attrs
 
     def validate_password(self, value):
+
         try:
+
             validate_password(
                 value,
                 self.instance,
             )
+
         except DjangoValidationError as exc:
+
             raise serializers.ValidationError(
                 list(exc.messages)
             )
 
         return value
 
+    @transaction.atomic
     def update(self, instance, validated_data):
-        instance.set_password(
-            validated_data["password"]
+
+        # Recharge le compte sous verrou.
+
+        user = (
+            User.objects
+            .select_for_update()
+            .get(pk=instance.pk)
         )
 
-        instance.save(
+        # Nouvelle vérification avant modification.
+
+        ensure_non_administrative_account(user)
+
+        if not user.is_active:
+
+            raise PermissionDenied(
+                "Ce compte est désactivé."
+            )
+
+        password = validated_data["password"]
+
+        if user.check_password(password):
+
+            raise serializers.ValidationError({
+                "password": (
+                    "Le nouveau mot de passe doit être "
+                    "différent de l'ancien."
+                )
+            })
+
+        try:
+
+            validate_password(
+                password,
+                user,
+            )
+
+        except DjangoValidationError as exc:
+
+            raise serializers.ValidationError({
+                "password": list(exc.messages)
+            })
+
+        user.set_password(password)
+
+        user.save(
             update_fields=["password"]
         )
 
-        return instance
+        return user
     
 
 # class UserMiniSerializer(serializers.ModelSerializer):
@@ -305,13 +410,20 @@ class UserMiniSerializer(serializers.ModelSerializer):
         read_only_fields = fields
         
 
+# ============================================================
+# CONSULTATION DÉTAILLÉE UTILISATEUR
+# ============================================================
+
 class UserDetailSerializer(serializers.ModelSerializer):
+
     role = serializers.SerializerMethodField(
         read_only=True,
     )
 
     class Meta:
+
         model = User
+
         fields = [
             "id",
             "email",
@@ -326,47 +438,88 @@ class UserDetailSerializer(serializers.ModelSerializer):
             "last_login",
         ]
 
-        read_only_fields = [
-            "id",
-            "email",
-            "role",
-            "is_email_verified",
-            "date_joined",
-            "last_login",
-        ]
+        read_only_fields = fields
 
     def get_role(self, obj):
+
         return get_role_name(obj)
 
+# ============================================================
+# GESTION DES RÔLES
+# ============================================================
+
 class RoleSerializer(serializers.ModelSerializer):
+
     class Meta:
+
         model = Role
+
         fields = [
             "id",
             "role",
         ]
+
         read_only_fields = [
             "id",
         ]
 
     def validate_role(self, value):
+
         value = (value or "").strip().lower()
 
         if not value:
+
             raise serializers.ValidationError(
                 "Le nom du rôle est obligatoire."
             )
+
+        system_roles = {
+            str(role).strip().lower()
+            for role in SYSTEM_ROLES
+        }
+
+        # ====================================================
+        # PROTECTION DES RÔLES SYSTÈME EXISTANTS
+        # ====================================================
+
+        if self.instance is not None:
+
+            current_role = (
+                self.instance.role or ""
+            ).strip().lower()
+
+            if current_role in system_roles:
+
+                raise serializers.ValidationError(
+                    "Ce rôle système est protégé."
+                )
+
+        # ====================================================
+        # INTERDICTION DES NOMS RÉSERVÉS
+        # ====================================================
+
+        if value in system_roles:
+
+            raise serializers.ValidationError(
+                "Ce nom est réservé à un rôle système."
+            )
+
+        # ====================================================
+        # CONTRÔLE D'UNICITÉ
+        # ====================================================
 
         queryset = Role.objects.filter(
             role__iexact=value,
         )
 
-        if self.instance:
+        if self.instance is not None:
+
             queryset = queryset.exclude(
                 pk=self.instance.pk,
             )
 
         if queryset.exists():
+
             raise serializers.ValidationError(
                 "Ce rôle existe déjà."
             )
@@ -552,25 +705,84 @@ class ProfileUpdateSerializer(serializers.ModelSerializer):
             )
 
         return value
+    
+    def validate(self, attrs):
 
+        if self.instance is None:
+
+            raise serializers.ValidationError(
+                "Profil utilisateur introuvable."
+            )
+
+        ensure_non_administrative_account(
+            self.instance.user,
+        )
+
+        return attrs
+
+    @transaction.atomic
     def update(self, instance, validated_data):
+
+        # ========================================================
+        # 1. VERROUILLAGE DE L'UTILISATEUR
+        # ========================================================
+
+        user = (
+            User.objects
+            .select_for_update()
+            .get(pk=instance.user_id)
+        )
+
+        ensure_non_administrative_account(user)
+
+        if not user.is_active:
+
+            raise PermissionDenied(
+                "Ce compte est désactivé."
+            )
+
+        # ========================================================
+        # 2. VERROUILLAGE DU PROFIL
+        # ========================================================
+
+        profile = (
+            Profile.objects
+            .select_for_update()
+            .get(
+                pk=instance.pk,
+                user_id=user.pk,
+            )
+        )
+
         user_data = validated_data.pop(
             "user",
             {},
         )
 
+        # ========================================================
+        # 3. MODIFICATION DES INFORMATIONS PERSONNELLES
+        # ========================================================
+
         profile_fields = []
 
         for attr, value in validated_data.items():
-            setattr(instance, attr, value)
+
+            setattr(profile, attr, value)
+
             profile_fields.append(attr)
 
         if profile_fields:
-            instance.save(
-                update_fields=profile_fields + ["updated_at"]
+
+            profile.save(
+                update_fields=(
+                    profile_fields + ["updated_at"]
+                )
             )
 
-        user = instance.user
+        # ========================================================
+        # 4. MODIFICATION DES INFORMATIONS UTILISATEUR
+        # ========================================================
+
         user_fields = []
 
         for field in [
@@ -579,22 +791,30 @@ class ProfileUpdateSerializer(serializers.ModelSerializer):
             "username",
             "telephone",
         ]:
+
             if field in user_data:
+
                 setattr(
                     user,
                     field,
                     user_data[field],
                 )
+
                 user_fields.append(field)
 
         if user_fields:
+
             user.save(
-                update_fields=user_fields
+                update_fields=user_fields,
             )
 
-        instance.refresh_from_db()
+        # ========================================================
+        # 5. RECHARGEMENT DU PROFIL
+        # ========================================================
 
-        return instance
+        profile.refresh_from_db()
+
+        return profile
     
 
 
@@ -682,4 +902,72 @@ class UserDetailUpdateSerializer(serializers.ModelSerializer):
             )
 
         return value
+    
+    
+    # ============================================================
+    # VALIDATION GÉNÉRALE
+    # ============================================================
+
+    def validate(self, attrs):
+
+        if self.instance is None:
+
+            raise serializers.ValidationError(
+                "Utilisateur introuvable."
+            )
+
+        ensure_non_administrative_account(
+            self.instance,
+        )
+
+        return attrs
+
+
+    # ============================================================
+    # MODIFICATION SÉCURISÉE
+    # ============================================================
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+
+        user = (
+            User.objects
+            .select_for_update()
+            .get(pk=instance.pk)
+        )
+
+        # Interdit toute modification administrative
+        # depuis ce serializer.
+
+        ensure_non_administrative_account(user)
+
+        allowed_fields = {
+            "username",
+            "telephone",
+            "first_name",
+            "last_name",
+            "is_active",
+        }
+
+        updated_fields = []
+
+        for field, value in validated_data.items():
+
+            if field not in allowed_fields:
+
+                raise serializers.ValidationError({
+                    field: "Ce champ n'est pas modifiable."
+                })
+
+            setattr(user, field, value)
+
+            updated_fields.append(field)
+
+        if updated_fields:
+
+            user.save(
+                update_fields=updated_fields,
+            )
+
+        return user
 # end profile

@@ -23,7 +23,6 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
-from backend.bijouteries import user_has_bijouterie_access
 from backend.roles import (ROLE_ADMIN, ROLE_CASHIER, ROLE_MANAGER, ROLE_VENDOR,
                            get_role_name)
 from reparation.models import (PaiementReparation, Reparation, ReparationBijou,
@@ -37,6 +36,32 @@ from vendor.models import Vendor
 # RÔLES AUTORISÉS
 # ============================================================
 
+# ============================================================
+# RÔLES AUTORISÉS
+# ============================================================
+# ============================================================
+# RÔLES AUTORISÉS
+# ============================================================
+
+ROLES_CREATION = {
+    ROLE_ADMIN,
+    ROLE_MANAGER,
+    ROLE_VENDOR,
+}
+
+ROLES_CONSULTATION = {
+    ROLE_ADMIN,
+    ROLE_MANAGER,
+    ROLE_VENDOR,
+    ROLE_CASHIER,
+}
+
+ROLES_TICKET_DEPOT = {
+    ROLE_ADMIN,
+    ROLE_MANAGER,
+    ROLE_VENDOR,
+}
+
 ROLES_SUIVI = {
     ROLE_ADMIN,
     ROLE_MANAGER,
@@ -49,11 +74,24 @@ ROLES_PAIEMENT = {
     ROLE_CASHIER,
 }
 
-ROLES_RESTITUTION = ROLES_PAIEMENT
+ROLES_RESTITUTION = {
+    ROLE_ADMIN,
+    ROLE_MANAGER,
+    ROLE_CASHIER,
+}
+
+ROLES_RECU_PAIEMENT = {
+    ROLE_ADMIN,
+    ROLE_MANAGER,
+    ROLE_CASHIER,
+}
 
 
 # ============================================================
 # AUTORISATIONS
+# ============================================================
+# ============================================================
+# AUTORISATIONS — RÉPARATIONS
 # ============================================================
 
 def verifier_permission_reparation(
@@ -64,45 +102,254 @@ def verifier_permission_reparation(
 ):
     """
     Vérifie :
-    - authentification ;
-    - activation du compte ;
-    - rôle ;
-    - accès à la bijouterie.
+    - l'authentification ;
+    - l'activation du compte utilisateur ;
+    - le rôle autorisé pour l'opération ;
+    - l'activation du profil professionnel ;
+    - l'accès à la bijouterie concernée.
     """
 
-    if (
-        user is None
-        or not user.is_authenticated
-        or not user.is_active
-    ):
+    # ========================================================
+    # 1. AUTHENTIFICATION
+    # ========================================================
+
+    if user is None or not user.is_authenticated:
+
         raise ValidationError({
             "permission": "Authentification obligatoire."
         })
 
+    if not user.is_active:
+
+        raise ValidationError({
+            "permission": "Compte utilisateur désactivé."
+        })
+
+    # ========================================================
+    # 2. BIJOUTERIE
+    # ========================================================
+
     if bijouterie is None or bijouterie.pk is None:
+
         raise ValidationError({
             "bijouterie": "Bijouterie obligatoire."
         })
 
-    role = get_role_name(user)
+    # ========================================================
+    # 3. RÔLE AUTORISÉ
+    # ========================================================
+
+    role = (
+        get_role_name(user) or ""
+    ).strip().lower()
 
     if role not in roles_autorises:
+
         raise ValidationError({
             "permission": (
                 "Votre rôle ne permet pas cette opération."
             )
         })
 
-    if not user_has_bijouterie_access(
-        user,
-        bijouterie.pk,
-    ):
+    # ========================================================
+    # 4. ADMINISTRATEUR
+    # ========================================================
+
+    if role == ROLE_ADMIN:
+
+        # Accès global uniquement si le rôle administrateur
+        # est autorisé pour cette opération.
+
+        return
+
+    # ========================================================
+    # 5. MANAGER
+    # ========================================================
+
+    if role == ROLE_MANAGER:
+
+        manager = getattr(
+            user,
+            "staff_manager_profile",
+            None,
+        )
+
+        if not manager or not manager.verifie:
+
+            raise ValidationError({
+                "permission": (
+                    "Profil manager introuvable "
+                    "ou désactivé."
+                )
+            })
+
+        if not manager.bijouteries.filter(
+            pk=bijouterie.pk,
+        ).exists():
+
+            raise ValidationError({
+                "permission": (
+                    "Accès à cette bijouterie interdit."
+                )
+            })
+
+        return
+
+    # ========================================================
+    # 6. VENDEUR
+    # ========================================================
+
+    if role == ROLE_VENDOR:
+
+        vendor = getattr(
+            user,
+            "staff_vendor_profile",
+            None,
+        )
+
+        if not (
+            vendor
+            and vendor.verifie
+            and vendor.bijouterie_id
+        ):
+
+            raise ValidationError({
+                "permission": (
+                    "Profil vendeur introuvable, "
+                    "désactivé ou sans bijouterie."
+                )
+            })
+
+        if vendor.bijouterie_id != bijouterie.pk:
+
+            raise ValidationError({
+                "permission": (
+                    "Accès à cette bijouterie interdit."
+                )
+            })
+
+        return
+
+    # ========================================================
+    # 7. CAISSIER
+    # ========================================================
+
+    if role == ROLE_CASHIER:
+
+        cashier = getattr(
+            user,
+            "staff_cashier_profile",
+            None,
+        )
+
+        if not (
+            cashier
+            and cashier.verifie
+            and cashier.bijouterie_id
+        ):
+
+            raise ValidationError({
+                "permission": (
+                    "Profil caissier introuvable, "
+                    "désactivé ou sans bijouterie."
+                )
+            })
+
+        if cashier.bijouterie_id != bijouterie.pk:
+
+            raise ValidationError({
+                "permission": (
+                    "Accès à cette bijouterie interdit."
+                )
+            })
+
+        return
+
+    # ========================================================
+    # 8. AUTRES RÔLES
+    # ========================================================
+
+    raise ValidationError({
+        "permission": "Accès interdit."
+    })
+
+
+# ============================================================
+# AUTORISATION SUR UN DOSSIER DE RÉPARATION
+# ============================================================
+
+# ============================================================
+# AUTORISATION SUR UN DOSSIER DE RÉPARATION
+# ============================================================
+
+def verifier_permission_dossier_reparation(
+    *,
+    user,
+    reparation,
+    roles_autorises,
+):
+    """
+    Vérifie les permissions sur un dossier précis.
+
+    - Admin : toutes les réparations, si son rôle est autorisé.
+    - Manager : réparations de ses bijouteries.
+    - Caissier : réparations de sa bijouterie.
+    - Vendeur : uniquement ses propres réparations
+                dans sa bijouterie.
+
+    Les rôles autorisés dépendent de l'opération.
+    """
+
+    # ========================================================
+    # 1. VÉRIFICATION DU DOSSIER
+    # ========================================================
+
+    if reparation is None or reparation.pk is None:
+
         raise ValidationError({
-            "permission": (
-                "Accès à cette bijouterie interdit."
-            )
+            "reparation": "Réparation invalide."
         })
 
+    # ========================================================
+    # 2. VÉRIFICATION DES PERMISSIONS GÉNÉRALES
+    # ========================================================
+
+    verifier_permission_reparation(
+        user=user,
+        bijouterie=reparation.bijouterie,
+        roles_autorises=roles_autorises,
+    )
+
+    # ========================================================
+    # 3. RÔLE DE L'UTILISATEUR
+    # ========================================================
+
+    role = (
+        get_role_name(user) or ""
+    ).strip().lower()
+
+    # ========================================================
+    # 4. CONTRÔLE DU PROPRIÉTAIRE DE LA RÉPARATION
+    # ========================================================
+
+    if role == ROLE_VENDOR:
+
+        vendor = getattr(
+            user,
+            "staff_vendor_profile",
+            None,
+        )
+
+        if (
+            vendor is None
+            or reparation.vendeur_id != vendor.pk
+        ):
+
+            raise ValidationError({
+                "permission": (
+                    "Cette réparation ne vous appartient pas."
+                )
+            })
 
 # ============================================================
 # ASSOCIATION CLIENT / BIJOUTERIE
@@ -360,7 +607,7 @@ def creer_reparation(
     verifier_permission_reparation(
         user=user,
         bijouterie=bijouterie,
-        roles_autorises=ROLES_SUIVI,
+        roles_autorises=ROLES_CREATION,
     )
 
     # --------------------------------------------------------
@@ -389,12 +636,16 @@ def creer_reparation(
             .select_related("user")
             .get(pk=vendeur_id)
         )
+
     except Vendor.DoesNotExist:
         raise ValidationError({
             "vendeur_id": "Vendeur introuvable."
         })
 
+    # Vérifier l'appartenance à la bijouterie
+
     if vendeur.bijouterie_id != bijouterie.pk:
+
         raise ValidationError({
             "vendeur_id": (
                 "Le vendeur n'appartient pas "
@@ -402,12 +653,34 @@ def creer_reparation(
             )
         })
 
+    # Vérifier l'activation du vendeur
+
     if not vendeur.verifie or not vendeur.user.is_active:
+
         raise ValidationError({
             "vendeur_id": (
                 "Vendeur désactivé ou non vérifié."
             )
         })
+
+    # ========================================================
+    # NOUVEAU — Vérifier l'identité du vendeur connecté
+    # ========================================================
+
+    role = (
+        get_role_name(user) or ""
+    ).strip().lower()
+
+    if role == ROLE_VENDOR:
+
+        if vendeur.user_id != user.pk:
+
+            raise ValidationError({
+                "vendeur_id": (
+                    "Vous ne pouvez pas créer une réparation "
+                    "au nom d'un autre vendeur."
+                )
+            })
 
     # --------------------------------------------------------
     # 5. Préparer les bijoux
@@ -550,9 +823,9 @@ def enregistrer_travaux_reparation(
             )
         })
 
-    verifier_permission_reparation(
+    verifier_permission_dossier_reparation(
         user=user,
-        bijouterie=reparation.bijouterie,
+        reparation=reparation,
         roles_autorises=ROLES_SUIVI,
     )
 
@@ -680,9 +953,9 @@ def changer_statut_reparation(
             )
         })
 
-    verifier_permission_reparation(
+    verifier_permission_dossier_reparation(
         user=user,
-        bijouterie=reparation.bijouterie,
+        reparation=reparation,
         roles_autorises=ROLES_SUIVI,
     )
 

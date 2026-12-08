@@ -320,7 +320,7 @@ class CommandeProduitClient(models.Model):
 
     produit = models.ForeignKey(
         "store.Produit",
-        on_delete=models.SET_NULL,
+        on_delete=models.PROTECT,
         null=True,
         blank=True,
         related_name="commande_client_lignes",
@@ -330,28 +330,28 @@ class CommandeProduitClient(models.Model):
 
     categorie = models.ForeignKey(
         "store.Categorie",
-        on_delete=models.SET_NULL,
+        on_delete=models.PROTECT,
         null=True,
         blank=True,
         related_name="commande_client_lignes",
     )
     marque = models.ForeignKey(
         "store.Marque",
-        on_delete=models.SET_NULL,
+        on_delete=models.PROTECT,
         null=True,
         blank=True,
         related_name="commande_client_lignes",
     )
     modele = models.ForeignKey(
         "store.Modele",
-        on_delete=models.SET_NULL,
+        on_delete=models.PROTECT,
         null=True,
         blank=True,
         related_name="commande_client_lignes",
     )
     purete = models.ForeignKey(
         "store.Purete",
-        on_delete=models.SET_NULL,
+        on_delete=models.PROTECT,
         null=True,
         blank=True,
         related_name="commande_client_lignes",

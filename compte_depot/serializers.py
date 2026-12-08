@@ -228,7 +228,7 @@ class CompteDepotTelephoneTransactionSerializer(serializers.Serializer):
     montant = serializers.DecimalField(
         max_digits=12,
         decimal_places=2,
-    )
+        )
 
     def validate_telephone(self, value):
         value = str(value).strip()
@@ -257,5 +257,24 @@ class CompteDepotTelephoneTransactionSerializer(serializers.Serializer):
             )
 
         return value
+    
+    
+class CompteDepotRetraitSerializer(serializers.Serializer):
+
+    numero_compte = serializers.CharField(
+        required=True,
+        allow_blank=False,
+        max_length=30,
+        trim_whitespace=True,
+        help_text="Numéro exact du compte dépôt.",
+    )
+
+    montant = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.01"),
+        required=True,
+        help_text="Montant du retrait en FCFA.",
+    )
     
     

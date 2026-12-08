@@ -2,269 +2,230 @@
 
 from __future__ import annotations
 
-from django.db.models import QuerySet
+from django.shortcuts import get_object_or_404
 
 from backend.roles import (ROLE_ADMIN, ROLE_BUYER, ROLE_CASHIER, ROLE_MANAGER,
-                           ROLE_VENDOR, get_role_name)
+                           ROLE_VENDOR, get_role_name,
+                           get_verified_administrator_profile)
 from store.models import Bijouterie
 
 # ============================================================
-# Helpers internes
+# 1. RÉCUPÉRATION DES BIJOUTERIES ACCESSIBLES
 # ============================================================
 
-def _empty_bijouteries() -> QuerySet:
+def get_user_bijouteries(user):
     """
-    Retourne un queryset vide de Bijouterie.
-    """
+    Retourne les bijouteries accessibles par l'utilisateur.
 
-    return Bijouterie.objects.none()
+    - Administrateur principal : toutes les bijouteries.
+    - Administrateur secondaire : toutes les bijouteries,
+      selon les permissions de l'opération concernée.
+    - Manager : ses bijouteries.
+    - Cashier : sa bijouterie.
+    - Vendor : sa bijouterie.
+    - Buyer : sa bijouterie.
+    - Utilisateur simple : aucune bijouterie interne.
 
+    Pendant la protection d'urgence, les administrateurs
+    ne disposent d'aucun accès métier aux bijouteries.
 
-def _verified_profile(profile) -> bool:
-    """
-    Retourne True uniquement si le profil existe
-    et possède verifie=True.
-    """
-
-    return bool(
-        profile
-        and getattr(
-            profile,
-            "verifie",
-            False,
-        )
-    )
-
-
-def _get_single_profile_bijouterie_queryset(
-    profile,
-) -> QuerySet:
-    """
-    Retourne la bijouterie d'un profil staff
-    possédant une seule bijouterie.
-
-    Utilisé pour :
-    - vendor ;
-    - cashier ;
-    - buyer.
+    Les autres profils staff conservent leurs accès habituels.
     """
 
-    if not _verified_profile(profile):
-        return _empty_bijouteries()
+    # ========================================================
+    # VÉRIFICATION DU COMPTE UTILISATEUR
+    # ========================================================
 
-    bijouterie_id = getattr(
-        profile,
-        "bijouterie_id",
-        None,
-    )
-
-    if not bijouterie_id:
-        return _empty_bijouteries()
-
-    return Bijouterie.objects.filter(
-        pk=bijouterie_id,
-    )
-
-
-# ============================================================
-# Périmètre principal
-# ============================================================
-
-def get_user_bijouteries(user) -> QuerySet:
-    """
-    Retourne toutes les bijouteries accessibles
-    par l'utilisateur.
-
-    Cette fonction constitue la SOURCE UNIQUE
-    du périmètre de bijouterie.
-
-    Règles :
-
-    ADMIN
-        Toutes les bijouteries.
-
-    MANAGER
-        Toutes les bijouteries rattachées
-        à son profil manager vérifié.
-
-    VENDOR
-        Sa bijouterie uniquement.
-
-    CASHIER
-        Sa bijouterie uniquement.
-
-    BUYER
-        Sa bijouterie uniquement.
-
-    Aucun rôle valide
-        Queryset vide.
-    """
+    if (
+        not user
+        or not getattr(user, "is_authenticated", False)
+        or not getattr(user, "is_active", False)
+        or getattr(user, "pk", None) is None
+    ):
+        return Bijouterie.objects.none()
 
     role = get_role_name(user)
 
-    if role is None:
-        return _empty_bijouteries()
-
-    # --------------------------------------------------------
-    # Admin
-    # --------------------------------------------------------
+    # ========================================================
+    # ADMINISTRATEURS
+    # ========================================================
 
     if role == ROLE_ADMIN:
+
+        administrator = (
+            get_verified_administrator_profile(user)
+        )
+
+        if administrator is None:
+            return Bijouterie.objects.none()
+
+        # Import local pour limiter les dépendances
+        # circulaires entre les modules.
+
+        from administration.services.security_service import is_emergency_mode
+
+        if is_emergency_mode():
+            return Bijouterie.objects.none()
+
         return Bijouterie.objects.all().order_by(
             "nom",
             "pk",
         )
 
-    # --------------------------------------------------------
-    # Manager
-    # --------------------------------------------------------
+    # ========================================================
+    # MANAGER
+    # ========================================================
 
     if role == ROLE_MANAGER:
+
         manager = getattr(
             user,
             "staff_manager_profile",
             None,
         )
 
-        if not _verified_profile(manager):
-            return _empty_bijouteries()
+        if (
+            not manager
+            or not getattr(manager, "verifie", False)
+        ):
+            return Bijouterie.objects.none()
 
         return manager.bijouteries.all().order_by(
             "nom",
             "pk",
         )
 
-    # --------------------------------------------------------
-    # Vendor
-    # --------------------------------------------------------
-
-    if role == ROLE_VENDOR:
-        return _get_single_profile_bijouterie_queryset(
-            getattr(
-                user,
-                "staff_vendor_profile",
-                None,
-            )
-        )
-
-    # --------------------------------------------------------
-    # Cashier
-    # --------------------------------------------------------
+    # ========================================================
+    # CAISSIER
+    # ========================================================
 
     if role == ROLE_CASHIER:
-        return _get_single_profile_bijouterie_queryset(
-            getattr(
-                user,
-                "staff_cashier_profile",
-                None,
-            )
+
+        cashier = getattr(
+            user,
+            "staff_cashier_profile",
+            None,
         )
 
-    # --------------------------------------------------------
-    # Buyer
-    # --------------------------------------------------------
+        if (
+            not cashier
+            or not getattr(cashier, "verifie", False)
+            or not cashier.bijouterie_id
+        ):
+            return Bijouterie.objects.none()
+
+        return Bijouterie.objects.filter(
+            pk=cashier.bijouterie_id,
+        )
+
+    # ========================================================
+    # VENDEUR
+    # ========================================================
+
+    if role == ROLE_VENDOR:
+
+        vendor = getattr(
+            user,
+            "staff_vendor_profile",
+            None,
+        )
+
+        if (
+            not vendor
+            or not getattr(vendor, "verifie", False)
+            or not vendor.bijouterie_id
+        ):
+            return Bijouterie.objects.none()
+
+        return Bijouterie.objects.filter(
+            pk=vendor.bijouterie_id,
+        )
+
+    # ========================================================
+    # BUYER
+    # ========================================================
 
     if role == ROLE_BUYER:
-        return _get_single_profile_bijouterie_queryset(
-            getattr(
-                user,
-                "staff_buyer_profile",
-                None,
-            )
+
+        buyer = getattr(
+            user,
+            "staff_buyer_profile",
+            None,
         )
 
-    return _empty_bijouteries()
+        if (
+            not buyer
+            or not getattr(buyer, "verifie", False)
+            or not buyer.bijouterie_id
+        ):
+            return Bijouterie.objects.none()
+
+        return Bijouterie.objects.filter(
+            pk=buyer.bijouterie_id,
+        )
+
+    # ========================================================
+    # UTILISATEURS SIMPLES ET RÔLES NON AUTORISÉS
+    # ========================================================
+
+    return Bijouterie.objects.none()
 
 
 # ============================================================
-# Vérification d'accès
+# 2. VÉRIFICATION DE L'ACCÈS À UNE BIJOUTERIE
 # ============================================================
 
 def user_has_bijouterie_access(
     user,
-    bijouterie_or_id,
+    bijouterie_id,
 ) -> bool:
     """
-    Vérifie si l'utilisateur peut accéder
-    à une bijouterie.
+    Vérifie si l'utilisateur dispose d'un accès
+    à une bijouterie déterminée.
 
-    Accepte :
-    - un objet Bijouterie ;
-    - un identifiant de bijouterie.
-
-    Toute la logique du périmètre passe par
-    get_user_bijouteries().
+    Cette fonction ne vérifie pas les permissions
+    spécifiques de l'opération métier.
     """
 
-    if bijouterie_or_id is None:
+    if bijouterie_id is None:
         return False
 
-    raw_id = getattr(
-        bijouterie_or_id,
-        "pk",
-        bijouterie_or_id,
-    )
+    if type(bijouterie_id) is bool:
+        return False
 
-    try:
-        bijouterie_id = int(raw_id)
-    except (
-        TypeError,
-        ValueError,
-    ):
+    if isinstance(bijouterie_id, str):
+
+        if not bijouterie_id.isdecimal():
+            return False
+
+        try:
+            bijouterie_id = int(bijouterie_id)
+        except ValueError:
+            return False
+
+    if type(bijouterie_id) is not int:
         return False
 
     if bijouterie_id <= 0:
         return False
 
-    return (
-        get_user_bijouteries(user)
-        .filter(pk=bijouterie_id)
-        .exists()
-    )
-
+    return get_user_bijouteries(user).filter(
+        pk=bijouterie_id,
+    ).exists()
 
 # ============================================================
-# Récupération sécurisée d'une bijouterie
+# RÉCUPÉRATION D'UNE BIJOUTERIE ACCESSIBLE
 # ============================================================
 
-def get_accessible_bijouterie(
-    user,
-    bijouterie_or_id,
-):
+def get_accessible_bijouterie(user, bijouterie_id):
     """
-    Retourne la Bijouterie si elle appartient
-    au périmètre de l'utilisateur.
+    Retourne une bijouterie accessible à l'utilisateur.
 
-    Retourne None dans les cas suivants :
-    - identifiant absent ;
-    - identifiant invalide ;
-    - bijouterie inexistante ;
-    - utilisateur sans accès.
+    Respecte les restrictions liées aux rôles,
+    aux affectations et au mode d'urgence.
     """
 
-    if bijouterie_or_id is None:
-        return None
-
-    raw_id = getattr(
-        bijouterie_or_id,
-        "pk",
-        bijouterie_or_id,
+    return get_object_or_404(
+        get_user_bijouteries(user),
+        pk=bijouterie_id,
     )
-
-    try:
-        bijouterie_id = int(raw_id)
-    except (
-        TypeError,
-        ValueError,
-    ):
-        return None
-
-    if bijouterie_id <= 0:
-        return None
-
-    return (
-        get_user_bijouteries(user)
-        .filter(pk=bijouterie_id)
-        .first()
-    )
-    

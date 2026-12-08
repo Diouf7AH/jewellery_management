@@ -419,3 +419,269 @@ class VendorStock(models.Model):
         return super().save(*args, **kwargs)
     
 
+
+# ============================================================
+# STOCK E-COMMERCE
+# ============================================================
+
+class EcommerceStock(models.Model):
+    """
+    Stock affecté à la vente en ligne pour une
+    ProduitLine précise dans une bijouterie.
+
+    quantite_allouee :
+        Quantité nette affectée au e-commerce,
+        après déduction des retours au stock libre.
+
+    quantite_vendue :
+        Quantité vendue et définitivement comptabilisée.
+
+    quantite_en_stock :
+        quantite_allouee - quantite_vendue
+
+    Les réservations sont gérées séparément par
+    EcommerceStockReservation.
+
+    Les affectations, retours et ventes sont
+    enregistrés dans InventoryMovement.
+    """
+
+    # ========================================================
+    # 1. PRODUITLINE
+    # ========================================================
+
+    produit_line = models.ForeignKey(
+        "purchase.ProduitLine",
+        on_delete=models.PROTECT,
+        related_name="ecommerce_stocks",
+    )
+
+    # ========================================================
+    # 2. BIJOUTERIE
+    # ========================================================
+
+    bijouterie = models.ForeignKey(
+        "store.Bijouterie",
+        on_delete=models.PROTECT,
+        related_name="ecommerce_stocks",
+    )
+
+    # ========================================================
+    # 3. QUANTITÉS
+    # ========================================================
+
+    quantite_allouee = models.PositiveIntegerField(
+        default=0,
+    )
+
+    quantite_vendue = models.PositiveIntegerField(
+        default=0,
+    )
+
+    # ========================================================
+    # 4. TRAÇABILITÉ
+    # ========================================================
+
+    created_at = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    updated_at = models.DateTimeField(
+        auto_now=True,
+    )
+
+    # ========================================================
+    # 5. CONFIGURATION
+    # ========================================================
+
+    class Meta:
+
+        verbose_name = "Stock e-commerce"
+
+        verbose_name_plural = "Stocks e-commerce"
+
+        ordering = [
+            "bijouterie_id",
+            "produit_line_id",
+            "id",
+        ]
+
+        constraints = [
+
+            # Un seul stock e-commerce par
+            # ProduitLine et bijouterie.
+            models.UniqueConstraint(
+                fields=[
+                    "produit_line",
+                    "bijouterie",
+                ],
+                name="uq_ecomstock_pl_bij",
+            ),
+
+            # Allocation positive ou nulle.
+            models.CheckConstraint(
+                condition=Q(
+                    quantite_allouee__gte=0,
+                ),
+                name="ck_ecomstock_allouee_gte_zero",
+            ),
+
+            # Quantité vendue positive ou nulle.
+            models.CheckConstraint(
+                condition=Q(
+                    quantite_vendue__gte=0,
+                ),
+                name="ck_ecomstock_vendue_gte_zero",
+            ),
+
+            # Les ventes ne peuvent pas dépasser
+            # la quantité allouée.
+            models.CheckConstraint(
+                condition=Q(
+                    quantite_vendue__lte=F(
+                        "quantite_allouee"
+                    ),
+                ),
+                name="ck_ecomstock_vendue_lte_allouee",
+            ),
+        ]
+
+        indexes = [
+            models.Index(
+                fields=[
+                    "bijouterie",
+                    "produit_line",
+                ],
+                name="idx_ecomstock_bij_pl",
+            ),
+        ]
+
+    # ========================================================
+    # 6. QUANTITÉ PHYSIQUE E-COMMERCE
+    # ========================================================
+
+    @property
+    def quantite_en_stock(self) -> int:
+
+        return (
+            self.quantite_allouee
+            - self.quantite_vendue
+        )
+
+    # ========================================================
+    # 7. RELATIONS UTILES
+    # ========================================================
+
+    @property
+    def produit_id(self):
+
+        return self.produit_line.produit_id
+
+    @property
+    def produit(self):
+
+        return self.produit_line.produit
+
+    @property
+    def lot(self):
+
+        return self.produit_line.lot
+
+    # ========================================================
+    # 8. VALIDATION MÉTIER
+    # ========================================================
+
+    def clean(self):
+
+        super().clean()
+
+        errors = {}
+
+        # Champs obligatoires.
+
+        if not self.produit_line_id:
+
+            errors["produit_line"] = (
+                "La ligne de produit est obligatoire."
+            )
+
+        if not self.bijouterie_id:
+
+            errors["bijouterie"] = (
+                "La bijouterie est obligatoire."
+            )
+
+        # Validation des quantités.
+
+        for field_name, label in (
+            (
+                "quantite_allouee",
+                "La quantité allouée",
+            ),
+            (
+                "quantite_vendue",
+                "La quantité vendue",
+            ),
+        ):
+
+            value = getattr(self, field_name)
+
+            if value is None:
+
+                errors[field_name] = (
+                    f"{label} est obligatoire."
+                )
+
+            elif (
+                isinstance(value, bool)
+                or not isinstance(value, int)
+                or value < 0
+            ):
+
+                errors[field_name] = (
+                    f"{label} doit être un entier "
+                    "positif ou nul."
+                )
+
+        # Cohérence des quantités.
+
+        if (
+            "quantite_allouee" not in errors
+            and "quantite_vendue" not in errors
+        ):
+
+            if (
+                self.quantite_vendue
+                > self.quantite_allouee
+            ):
+
+                errors["quantite_vendue"] = (
+                    "La quantité vendue ne peut pas "
+                    "dépasser la quantité allouée."
+                )
+
+        if errors:
+
+            raise ValidationError(errors)
+
+    # ========================================================
+    # 9. ENREGISTREMENT
+    # ========================================================
+
+    def save(self, *args, **kwargs):
+
+        self.full_clean()
+
+        return super().save(*args, **kwargs)
+
+    # ========================================================
+    # 10. REPRÉSENTATION
+    # ========================================================
+
+    def __str__(self) -> str:
+
+        return (
+            f"PL#{self.produit_line_id} - "
+            f"{self.bijouterie} - "
+            f"e-commerce:{self.quantite_en_stock}"
+        )
