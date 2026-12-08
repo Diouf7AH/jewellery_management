@@ -304,653 +304,653 @@ class EcommerceCatalogueHistoriqueQuerySerializer(
 # 3. LISTE PUBLIQUE DES PRODUITS
 # ============================================================
 
-class EcommerceProduitListView(
-    generics.ListAPIView
-):
-    """
-    Liste publique des bijoux publiés sur
-    le site e-commerce Rio-Gold.
+# class EcommerceProduitListView(
+#     generics.ListAPIView
+# ):
+#     """
+#     Liste publique des bijoux publiés sur
+#     le site e-commerce Rio-Gold.
 
-    Les produits peuvent provenir :
+#     Les produits peuvent provenir :
 
-    - du stock libre ;
-    - du stock vitrine des vendeurs ;
-    - du stock dédié e-commerce.
+#     - du stock libre ;
+#     - du stock vitrine des vendeurs ;
+#     - du stock dédié e-commerce.
 
-    Un seul résultat est retourné par produit.
+#     Un seul résultat est retourné par produit.
 
-    Cette API est exclusivement destinée
-    à la consultation du catalogue.
-    """
+#     Cette API est exclusivement destinée
+#     à la consultation du catalogue.
+#     """
 
-    # ========================================================
-    # 3.1 PERMISSIONS
-    # ========================================================
+#     # ========================================================
+#     # 3.1 PERMISSIONS
+#     # ========================================================
 
-    permission_classes = [
-        AllowAny,
-    ]
+#     permission_classes = [
+#         AllowAny,
+#     ]
 
-    authentication_classes = []
+#     authentication_classes = []
 
-    # ========================================================
-    # 3.2 SERIALIZER
-    # ========================================================
+#     # ========================================================
+#     # 3.2 SERIALIZER
+#     # ========================================================
 
-    serializer_class = (
-        EcommerceCatalogueProduitSerializer
-    )
+#     serializer_class = (
+#         EcommerceCatalogueProduitSerializer
+#     )
 
-    # ========================================================
-    # 3.3 PAGINATION
-    # ========================================================
+#     # ========================================================
+#     # 3.3 PAGINATION
+#     # ========================================================
 
-    pagination_class = StandardPagination
+#     pagination_class = StandardPagination
 
-    # ========================================================
-    # 3.4 FILTRES
-    # ========================================================
+#     # ========================================================
+#     # 3.4 FILTRES
+#     # ========================================================
 
-    filter_backends = []
+#     filter_backends = []
 
-    # ========================================================
-    # 3.5 MÉTHODES HTTP AUTORISÉES
-    # ========================================================
+#     # ========================================================
+#     # 3.5 MÉTHODES HTTP AUTORISÉES
+#     # ========================================================
 
-    http_method_names = [
-        "get",
-        "head",
-        "options",
-    ]
+#     http_method_names = [
+#         "get",
+#         "head",
+#         "options",
+#     ]
 
-    # ========================================================
-    # 3.6 QUERYSET
-    # ========================================================
+#     # ========================================================
+#     # 3.6 QUERYSET
+#     # ========================================================
 
-    def get_queryset(self):
+#     def get_queryset(self):
 
-        # ====================================================
-        # GÉNÉRATION SWAGGER
-        # ====================================================
+#         # ====================================================
+#         # GÉNÉRATION SWAGGER
+#         # ====================================================
 
-        if getattr(
-            self,
-            "swagger_fake_view",
-            False,
-        ):
+#         if getattr(
+#             self,
+#             "swagger_fake_view",
+#             False,
+#         ):
 
-            return EcommerceProduit.objects.none()
+#             return EcommerceProduit.objects.none()
 
-        # ====================================================
-        # VALIDATION DES PARAMÈTRES
-        # ====================================================
+#         # ====================================================
+#         # VALIDATION DES PARAMÈTRES
+#         # ====================================================
 
-        query_serializer = (
-            EcommerceCatalogueQuerySerializer(
-                data=self.request.query_params,
-            )
-        )
+#         query_serializer = (
+#             EcommerceCatalogueQuerySerializer(
+#                 data=self.request.query_params,
+#             )
+#         )
 
-        query_serializer.is_valid(
-            raise_exception=True,
-        )
+#         query_serializer.is_valid(
+#             raise_exception=True,
+#         )
 
-        # ====================================================
-        # RÉCUPÉRATION DES PRODUITS
-        # ====================================================
+#         # ====================================================
+#         # RÉCUPÉRATION DES PRODUITS
+#         # ====================================================
 
-        return get_catalogue_produits(
-            **query_serializer.validated_data,
-        )
+#         return get_catalogue_produits(
+#             **query_serializer.validated_data,
+#         )
 
-    # ========================================================
-    # 3.7 DOCUMENTATION SWAGGER
-    # ========================================================
+#     # ========================================================
+#     # 3.7 DOCUMENTATION SWAGGER
+#     # ========================================================
 
-    @swagger_auto_schema(
+#     @swagger_auto_schema(
 
-        operation_id="ecommerceProduitList",
+#         operation_id="ecommerceProduitList",
 
-        operation_summary=(
-            "Consulter le catalogue public des bijoux"
-        ),
+#         operation_summary=(
+#             "Consulter le catalogue public des bijoux"
+#         ),
 
-        operation_description=(
+#         operation_description=(
 
-            "Retourne la liste paginée des bijoux "
-            "publiés et disponibles sur le site "
-            "e-commerce Rio-Gold.\n\n"
+#             "Retourne la liste paginée des bijoux "
+#             "publiés et disponibles sur le site "
+#             "e-commerce Rio-Gold.\n\n"
 
-            "### Conditions de publication\n\n"
+#             "### Conditions de publication\n\n"
 
-            "- Publication active.\n"
-            "- Bijouterie autorisée.\n"
-            "- Stock physique disponible.\n"
-            "- Prix du bijou valide.\n\n"
+#             "- Publication active.\n"
+#             "- Bijouterie autorisée.\n"
+#             "- Stock physique disponible.\n"
+#             "- Prix du bijou valide.\n\n"
 
-            "### Stocks pris en compte\n\n"
+#             "### Stocks pris en compte\n\n"
 
-            "- Stock libre.\n"
-            "- Stock vitrine.\n"
-            "- Stock dédié e-commerce.\n\n"
+#             "- Stock libre.\n"
+#             "- Stock vitrine.\n"
+#             "- Stock dédié e-commerce.\n\n"
 
-            "### Recherche\n\n"
+#             "### Recherche\n\n"
 
-            "Recherche par nom du produit, "
-            "nom commercial ou référence SKU.\n\n"
+#             "Recherche par nom du produit, "
+#             "nom commercial ou référence SKU.\n\n"
 
-            "### Filtres disponibles\n\n"
+#             "### Filtres disponibles\n\n"
 
-            "- Bijouterie.\n"
-            "- Catégorie.\n"
-            "- Marque.\n"
-            "- Modèle.\n"
-            "- Pureté.\n"
-            "- Prix minimum et maximum.\n"
-            "- Nouveautés.\n"
-            "- Produits vedettes.\n\n"
+#             "- Bijouterie.\n"
+#             "- Catégorie.\n"
+#             "- Marque.\n"
+#             "- Modèle.\n"
+#             "- Pureté.\n"
+#             "- Prix minimum et maximum.\n"
+#             "- Nouveautés.\n"
+#             "- Produits vedettes.\n\n"
 
-            "Tous les filtres peuvent être combinés.\n\n"
+#             "Tous les filtres peuvent être combinés.\n\n"
 
-            "### Tri\n\n"
+#             "### Tri\n\n"
 
-            "- Ordre par défaut.\n"
-            "- Prix croissant ou décroissant.\n"
-            "- Publications récentes ou anciennes.\n"
-            "- Nom de A à Z ou de Z à A.\n\n"
+#             "- Ordre par défaut.\n"
+#             "- Prix croissant ou décroissant.\n"
+#             "- Publications récentes ou anciennes.\n"
+#             "- Nom de A à Z ou de Z à A.\n\n"
 
-            "### Pagination\n\n"
+#             "### Pagination\n\n"
 
-            "20 produits par page par défaut.\n"
-            "100 produits par page au maximum.\n\n"
+#             "20 produits par page par défaut.\n"
+#             "100 produits par page au maximum.\n\n"
 
-            "### Sécurité\n\n"
+#             "### Sécurité\n\n"
 
-            "Aucune authentification requise.\n"
-            "Aucune quantité détaillée de stock exposée.\n"
-            "Consultation uniquement.\n"
-            "Aucune opération de vente depuis cette API."
-        ),
+#             "Aucune authentification requise.\n"
+#             "Aucune quantité détaillée de stock exposée.\n"
+#             "Consultation uniquement.\n"
+#             "Aucune opération de vente depuis cette API."
+#         ),
 
-        tags=[
-            "E-commerce - Catalogue",
-        ],
+#         tags=[
+#             "E-commerce - Catalogue",
+#         ],
 
-        security=[],
+#         security=[],
 
-        query_serializer=(
-            EcommerceCatalogueQuerySerializer
-        ),
+#         query_serializer=(
+#             EcommerceCatalogueQuerySerializer
+#         ),
 
-        responses={
+#         responses={
 
-            400: openapi.Response(
+#             400: openapi.Response(
 
-                description=(
-                    "Paramètres de requête invalides."
-                ),
+#                 description=(
+#                     "Paramètres de requête invalides."
+#                 ),
 
-                examples={
+#                 examples={
 
-                    "application/json": {
+#                     "application/json": {
 
-                        "bijouterie_id": [
-                            "Assurez-vous que cette valeur "
-                            "est supérieure ou égale à 1."
-                        ],
-                    },
-                },
-            ),
+#                         "bijouterie_id": [
+#                             "Assurez-vous que cette valeur "
+#                             "est supérieure ou égale à 1."
+#                         ],
+#                     },
+#                 },
+#             ),
 
-            404: (
-                "Page de pagination inexistante."
-            ),
-        },
-    )
+#             404: (
+#                 "Page de pagination inexistante."
+#             ),
+#         },
+#     )
 
-    # ========================================================
-    # 3.8 GET — CATALOGUE PUBLIC
-    # ========================================================
+#     # ========================================================
+#     # 3.8 GET — CATALOGUE PUBLIC
+#     # ========================================================
 
-    def get(self, request, *args, **kwargs):
+#     def get(self, request, *args, **kwargs):
 
-        return super().get(
-            request,
-            *args,
-            **kwargs,
-        )
+#         return super().get(
+#             request,
+#             *args,
+#             **kwargs,
+#         )
 
 
 # ============================================================
 # 4. DÉTAIL PUBLIC D'UN PRODUIT
 # ============================================================
 
-class EcommerceProduitDetailView(
-    generics.RetrieveAPIView
-):
-    """
-    Consultation publique de la fiche détaillée
-    d'un bijou publié sur Rio-Gold.
+# class EcommerceProduitDetailView(
+#     generics.RetrieveAPIView
+# ):
+#     """
+#     Consultation publique de la fiche détaillée
+#     d'un bijou publié sur Rio-Gold.
 
-    Recherche par le slug du produit original.
+#     Recherche par le slug du produit original.
 
-    Les produits disponibles et les produits
-    historiques autorisés sont accessibles.
-    """
+#     Les produits disponibles et les produits
+#     historiques autorisés sont accessibles.
+#     """
 
-    # ========================================================
-    # 4.1 PERMISSIONS
-    # ========================================================
+#     # ========================================================
+#     # 4.1 PERMISSIONS
+#     # ========================================================
 
-    permission_classes = [
-        AllowAny,
-    ]
+#     permission_classes = [
+#         AllowAny,
+#     ]
 
-    authentication_classes = []
+#     authentication_classes = []
 
-    # ========================================================
-    # 4.2 SERIALIZER
-    # ========================================================
+#     # ========================================================
+#     # 4.2 SERIALIZER
+#     # ========================================================
 
-    serializer_class = (
-        EcommerceCatalogueProduitDetailSerializer
-    )
+#     serializer_class = (
+#         EcommerceCatalogueProduitDetailSerializer
+#     )
 
-    # ========================================================
-    # 4.3 IDENTIFICATION DU PRODUIT
-    # ========================================================
+#     # ========================================================
+#     # 4.3 IDENTIFICATION DU PRODUIT
+#     # ========================================================
 
-    lookup_field = "produit__slug"
+#     lookup_field = "produit__slug"
 
-    lookup_url_kwarg = "slug"
+#     lookup_url_kwarg = "slug"
 
-    # ========================================================
-    # 4.4 CONFIGURATION
-    # ========================================================
+#     # ========================================================
+#     # 4.4 CONFIGURATION
+#     # ========================================================
 
-    pagination_class = None
+#     pagination_class = None
 
-    filter_backends = []
+#     filter_backends = []
 
-    http_method_names = [
-        "get",
-        "head",
-        "options",
-    ]
+#     http_method_names = [
+#         "get",
+#         "head",
+#         "options",
+#     ]
 
-    # ========================================================
-    # 4.5 QUERYSET
-    # ========================================================
+#     # ========================================================
+#     # 4.5 QUERYSET
+#     # ========================================================
 
-    def get_queryset(self):
+#     def get_queryset(self):
 
-        if getattr(
-            self,
-            "swagger_fake_view",
-            False,
-        ):
+#         if getattr(
+#             self,
+#             "swagger_fake_view",
+#             False,
+#         ):
 
-            return EcommerceProduit.objects.none()
+#             return EcommerceProduit.objects.none()
 
-        return get_catalogue_produit_detail()
+#         return get_catalogue_produit_detail()
 
-    # ========================================================
-    # 4.6 DOCUMENTATION SWAGGER
-    # ========================================================
+#     # ========================================================
+#     # 4.6 DOCUMENTATION SWAGGER
+#     # ========================================================
 
-    @swagger_auto_schema(
+#     @swagger_auto_schema(
 
-        operation_id="ecommerceProduitDetail",
+#         operation_id="ecommerceProduitDetail",
 
-        operation_summary=(
-            "Consulter le détail d'un bijou"
-        ),
+#         operation_summary=(
+#             "Consulter le détail d'un bijou"
+#         ),
 
-        operation_description=(
+#         operation_description=(
 
-            "Retourne les informations détaillées "
-            "d'un produit publié sur le site "
-            "e-commerce Rio-Gold.\n\n"
+#             "Retourne les informations détaillées "
+#             "d'un produit publié sur le site "
+#             "e-commerce Rio-Gold.\n\n"
 
-            "Le produit est identifié par son slug.\n\n"
+#             "Le produit est identifié par son slug.\n\n"
 
-            "### Informations retournées\n\n"
+#             "### Informations retournées\n\n"
 
-            "- Informations commerciales du bijou.\n"
-            "- Image principale.\n"
-            "- Caractéristiques techniques.\n"
-            "- Description complète.\n"
+#             "- Informations commerciales du bijou.\n"
+#             "- Image principale.\n"
+#             "- Caractéristiques techniques.\n"
+#             "- Description complète.\n"
 
-            "- Prix du gramme et prix du produit "
-            "pour les bijoux disponibles.\n"
+#             "- Prix du gramme et prix du produit "
+#             "pour les bijoux disponibles.\n"
 
-            "- Prix non exposés pour les anciennes "
-            "créations et arrivages.\n"
+#             "- Prix non exposés pour les anciennes "
+#             "créations et arrivages.\n"
 
-            "- Disponibilité en boutique.\n"
-            "- Informations de référencement SEO.\n\n"
+#             "- Disponibilité en boutique.\n"
+#             "- Informations de référencement SEO.\n\n"
 
-            "### Conditions d'accès\n\n"
+#             "### Conditions d'accès\n\n"
 
-            "La publication doit être active.\n\n"
+#             "La publication doit être active.\n\n"
 
-            "Le produit doit être disponible "
-            "avec un prix valide, ou être autorisé "
-            "dans le catalogue historique.\n\n"
+#             "Le produit doit être disponible "
+#             "avec un prix valide, ou être autorisé "
+#             "dans le catalogue historique.\n\n"
 
-            "Les produits non publiés ou non "
-            "accessibles retournent une erreur 404.\n\n"
+#             "Les produits non publiés ou non "
+#             "accessibles retournent une erreur 404.\n\n"
 
-            "### Catalogue historique\n\n"
+#             "### Catalogue historique\n\n"
 
-            "Les anciennes créations restent "
-            "consultables lorsque leur affichage "
-            "historique est autorisé.\n\n"
+#             "Les anciennes créations restent "
+#             "consultables lorsque leur affichage "
+#             "historique est autorisé.\n\n"
 
-            "Aucune commande ni réservation "
-            "n'est possible depuis cette API.\n\n"
+#             "Aucune commande ni réservation "
+#             "n'est possible depuis cette API.\n\n"
 
-            "Cette API est exclusivement destinée "
-            "à la consultation.\n\n"
+#             "Cette API est exclusivement destinée "
+#             "à la consultation.\n\n"
 
-            "Aucune authentification requise."
-        ),
+#             "Aucune authentification requise."
+#         ),
 
-        tags=[
-            "E-commerce - Catalogue",
-        ],
+#         tags=[
+#             "E-commerce - Catalogue",
+#         ],
 
-        security=[],
+#         security=[],
 
-        manual_parameters=[
+#         manual_parameters=[
 
-            openapi.Parameter(
+#             openapi.Parameter(
 
-                name="slug",
+#                 name="slug",
 
-                in_=openapi.IN_PATH,
+#                 in_=openapi.IN_PATH,
 
-                description=(
-                    "Slug unique du produit."
-                ),
+#                 description=(
+#                     "Slug unique du produit."
+#                 ),
 
-                type=openapi.TYPE_STRING,
+#                 type=openapi.TYPE_STRING,
 
-                required=True,
+#                 required=True,
 
-                x_example=(
-                    "bague-cartier-or-18k"
-                ),
-            ),
-        ],
+#                 x_example=(
+#                     "bague-cartier-or-18k"
+#                 ),
+#             ),
+#         ],
 
-        responses={
+#         responses={
 
-            200: openapi.Response(
+#             200: openapi.Response(
 
-                description=(
-                    "Détail du produit."
-                ),
+#                 description=(
+#                     "Détail du produit."
+#                 ),
 
-                schema=(
-                    EcommerceCatalogueProduitDetailSerializer()
-                ),
-            ),
+#                 schema=(
+#                     EcommerceCatalogueProduitDetailSerializer()
+#                 ),
+#             ),
 
-            404: openapi.Response(
+#             404: openapi.Response(
 
-                description=(
-                    "Produit introuvable ou non accessible."
-                ),
+#                 description=(
+#                     "Produit introuvable ou non accessible."
+#                 ),
 
-                examples={
+#                 examples={
 
-                    "application/json": {
+#                     "application/json": {
 
-                        "detail": "Non trouvé."
-                    },
-                },
-            ),
-        },
-    )
+#                         "detail": "Non trouvé."
+#                     },
+#                 },
+#             ),
+#         },
+#     )
 
-    # ========================================================
-    # 4.7 GET — DÉTAIL PUBLIC
-    # ========================================================
+#     # ========================================================
+#     # 4.7 GET — DÉTAIL PUBLIC
+#     # ========================================================
 
-    def get(self, request, *args, **kwargs):
+#     def get(self, request, *args, **kwargs):
 
-        return super().get(
-            request,
-            *args,
-            **kwargs,
-        )
+#         return super().get(
+#             request,
+#             *args,
+#             **kwargs,
+#         )
 
 
 # ============================================================
 # 5. CATALOGUE HISTORIQUE PUBLIC
 # ============================================================
 
-class EcommerceProduitHistoriqueListView(
-    generics.ListAPIView
-):
-    """
-    Liste publique des anciennes créations
-    et arrivages de Rio-Gold.
+# class EcommerceProduitHistoriqueListView(
+#     generics.ListAPIView
+# ):
+#     """
+#     Liste publique des anciennes créations
+#     et arrivages de Rio-Gold.
 
-    Les produits historiques sont des produits
-    précédemment disponibles dont le stock
-    physique global est désormais épuisé.
+#     Les produits historiques sont des produits
+#     précédemment disponibles dont le stock
+#     physique global est désormais épuisé.
 
-    Aucun prix de vente n'est exposé.
-    """
+#     Aucun prix de vente n'est exposé.
+#     """
 
-    # ========================================================
-    # 5.1 PERMISSIONS
-    # ========================================================
+#     # ========================================================
+#     # 5.1 PERMISSIONS
+#     # ========================================================
 
-    permission_classes = [
-        AllowAny,
-    ]
+#     permission_classes = [
+#         AllowAny,
+#     ]
 
-    authentication_classes = []
+#     authentication_classes = []
 
-    # ========================================================
-    # 5.2 SERIALIZER
-    # ========================================================
+#     # ========================================================
+#     # 5.2 SERIALIZER
+#     # ========================================================
 
-    serializer_class = (
-        EcommerceCatalogueHistoriqueSerializer
-    )
+#     serializer_class = (
+#         EcommerceCatalogueHistoriqueSerializer
+#     )
 
-    # ========================================================
-    # 5.3 PAGINATION
-    # ========================================================
+#     # ========================================================
+#     # 5.3 PAGINATION
+#     # ========================================================
 
-    pagination_class = StandardPagination
+#     pagination_class = StandardPagination
 
-    # ========================================================
-    # 5.4 FILTRES
-    # ========================================================
+#     # ========================================================
+#     # 5.4 FILTRES
+#     # ========================================================
 
-    filter_backends = []
+#     filter_backends = []
 
-    # ========================================================
-    # 5.5 MÉTHODES HTTP AUTORISÉES
-    # ========================================================
+#     # ========================================================
+#     # 5.5 MÉTHODES HTTP AUTORISÉES
+#     # ========================================================
 
-    http_method_names = [
-        "get",
-        "head",
-        "options",
-    ]
+#     http_method_names = [
+#         "get",
+#         "head",
+#         "options",
+#     ]
 
-    # ========================================================
-    # 5.6 QUERYSET
-    # ========================================================
+#     # ========================================================
+#     # 5.6 QUERYSET
+#     # ========================================================
 
-    def get_queryset(self):
+#     def get_queryset(self):
 
-        # ====================================================
-        # GÉNÉRATION SWAGGER
-        # ====================================================
+#         # ====================================================
+#         # GÉNÉRATION SWAGGER
+#         # ====================================================
 
-        if getattr(
-            self,
-            "swagger_fake_view",
-            False,
-        ):
+#         if getattr(
+#             self,
+#             "swagger_fake_view",
+#             False,
+#         ):
 
-            return EcommerceProduit.objects.none()
+#             return EcommerceProduit.objects.none()
 
-        # ====================================================
-        # VALIDATION DES PARAMÈTRES
-        # ====================================================
+#         # ====================================================
+#         # VALIDATION DES PARAMÈTRES
+#         # ====================================================
 
-        query_serializer = (
-            EcommerceCatalogueHistoriqueQuerySerializer(
-                data=self.request.query_params,
-            )
-        )
+#         query_serializer = (
+#             EcommerceCatalogueHistoriqueQuerySerializer(
+#                 data=self.request.query_params,
+#             )
+#         )
 
-        query_serializer.is_valid(
-            raise_exception=True,
-        )
+#         query_serializer.is_valid(
+#             raise_exception=True,
+#         )
 
-        # ====================================================
-        # RÉCUPÉRATION DES PRODUITS HISTORIQUES
-        # ====================================================
+#         # ====================================================
+#         # RÉCUPÉRATION DES PRODUITS HISTORIQUES
+#         # ====================================================
 
-        return get_catalogue_produits_historiques(
-            **query_serializer.validated_data,
-        )
+#         return get_catalogue_produits_historiques(
+#             **query_serializer.validated_data,
+#         )
 
-    # ========================================================
-    # 5.7 DOCUMENTATION SWAGGER
-    # ========================================================
+#     # ========================================================
+#     # 5.7 DOCUMENTATION SWAGGER
+#     # ========================================================
 
-    @swagger_auto_schema(
+#     @swagger_auto_schema(
 
-        operation_id="ecommerceProduitHistoriqueList",
+#         operation_id="ecommerceProduitHistoriqueList",
 
-        operation_summary=(
-            "Consulter les anciennes créations "
-            "et arrivages"
-        ),
+#         operation_summary=(
+#             "Consulter les anciennes créations "
+#             "et arrivages"
+#         ),
 
-        operation_description=(
+#         operation_description=(
 
-            "Retourne les anciennes créations "
-            "et arrivages de Rio-Gold.\n\n"
+#             "Retourne les anciennes créations "
+#             "et arrivages de Rio-Gold.\n\n"
 
-            "### Conditions d'affichage\n\n"
+#             "### Conditions d'affichage\n\n"
 
-            "- Publication active.\n"
-            "- Historique autorisé.\n"
-            "- Produit précédemment disponible.\n"
-            "- Stock physique global épuisé.\n\n"
+#             "- Publication active.\n"
+#             "- Historique autorisé.\n"
+#             "- Produit précédemment disponible.\n"
+#             "- Stock physique global épuisé.\n\n"
 
-            "### Stocks pris en compte\n\n"
+#             "### Stocks pris en compte\n\n"
 
-            "- Stock libre.\n"
-            "- Stock vitrine des vendeurs.\n"
-            "- Stock dédié e-commerce.\n\n"
+#             "- Stock libre.\n"
+#             "- Stock vitrine des vendeurs.\n"
+#             "- Stock dédié e-commerce.\n\n"
 
-            "Un produit ne peut appartenir au "
-            "catalogue historique que lorsque son "
-            "stock physique total est égal à zéro "
-            "dans toutes les bijouteries autorisées.\n\n"
+#             "Un produit ne peut appartenir au "
+#             "catalogue historique que lorsque son "
+#             "stock physique total est égal à zéro "
+#             "dans toutes les bijouteries autorisées.\n\n"
 
-            "### Fonctionnalités\n\n"
+#             "### Fonctionnalités\n\n"
 
-            "- Recherche par nom, nom commercial "
-            "ou référence SKU.\n"
+#             "- Recherche par nom, nom commercial "
+#             "ou référence SKU.\n"
 
-            "- Filtrage par catégorie.\n"
-            "- Filtrage par marque.\n"
-            "- Filtrage par modèle.\n"
-            "- Filtrage par pureté.\n"
-            "- Filtrage par bijouterie associée.\n\n"
+#             "- Filtrage par catégorie.\n"
+#             "- Filtrage par marque.\n"
+#             "- Filtrage par modèle.\n"
+#             "- Filtrage par pureté.\n"
+#             "- Filtrage par bijouterie associée.\n\n"
 
-            "### Ordre d'affichage\n\n"
+#             "### Ordre d'affichage\n\n"
 
-            "Les produits les plus récemment "
-            "épuisés sont affichés en premier.\n\n"
+#             "Les produits les plus récemment "
+#             "épuisés sont affichés en premier.\n\n"
 
-            "### Pagination\n\n"
+#             "### Pagination\n\n"
 
-            "20 produits par page par défaut.\n"
-            "100 produits par page au maximum.\n\n"
+#             "20 produits par page par défaut.\n"
+#             "100 produits par page au maximum.\n\n"
 
-            "### Réapprovisionnement\n\n"
+#             "### Réapprovisionnement\n\n"
 
-            "Lorsqu'un produit historique redevient "
-            "disponible, il quitte automatiquement "
-            "le catalogue historique.\n\n"
+#             "Lorsqu'un produit historique redevient "
+#             "disponible, il quitte automatiquement "
+#             "le catalogue historique.\n\n"
 
-            "Il peut réapparaître dans le catalogue "
-            "normal si sa publication reste active "
-            "et si son prix est valide.\n\n"
+#             "Il peut réapparaître dans le catalogue "
+#             "normal si sa publication reste active "
+#             "et si son prix est valide.\n\n"
 
-            "### Sécurité\n\n"
+#             "### Sécurité\n\n"
 
-            "Les prix ne sont pas exposés.\n\n"
+#             "Les prix ne sont pas exposés.\n\n"
 
-            "Aucune quantité détaillée de stock "
-            "n'est exposée.\n\n"
+#             "Aucune quantité détaillée de stock "
+#             "n'est exposée.\n\n"
 
-            "Aucune réservation ni commande "
-            "n'est possible depuis cette API.\n\n"
+#             "Aucune réservation ni commande "
+#             "n'est possible depuis cette API.\n\n"
 
-            "Aucune authentification requise."
-        ),
+#             "Aucune authentification requise."
+#         ),
 
-        tags=[
-            "E-commerce - Catalogue",
-        ],
+#         tags=[
+#             "E-commerce - Catalogue",
+#         ],
 
-        security=[],
+#         security=[],
 
-        query_serializer=(
-            EcommerceCatalogueHistoriqueQuerySerializer
-        ),
+#         query_serializer=(
+#             EcommerceCatalogueHistoriqueQuerySerializer
+#         ),
 
-        responses={
+#         responses={
 
-            400: openapi.Response(
+#             400: openapi.Response(
 
-                description=(
-                    "Paramètres de requête invalides."
-                ),
+#                 description=(
+#                     "Paramètres de requête invalides."
+#                 ),
 
-                examples={
+#                 examples={
 
-                    "application/json": {
+#                     "application/json": {
 
-                        "categorie_id": [
-                            "Assurez-vous que cette valeur "
-                            "est supérieure ou égale à 1."
-                        ],
-                    },
-                },
-            ),
+#                         "categorie_id": [
+#                             "Assurez-vous que cette valeur "
+#                             "est supérieure ou égale à 1."
+#                         ],
+#                     },
+#                 },
+#             ),
 
-            404: (
-                "Page de pagination inexistante."
-            ),
-        },
-    )
+#             404: (
+#                 "Page de pagination inexistante."
+#             ),
+#         },
+#     )
 
-    # ========================================================
-    # 5.8 GET — CATALOGUE HISTORIQUE
-    # ========================================================
+#     # ========================================================
+#     # 5.8 GET — CATALOGUE HISTORIQUE
+#     # ========================================================
 
-    def get(self, request, *args, **kwargs):
+#     def get(self, request, *args, **kwargs):
 
-        return super().get(
-            request,
-            *args,
-            **kwargs,
-        )
+#         return super().get(
+#             request,
+#             *args,
+#             **kwargs,
+#         )
         
 
