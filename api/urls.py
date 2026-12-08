@@ -11,15 +11,15 @@ from e_commerce.views.administration.home_views import (
     EcommerceBannerListCreateView, EcommerceBannerManageView,
     EcommerceCategorieListCreateView, EcommerceCategorieManageView,
     EcommerceHeaderManageView, EcommerceTopBarManageView)
-from e_commerce.views.public.catalogue_views import (
+from e_commerce.views.catalogue_views import (
     EcommerceProduitDetailView, EcommerceProduitHistoriqueListView,
     EcommerceProduitListView)
-from e_commerce.views.public.home_views import (EcommerceAvantageListView,
-                                                EcommerceBannerListView,
-                                                EcommerceCategorieListView,
-                                                EcommerceHeaderView,
-                                                EcommerceHomeView,
-                                                EcommerceTopBarView)
+from e_commerce.views.home_views import (EcommerceAvantageListView,
+                                         EcommerceBannerListView,
+                                         EcommerceCategorieListView,
+                                         EcommerceHeaderView,
+                                         EcommerceHomeView,
+                                         EcommerceTopBarView)
 from finance import views as finance_views
 from inventory import views as inv_views
 from order import views as order_views
@@ -108,8 +108,8 @@ urlpatterns = [
     # ========================================================
 
     path(
-        "auth/public/",
-        include("userauths.urls_public"),
+        "auth/",
+        include("userauths.urls"),
     ),
 
     # ========================================================
