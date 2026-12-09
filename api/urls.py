@@ -99,7 +99,7 @@ urlpatterns = [
     # ========================================================
 
     path(
-        "auth/staff/",
+        "auth/",
         include("userauths.urls_staff"),
     ),
 
