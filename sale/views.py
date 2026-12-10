@@ -3335,6 +3335,7 @@ class ListFacturesAPayerView(APIView):
             status=status.HTTP_200_OK,
         )
 
+
 class ListFacturePayeesView(APIView):
     """
     Liste paginée des factures entièrement payées.

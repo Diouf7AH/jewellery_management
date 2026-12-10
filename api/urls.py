@@ -386,7 +386,7 @@ urlpatterns = [
     path("transactions/<int:transaction_id>/receipt/80mm",compte_depot_views.CompteDepotTransactionReceipt80mmPDFAPIView.as_view()),
     # END BANK
     
-     path("commandes/", order_views.CommandeClientListView.as_view(), name="commande-list"),
+    path("commandes/", order_views.CommandeClientListView.as_view(), name="commande-list"),
     path("commandes/create/", order_views.CommandeClientCreateView.as_view(), name="commande-create"),
     path("commandes/<int:pk>/", order_views.CommandeClientDetailView.as_view(), name="commande-detail"),
 
