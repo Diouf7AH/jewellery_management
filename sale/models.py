@@ -1108,6 +1108,7 @@ class VenteAutre(models.Model):
     TYPE_NETTOYAGE = "NETTOYAGE"
     TYPE_DECORATION = "DECORATION"
     TYPE_BOITE_CADEAU = "BOITE_CADEAU"
+    TYPE_REPARATION = "REPARATION"
     TYPE_AUTRE = "AUTRE"
 
     TYPE_CHOICES = [
@@ -1126,6 +1127,10 @@ class VenteAutre(models.Model):
         (
             TYPE_BOITE_CADEAU,
             "Boîte cadeau",
+        ),
+        (
+            TYPE_REPARATION,
+            "Réparation immédiate",
         ),
         (
             TYPE_AUTRE,
