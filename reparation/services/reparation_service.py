@@ -1,18 +1,25 @@
 # reparation/services/reparation_service.py
 
 """
-Services métier des réparations Rio-Gold.
+Services métier des nettoyages et réparations Rio-Gold.
 
-- Création d'un dossier avec un ou plusieurs bijoux
-- Numérotation quotidienne par bijouterie
-- Vérification des autorisations
-- Vérification client / bijouterie
-- Vérification du vendeur
-- Calcul du montant total
-- Suivi des travaux de chaque bijou
-- Changement de statut
+Responsabilités :
+- Création d'un dossier de prestation.
+- Numérotation quotidienne par bijouterie.
+- Vérification des autorisations.
+- Vérification de l'association client / bijouterie.
+- Vérification du vendeur.
+- Validation des lignes de prestation.
+- Calcul du montant total.
 
-Le paiement et la restitution sont gérés séparément.
+Statuts :
+- EN_COURS : prestation enregistrée et non payée.
+- PRET_PAYE : prestation intégralement payée.
+
+Le dossier est créé avec le statut EN_COURS.
+
+Le passage au statut PRET_PAYE est effectué exclusivement
+par le service de paiement après encaissement intégral.
 """
 
 from __future__ import annotations
@@ -25,20 +32,12 @@ from django.utils import timezone
 
 from backend.roles import (ROLE_ADMIN, ROLE_CASHIER, ROLE_MANAGER, ROLE_VENDOR,
                            get_role_name)
-from reparation.models import (PaiementReparation, Reparation, ReparationBijou,
-                               ReparationCounter)
+from reparation.models import Reparation, ReparationBijou, ReparationCounter
 from sale.models import Client, ClientBijouterie
 from sale.services.montant_service import money_strict
 from store.models import Bijouterie
 from vendor.models import Vendor
 
-# ============================================================
-# RÔLES AUTORISÉS
-# ============================================================
-
-# ============================================================
-# RÔLES AUTORISÉS
-# ============================================================
 # ============================================================
 # RÔLES AUTORISÉS
 # ============================================================
@@ -62,19 +61,7 @@ ROLES_TICKET_DEPOT = {
     ROLE_VENDOR,
 }
 
-ROLES_SUIVI = {
-    ROLE_ADMIN,
-    ROLE_MANAGER,
-    ROLE_VENDOR,
-}
-
 ROLES_PAIEMENT = {
-    ROLE_ADMIN,
-    ROLE_MANAGER,
-    ROLE_CASHIER,
-}
-
-ROLES_RESTITUTION = {
     ROLE_ADMIN,
     ROLE_MANAGER,
     ROLE_CASHIER,
@@ -85,14 +72,6 @@ ROLES_RECU_PAIEMENT = {
     ROLE_MANAGER,
     ROLE_CASHIER,
 }
-
-
-# ============================================================
-# AUTORISATIONS
-# ============================================================
-# ============================================================
-# AUTORISATIONS — RÉPARATIONS
-# ============================================================
 
 def verifier_permission_reparation(
     *,
@@ -390,44 +369,97 @@ def _verifier_association_client(
 
 
 # ============================================================
-# VALIDATION DES BIJOUX
+# VALIDATION DES LIGNES DE PRESTATION
 # ============================================================
 
-def _preparer_bijoux(bijoux_data):
+def _preparer_bijoux(
+    bijoux_data,
+    type_prestation=Reparation.TypePrestation.REPARATION,
+):
     """
-    Valide les bijoux et calcule leur montant total.
+    Valide les lignes selon le type de prestation.
 
-    Le total est toujours recalculé côté serveur.
+    Nettoyage :
+        Une seule ligne descriptive avec un prix global.
+
+    Réparation :
+        Une ligne par bijou avec poids, pureté et prix.
+
+    Le montant total est recalculé côté serveur.
     """
+
+    # ========================================================
+    # 1. VALIDATION DU TYPE DE PRESTATION
+    # ========================================================
+
+    if type_prestation not in Reparation.TypePrestation.values:
+        raise ValidationError({
+            "type_prestation": (
+                "Type de prestation invalide."
+            )
+        })
+
+    est_nettoyage = (
+        type_prestation
+        == Reparation.TypePrestation.NETTOYAGE
+    )
+
+    # ========================================================
+    # 2. VALIDATION DE LA LISTE
+    # ========================================================
 
     if not isinstance(bijoux_data, (list, tuple)):
         raise ValidationError({
-            "bijoux": "Une liste de bijoux est obligatoire."
+            "bijoux": "Une liste est obligatoire."
         })
 
     if not bijoux_data:
         raise ValidationError({
-            "bijoux": "Ajoutez au moins un bijou."
+            "bijoux": "Ajoutez au moins une ligne."
+        })
+
+    if est_nettoyage and len(bijoux_data) != 1:
+        raise ValidationError({
+            "bijoux": (
+                "Un nettoyage doit contenir exactement "
+                "une ligne descriptive."
+            )
         })
 
     bijoux_prepares = []
     montant_total = Decimal("0.00")
 
-    champs_obligatoires = (
-        "type_bijou",
-        "description_bijou",
-        "etat_reception",
-        "travail_demande",
-    )
+    # ========================================================
+    # 3. CHAMPS OBLIGATOIRES
+    # ========================================================
+
+    if est_nettoyage:
+        champs_obligatoires = (
+            "description_bijou",
+        )
+
+    else:
+        champs_obligatoires = (
+            "type_bijou",
+            "description_bijou",
+            "purete",
+            "etat_reception",
+            "travail_demande",
+        )
+
+    # ========================================================
+    # 4. TRAITEMENT DES LIGNES
+    # ========================================================
 
     for numero_ligne, donnees in enumerate(
         bijoux_data,
         start=1,
     ):
+
         if not isinstance(donnees, dict):
             raise ValidationError({
                 "bijoux": (
-                    f"Bijou {numero_ligne} : "
+                    f"Ligne {numero_ligne} : "
                     "les données sont invalides."
                 )
             })
@@ -435,6 +467,7 @@ def _preparer_bijoux(bijoux_data):
         valeurs = {}
 
         for champ in champs_obligatoires:
+
             valeur = donnees.get(champ)
 
             if (
@@ -443,48 +476,98 @@ def _preparer_bijoux(bijoux_data):
             ):
                 raise ValidationError({
                     "bijoux": (
-                        f"Bijou {numero_ligne} : "
+                        f"Ligne {numero_ligne} : "
                         f"le champ {champ} est obligatoire."
                     )
                 })
 
             valeurs[champ] = valeur.strip()
 
-        if len(valeurs["type_bijou"]) > 100:
-            raise ValidationError({
-                "bijoux": (
-                    f"Bijou {numero_ligne} : "
-                    "type_bijou dépasse 100 caractères."
-                )
-            })
+        # ====================================================
+        # 5. NETTOYAGE
+        # ====================================================
 
-        purete = donnees.get("purete") or ""
+        if est_nettoyage:
 
-        if not isinstance(purete, str):
-            raise ValidationError({
-                "bijoux": (
-                    f"Bijou {numero_ligne} : "
-                    "purete doit être une chaîne."
-                )
-            })
+            champs_non_autorises = (
+                "type_bijou",
+                "poids",
+                "purete",
+                "etat_reception",
+            )
 
-        purete = purete.strip()
+            for champ in champs_non_autorises:
 
-        if len(purete) > 30:
-            raise ValidationError({
-                "bijoux": (
-                    f"Bijou {numero_ligne} : "
-                    "purete dépasse 30 caractères."
-                )
-            })
+                valeur = donnees.get(champ)
 
-        poids = donnees.get("poids")
+                if valeur is not None and valeur != "":
+                    raise ValidationError({
+                        "bijoux": (
+                            f"Le champ {champ} n'est pas "
+                            "autorisé pour un nettoyage."
+                        )
+                    })
 
-        if poids in (None, ""):
+            travail = donnees.get("travail_demande")
+
+            if travail not in (None, "", "Nettoyage"):
+                raise ValidationError({
+                    "bijoux": (
+                        "Le travail demandé doit être "
+                        "Nettoyage."
+                    )
+                })
+
+            type_bijou = ""
             poids = None
+            purete = ""
+            etat_reception = ""
+            travail_demande = "Nettoyage"
+
+        # ====================================================
+        # 6. RÉPARATION
+        # ====================================================
+
         else:
+
+            type_bijou = valeurs["type_bijou"]
+            purete = valeurs["purete"]
+            etat_reception = valeurs["etat_reception"]
+            travail_demande = valeurs["travail_demande"]
+
+            if len(type_bijou) > 100:
+                raise ValidationError({
+                    "bijoux": (
+                        f"Bijou {numero_ligne} : "
+                        "type_bijou dépasse 100 caractères."
+                    )
+                })
+
+            if len(purete) > 30:
+                raise ValidationError({
+                    "bijoux": (
+                        f"Bijou {numero_ligne} : "
+                        "purete dépasse 30 caractères."
+                    )
+                })
+
+            # ------------------------------------------------
+            # POIDS OBLIGATOIRE
+            # ------------------------------------------------
+
+            poids = donnees.get("poids")
+
+            if poids in (None, ""):
+                raise ValidationError({
+                    "bijoux": (
+                        f"Bijou {numero_ligne} : "
+                        "le poids est obligatoire."
+                    )
+                })
+
             try:
                 poids = Decimal(str(poids))
+
             except (ValueError, TypeError, ArithmeticError):
                 raise ValidationError({
                     "bijoux": (
@@ -512,15 +595,21 @@ def _preparer_bijoux(bijoux_data):
                     )
                 })
 
+        # ====================================================
+        # 7. VALIDATION DU PRIX
+        # ====================================================
+
         prix = money_strict(
             donnees.get("prix_reparation"),
-            field=f"bijoux[{numero_ligne}].prix_reparation",
+            field=(
+                f"bijoux[{numero_ligne}].prix_reparation"
+            ),
         )
 
         if prix <= 0:
             raise ValidationError({
                 "bijoux": (
-                    f"Bijou {numero_ligne} : "
+                    f"Ligne {numero_ligne} : "
                     "le prix doit être positif."
                 )
             })
@@ -528,30 +617,39 @@ def _preparer_bijoux(bijoux_data):
         if prix >= Decimal("1000000000000"):
             raise ValidationError({
                 "bijoux": (
-                    f"Bijou {numero_ligne} : "
+                    f"Ligne {numero_ligne} : "
                     "prix hors format autorisé."
                 )
             })
 
         montant_total += prix
 
+        # ====================================================
+        # 8. PRÉPARATION DE LA LIGNE
+        # ====================================================
+
         bijoux_prepares.append({
             "numero_ligne": numero_ligne,
-            "type_bijou": valeurs["type_bijou"],
+            "type_bijou": type_bijou,
             "description_bijou": valeurs[
                 "description_bijou"
             ],
             "poids": poids,
             "purete": purete,
-            "etat_reception": valeurs["etat_reception"],
-            "travail_demande": valeurs["travail_demande"],
-            "travail_effectue": "",
+            "etat_reception": etat_reception,
+            "travail_demande": travail_demande,
             "prix_reparation": prix,
         })
 
+    # ========================================================
+    # 9. VALIDATION DU MONTANT TOTAL
+    # ========================================================
+
     if montant_total <= 0:
         raise ValidationError({
-            "bijoux": "Le montant total doit être positif."
+            "bijoux": (
+                "Le montant total doit être positif."
+            )
         })
 
     if montant_total >= Decimal("1000000000000"):
@@ -576,13 +674,14 @@ def creer_reparation(
     client_id,
     vendeur_id,
     bijoux_data,
+    type_prestation=Reparation.TypePrestation.REPARATION,
     date_prevue=None,
     user=None,
 ):
     """
-    Crée un dossier et tous ses bijoux.
+    Crée un dossier de nettoyage ou de réparation.
 
-    Le montant est calculé à partir des bijoux.
+    Le montant est calculé à partir des lignes.
 
     Toutes les opérations sont atomiques.
     """
@@ -687,7 +786,8 @@ def creer_reparation(
     # --------------------------------------------------------
 
     bijoux_prepares, montant_total = _preparer_bijoux(
-        bijoux_data
+        bijoux_data=bijoux_data,
+        type_prestation=type_prestation,
     )
 
     # --------------------------------------------------------
@@ -730,12 +830,13 @@ def creer_reparation(
 
     reparation = Reparation(
         numero_reparation=numero,
+        type_prestation=type_prestation,
         bijouterie=bijouterie,
         client=client,
         vendeur=vendeur,
         prix_convenu=montant_total,
         date_prevue=date_prevue,
-        statut=Reparation.Statut.EN_ATTENTE,
+        statut=Reparation.Statut.EN_COURS,
     )
 
     reparation.save()
@@ -760,259 +861,3 @@ def creer_reparation(
     reparation.verifier_total_bijoux()
 
     return reparation
-
-
-# ============================================================
-# TRANSITIONS AUTORISÉES
-# ============================================================
-
-TRANSITIONS_REPARATION = {
-    Reparation.Statut.EN_ATTENTE: {
-        Reparation.Statut.EN_COURS,
-        Reparation.Statut.ANNULE,
-    },
-    Reparation.Statut.EN_COURS: {
-        Reparation.Statut.PRET,
-        Reparation.Statut.ANNULE,
-    },
-    Reparation.Statut.PRET: set(),
-    Reparation.Statut.RESTITUE: set(),
-    Reparation.Statut.ANNULE: set(),
-}
-
-
-# ============================================================
-# ENREGISTREMENT DES TRAVAUX EFFECTUÉS
-# ============================================================
-
-@transaction.atomic
-def enregistrer_travaux_reparation(
-    *,
-    reparation_id,
-    bijouterie_id,
-    bijoux_data,
-    user,
-):
-    """
-    Enregistre le travail effectué sur chaque bijou.
-
-    bijoux_data = [
-        {
-            "bijou_id": 10,
-            "travail_effectue": "Fermoir remplacé"
-        },
-        ...
-    ]
-    """
-
-    try:
-        reparation = (
-            Reparation.objects
-            .select_for_update()
-            .select_related("bijouterie")
-            .get(
-                pk=reparation_id,
-                bijouterie_id=bijouterie_id,
-            )
-        )
-    except Reparation.DoesNotExist:
-        raise ValidationError({
-            "reparation": (
-                "Réparation introuvable "
-                "dans cette bijouterie."
-            )
-        })
-
-    verifier_permission_dossier_reparation(
-        user=user,
-        reparation=reparation,
-        roles_autorises=ROLES_SUIVI,
-    )
-
-    if reparation.statut != Reparation.Statut.EN_COURS:
-        raise ValidationError({
-            "statut": (
-                "Les travaux ne peuvent être enregistrés "
-                "que lorsque la réparation est en cours."
-            )
-        })
-
-    if PaiementReparation.objects.filter(
-        reparation_id=reparation.pk
-    ).exists():
-        raise ValidationError({
-            "reparation": (
-                "Impossible de modifier les travaux "
-                "après paiement."
-            )
-        })
-
-    if not isinstance(bijoux_data, (list, tuple)) or not bijoux_data:
-        raise ValidationError({
-            "bijoux": "Une liste non vide est obligatoire."
-        })
-
-    ids = []
-
-    for ligne in bijoux_data:
-        if not isinstance(ligne, dict):
-            raise ValidationError({
-                "bijoux": "Données de travaux invalides."
-            })
-
-        bijou_id = ligne.get("bijou_id")
-        travail = ligne.get("travail_effectue")
-
-        if (
-            type(bijou_id) is not int
-            or bijou_id <= 0
-            or not isinstance(travail, str)
-            or not travail.strip()
-        ):
-            raise ValidationError({
-                "bijoux": (
-                    "Chaque ligne doit contenir "
-                    "bijou_id et travail_effectue."
-                )
-            })
-
-        ids.append(bijou_id)
-
-    if len(ids) != len(set(ids)):
-        raise ValidationError({
-            "bijoux": "Un bijou apparaît plusieurs fois."
-        })
-
-    bijoux = {
-        bijou.pk: bijou
-        for bijou in (
-            ReparationBijou.objects
-            .select_for_update()
-            .filter(
-                reparation_id=reparation.pk,
-                pk__in=ids,
-            )
-        )
-    }
-
-    if len(bijoux) != len(ids):
-        raise ValidationError({
-            "bijoux": (
-                "Un ou plusieurs bijoux n'appartiennent "
-                "pas à cette réparation."
-            )
-        })
-
-    for ligne in bijoux_data:
-        bijou = bijoux[ligne["bijou_id"]]
-        bijou.travail_effectue = (
-            ligne["travail_effectue"].strip()
-        )
-        bijou.save(update_fields=["travail_effectue"])
-
-    return reparation
-
-
-# ============================================================
-# CHANGEMENT DE STATUT
-# ============================================================
-
-@transaction.atomic
-def changer_statut_reparation(
-    *,
-    reparation_id,
-    bijouterie_id,
-    nouveau_statut,
-    user,
-):
-    """
-    Transitions :
-    EN_ATTENTE -> EN_COURS
-    EN_ATTENTE -> ANNULE
-    EN_COURS -> PRET
-    EN_COURS -> ANNULE
-
-    La restitution est gérée séparément.
-    """
-
-    try:
-        reparation = (
-            Reparation.objects
-            .select_for_update()
-            .select_related("bijouterie")
-            .get(
-                pk=reparation_id,
-                bijouterie_id=bijouterie_id,
-            )
-        )
-    except Reparation.DoesNotExist:
-        raise ValidationError({
-            "reparation": (
-                "Réparation introuvable "
-                "dans cette bijouterie."
-            )
-        })
-
-    verifier_permission_dossier_reparation(
-        user=user,
-        reparation=reparation,
-        roles_autorises=ROLES_SUIVI,
-    )
-
-    transitions = TRANSITIONS_REPARATION.get(
-        reparation.statut,
-        set(),
-    )
-
-    if nouveau_statut not in transitions:
-        raise ValidationError({
-            "statut": (
-                f"Transition interdite : "
-                f"{reparation.statut} -> {nouveau_statut}."
-            )
-        })
-
-    if PaiementReparation.objects.filter(
-        reparation_id=reparation.pk
-    ).exists():
-        raise ValidationError({
-            "reparation": (
-                "Une réparation payée ne peut plus "
-                "changer de statut par ce service."
-            )
-        })
-
-    if nouveau_statut == Reparation.Statut.PRET:
-        reparation.verifier_total_bijoux()
-
-        bijoux = list(
-            ReparationBijou.objects
-            .select_for_update()
-            .filter(reparation_id=reparation.pk)
-        )
-
-        bijoux_incomplets = [
-            bijou.numero_ligne
-            for bijou in bijoux
-            if not bijou.travail_effectue.strip()
-        ]
-
-        if bijoux_incomplets:
-            raise ValidationError({
-                "bijoux": (
-                    "Le travail effectué doit être "
-                    "renseigné pour chaque bijou. "
-                    f"Lignes incomplètes : "
-                    f"{bijoux_incomplets}."
-                )
-            })
-
-    reparation.statut = nouveau_statut
-
-    reparation.save(
-        update_fields=["statut"]
-    )
-
-    return reparation
-
-

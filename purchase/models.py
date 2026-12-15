@@ -11,6 +11,8 @@ from django.db.models import DecimalField, ExpressionWrapper, F, Max, Q, Sum
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 
+from backend.utils.telephone import normaliser_telephone
+
 TWOPLACES = Decimal("0.01")
 
 
@@ -86,21 +88,31 @@ class Fournisseur(models.Model):
                 return candidate
 
         return uuid.uuid4().hex[:max_length]
+    
+    def clean(self):
+        super().clean()
+
+        self.telephone = normaliser_telephone(
+            self.telephone,
+            obligatoire=True,
+        )
 
     def save(self, *args, **kwargs):
-        self.telephone = (
-            self.telephone or ""
-        ).strip()
 
-        if not self.telephone:
-            raise ValidationError({
-                "telephone": (
-                    "Le téléphone du fournisseur est obligatoire."
-                )
-            })
+        update_fields = kwargs.get("update_fields")
+
+        if update_fields is None or "telephone" in update_fields:
+
+            self.telephone = normaliser_telephone(
+                self.telephone,
+                obligatoire=True,
+            )
 
         if not self.slug:
             self.slug = self._gen_unique_slug()
+
+            if update_fields is not None:
+                kwargs["update_fields"] = set(update_fields) | {"slug"}
 
         super().save(*args, **kwargs)
 

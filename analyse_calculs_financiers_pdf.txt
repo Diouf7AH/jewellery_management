@@ -1,0 +1,1636 @@
+]633;E;{     echo "===== CHAMPS VENTE PRODUIT ====="\x3b     sed -n '500,710p' sale/models.py\x3b      echo "===== CALCULS VENTE PRODUIT ====="\x3b     sed -n '850,1145p' sale/models.py\x3b      echo "===== VENTE AUTRE ====="\x3b     sed -n '1150,1245p' sale/models.py\x3b      echo "===== CHAMPS FACTURE ====="\x3b     sed -n '1250,1560p' sale/models.py\x3b      echo "===== CALCULS FACTURE ====="\x3b     sed -n '1570,1760p' sale/models.py\x3b      echo "===== SERVICES FINANCIERS ====="\x3b     git grep --untracked -nE 'def .*montant|montant_brut_ht|calculer_montants' -- sale/services/ sale/models.py\x3b      echo "===== PAIEMENT INTEGRAL ====="\x3b     grep -n -A 60 'def est_reglee' sale/models.py\x3b      echo "===== SIGNATURE HMAC ====="\x3b     cat sale/services/facture_hash_service.py\x3b  } > analyse_calculs_financiers_pdf.txt;bcb32031-47ee-4482-8a7e-1de8e420f661]633;C===== CHAMPS VENTE PRODUIT =====
+    Decimal("20.00"),
+    Decimal("25.00"),
+    Decimal("30.00"),
+}
+
+
+class VenteProduit(models.Model):
+    """
+    Ligne de vente d'un bijou.
+
+    - Snapshots de ProduitLine à la création.
+    - Bijou neuf : remise fixe en FCFA.
+    - Bijou occasion : réduction en pourcentage.
+    - TVA calculée au niveau de Facture.
+    - Aucun SALE_OUT à la création.
+    - Modifications financières interdites après paiement.
+    """
+
+    # ========================================================
+    # 1. RELATIONS
+    # ========================================================
+
+    vente = models.ForeignKey(
+        "sale.Vente",
+        on_delete=models.CASCADE,
+        related_name="lignes",
+    )
+
+    produit_line = models.ForeignKey(
+        "purchase.ProduitLine",
+        on_delete=models.PROTECT,
+        related_name="vente_lignes",
+    )
+
+    vendor = models.ForeignKey(
+        "vendor.Vendor",
+        on_delete=models.PROTECT,
+        related_name="vente_produits",
+        null=True,
+        blank=True,
+        db_index=True,
+    )
+
+    # ========================================================
+    # 2. QUANTITÉ
+    # ========================================================
+
+    quantite = models.PositiveIntegerField(
+        default=1,
+    )
+
+    # ========================================================
+    # 3. SNAPSHOTS HISTORIQUES
+    # ========================================================
+
+    etat_vente = models.CharField(
+        max_length=1,
+        choices=(
+            ("N", "Neuf"),
+            ("O", "Occasion"),
+        ),
+        default="N",
+        editable=False,
+    )
+
+    poids_unitaire_vente = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=ZERO,
+        editable=False,
+    )
+
+    pourcentage_occasion = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        default=ZERO,
+        editable=False,
+    )
+
+    # ========================================================
+    # 4. PRIX ET REMISE
+    # ========================================================
+
+    prix_vente_grammes = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=ZERO,
+    )
+
+    remise = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=ZERO,
+        null=True,
+        blank=True,
+    )
+
+    # ========================================================
+    # 5. MONTANTS
+    # ========================================================
+
+    montant_brut_ht = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=ZERO,
+        editable=False,
+    )
+
+    montant_reduction = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=ZERO,
+        editable=False,
+    )
+
+    montant_ht = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=ZERO,
+        editable=False,
+    )
+
+    montant_total = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=ZERO,
+        editable=False,
+    )
+
+    # ========================================================
+    # 6. META
+    # ========================================================
+
+    class Meta:
+        ordering = ["id"]
+
+        indexes = [
+            models.Index(
+                fields=["etat_vente"],
+                name="idx_vp_etat_vente",
+            ),
+        ]
+
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(quantite__gte=1),
+                name="ck_venteproduit_qty_gte_1",
+            ),
+            models.CheckConstraint(
+                condition=Q(prix_vente_grammes__gt=0),
+                name="ck_venteproduit_prix_gt_0",
+            ),
+            models.CheckConstraint(
+                condition=Q(poids_unitaire_vente__gt=0),
+                name="ck_vp_poids_vente_gt_0",
+            ),
+            models.CheckConstraint(
+                condition=Q(montant_brut_ht__gte=0),
+                name="ck_vp_montant_brut_gte_0",
+            ),
+            models.CheckConstraint(
+                condition=Q(montant_ht__gte=0),
+                name="ck_venteproduit_montant_ht_gte_0",
+            ),
+            models.CheckConstraint(
+                condition=Q(montant_reduction__gte=0),
+                name="ck_vp_reduction_gte_0",
+            ),
+            models.CheckConstraint(
+                condition=Q(
+                    montant_reduction__lte=F("montant_brut_ht")
+                ),
+                name="ck_vp_reduction_lte_brut",
+            ),
+            models.CheckConstraint(
+                condition=Q(montant_total__gte=0),
+                name="ck_venteproduit_montant_total_gte_0",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(remise__isnull=True)
+                    | Q(remise__gte=0)
+                ),
+                name="ck_venteproduit_remise_gte_0",
+            ),
+            models.CheckConstraint(
+                condition=Q(
+                    pourcentage_occasion__in=[
+                        ZERO,
+                        *sorted(POURCENTAGES_OCCASION),
+                    ]
+                ),
+                name="ck_venteproduit_occasion_values",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(
+                        etat_vente="N",
+                        pourcentage_occasion=ZERO,
+                    )
+                    | (
+                        Q(etat_vente="O")
+                        & (
+                            Q(remise__isnull=True)
+                            | Q(remise=ZERO)
+                        )
+                        & Q(
+                            pourcentage_occasion__in=sorted(
+                                POURCENTAGES_OCCASION
+                            )
+                        )
+===== CALCULS VENTE PRODUIT =====
+    def clean(self):
+        super().clean()
+
+        errors = {}
+
+        if not self.produit_line_id:
+            errors["produit_line"] = (
+                "La ligne d'achat du produit est obligatoire."
+            )
+
+        if not self.vente_id:
+            errors["vente"] = (
+                "La vente est obligatoire."
+            )
+
+        if self.quantite is None or self.quantite < 1:
+            errors["quantite"] = (
+                "La quantité doit être supérieure ou égale à 1."
+            )
+
+        def lire_decimal(value, field, default=None):
+            try:
+                return decimal_value(
+                    default if value is None else value,
+                    field=field,
+                )
+            except ValidationError:
+                errors[field] = "Valeur décimale invalide."
+                return ZERO
+
+        prix = lire_decimal(
+            self.prix_vente_grammes,
+            "prix_vente_grammes",
+        )
+
+        poids = lire_decimal(
+            self.poids_unitaire_vente,
+            "poids_unitaire_vente",
+        )
+
+        remise = lire_decimal(
+            self.remise,
+            "remise",
+            default=ZERO,
+        )
+
+        pourcentage = lire_decimal(
+            self.pourcentage_occasion,
+            "pourcentage_occasion",
+        )
+
+        if prix <= ZERO:
+            errors["prix_vente_grammes"] = (
+                "Le prix de vente au gramme doit être "
+                "strictement supérieur à zéro."
+            )
+
+        if poids <= ZERO:
+            errors["poids_unitaire_vente"] = (
+                "Le poids unitaire de vente doit être "
+                "strictement supérieur à zéro."
+            )
+
+        if remise < ZERO:
+            errors["remise"] = (
+                "La remise ne peut pas être négative."
+            )
+
+        if self.etat_vente == "N":
+            if pourcentage != ZERO:
+                errors["pourcentage_occasion"] = (
+                    "Un bijou neuf ne peut pas avoir "
+                    "de pourcentage occasion."
+                )
+
+        elif self.etat_vente == "O":
+            if pourcentage not in POURCENTAGES_OCCASION:
+                errors["pourcentage_occasion"] = (
+                    "Le pourcentage d'occasion doit être "
+                    "5, 10, 15, 20, 25 ou 30 %."
+                )
+
+            if remise != ZERO:
+                errors["remise"] = (
+                    "La remise fixe est interdite "
+                    "pour un bijou d'occasion."
+                )
+
+        else:
+            errors["etat_vente"] = (
+                "État historique du bijou invalide."
+            )
+
+        # Cohérence vendeur / vente.
+        if self.vente_id:
+            vente = self.vente
+
+            if not self.vendor_id:
+                self.vendor = vente.vendor
+
+            if self.vendor_id != vente.vendor_id:
+                errors["vendor"] = (
+                    "Le vendeur doit être identique "
+                    "à celui de la vente."
+                )
+
+            elif (
+                self.vendor is not None
+                and self.vendor.bijouterie_id
+                != vente.bijouterie_id
+            ):
+                errors["vendor"] = (
+                    "Le vendeur n'appartient pas "
+                    "à la bijouterie de cette vente."
+                )
+
+        if self.pk:
+            self._verifier_modification_autorisee()
+
+        if errors:
+            raise ValidationError(errors)
+
+    # ========================================================
+    # 11. SAUVEGARDE ET CALCUL DES MONTANTS
+    # ========================================================
+
+    def save(self, *args, **kwargs):
+        is_new = self._state.adding
+
+        if not self.produit_line_id:
+            raise ValidationError({
+                "produit_line": (
+                    "La ligne d'achat du produit est obligatoire."
+                )
+            })
+
+        # ----------------------------------------------------
+        # 1. SNAPSHOTS À LA CRÉATION
+        # ----------------------------------------------------
+
+        if is_new:
+            ligne = self.produit_line
+
+            self.etat_vente = ligne.etat
+
+            poids_achat = ligne.poids_unitaire_achat
+
+            if poids_achat is None:
+                raise ValidationError({
+                    "poids_unitaire_vente": (
+                        "Le poids unitaire d'achat "
+                        "est obligatoire."
+                    )
+                })
+
+            self.poids_unitaire_vente = decimal_value(
+                poids_achat,
+                field="poids_unitaire_vente",
+            )
+
+            if self.etat_vente == "O":
+                if ligne.pourcentage_occasion is None:
+                    raise ValidationError({
+                        "pourcentage_occasion": (
+                            "Le pourcentage occasion "
+                            "doit être défini à l'achat."
+                        )
+                    })
+
+                self.pourcentage_occasion = decimal_value(
+                    ligne.pourcentage_occasion,
+                    field="pourcentage_occasion",
+                )
+
+            elif self.etat_vente == "N":
+                self.pourcentage_occasion = ZERO
+
+            else:
+                raise ValidationError({
+                    "etat_vente": (
+                        "État du bijou invalide."
+                    )
+                })
+
+        # ----------------------------------------------------
+        # 2. VALIDATION MÉTIER
+        # ----------------------------------------------------
+
+        self.clean()
+
+        # ----------------------------------------------------
+        # 3. MONTANT BRUT
+        # ----------------------------------------------------
+
+        prix = decimal_value(
+            self.prix_vente_grammes,
+            field="prix_vente_grammes",
+        )
+
+        poids = decimal_value(
+            self.poids_unitaire_vente,
+            field="poids_unitaire_vente",
+        )
+
+        montant_brut = money(
+            prix * poids * self.quantite,
+            field="montant_brut_ht",
+        )
+
+        # ----------------------------------------------------
+        # 4. RÉDUCTION
+        # ----------------------------------------------------
+
+        if self.etat_vente == "O":
+            pourcentage = decimal_value(
+                self.pourcentage_occasion,
+                field="pourcentage_occasion",
+            )
+
+            reduction = money(
+                montant_brut
+                * pourcentage
+                / Decimal("100"),
+                field="montant_reduction",
+            )
+
+        else:
+            reduction = money(
+                self.remise if self.remise is not None else ZERO,
+                field="remise",
+            )
+
+        if reduction > montant_brut:
+            raise ValidationError({
+                "remise": (
+                    "La réduction ne peut pas dépasser "
+                    "le montant brut du bijou."
+                )
+            })
+
+        # ----------------------------------------------------
+        # 5. CALCUL CENTRALISÉ
+        # ----------------------------------------------------
+
+        montants = calculer_montants(
+            montant_brut_ht=montant_brut,
+            montant_reduction=reduction,
+            taux_tva=ZERO,
+        )
+
+        self.montant_brut_ht = montants["montant_brut_ht"]
+        self.montant_reduction = montants["montant_reduction"]
+        self.montant_ht = montants["montant_ht"]
+        self.montant_total = montants["montant_total"]
+
+        # ----------------------------------------------------
+        # 6. VALIDATION COMPLÈTE
+        # ----------------------------------------------------
+
+        self.full_clean()
+
+        # ----------------------------------------------------
+        # 7. update_fields
+        # ----------------------------------------------------
+
+        if kwargs.get("update_fields") is not None:
+            update_fields = set(kwargs["update_fields"])
+
+            update_fields.update({
+                "vendor",
+                "montant_brut_ht",
+                "montant_reduction",
+                "montant_ht",
+                "montant_total",
+            })
+
+            kwargs["update_fields"] = update_fields
+
+        # ----------------------------------------------------
+        # 8. SAUVEGARDE
+        # ----------------------------------------------------
+
+        result = super().save(*args, **kwargs)
+
+        # ----------------------------------------------------
+        # 9. RECALCUL DE LA VENTE
+        # ----------------------------------------------------
+
+        if self.vente_id:
+            self.vente.mettre_a_jour_montant_total()
+
+        return result
+
+
+    
+class VenteAutre(models.Model):
+===== VENTE AUTRE =====
+    - décoration
+    - boîte cadeau
+    - autre
+    """
+
+    TYPE_POUDRE_OR_ARGENT = "POUDRE_OR_ARGENT"
+    TYPE_DECORATION = "DECORATION"
+    TYPE_BOITE_CADEAU = "BOITE_CADEAU"
+    TYPE_AUTRE = "AUTRE"
+
+    TYPE_CHOICES = [
+        (
+            TYPE_POUDRE_OR_ARGENT,
+            "Poudre or / argent",
+        ),
+        (
+            TYPE_DECORATION,
+            "Décoration",
+        ),
+        (
+            TYPE_BOITE_CADEAU,
+            "Boîte cadeau",
+        ),
+        (
+            TYPE_AUTRE,
+            "Autre",
+        ),
+    ]
+
+    vente = models.ForeignKey(
+        "sale.Vente",
+        on_delete=models.CASCADE,
+        related_name="autres",
+    )
+
+    type_autre = models.CharField(
+        max_length=30,
+        choices=TYPE_CHOICES,
+        db_index=True,
+    )
+
+    quantite = models.PositiveIntegerField(
+        default=1,
+    )
+
+    prix_unitaire = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=ZERO,
+    )
+
+    montant_total = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=ZERO,
+        editable=False,
+    )
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self):
+        return (
+            f"{self.get_type_autre_display()} - "
+            f"{self.quantite} x {self.prix_unitaire}"
+        )
+
+    def save(self, *args, **kwargs):
+        quantite = int(self.quantite or 0)
+        prix_unitaire = Decimal(str(self.prix_unitaire or ZERO))
+
+        self.montant_total = (
+            prix_unitaire * quantite
+        ).quantize(
+            TWOPLACES,
+            rounding=ROUND_HALF_UP,
+        )
+
+        if kwargs.get("update_fields") is not None:
+            kwargs["update_fields"] = (
+                set(kwargs["update_fields"]) | {"montant_total"}
+            )
+
+        result = super().save(*args, **kwargs)
+
+        if self.vente_id:
+            self.vente.mettre_a_jour_montant_total()
+
+        return result
+        
+
+
+
+class Facture(models.Model):
+    """
+    Facture liée à une vente contenant au moins un bijou.
+===== CHAMPS FACTURE =====
+
+    Prestations uniquement :
+    - pas de proforma ;
+    - pas de facture ;
+    - paiement direct avec reçu.
+
+    Le montant HT est figé lors de la création.
+    """
+
+    # =========================================================
+    # TYPES
+    # =========================================================
+
+    TYPE_PROFORMA = "proforma"
+    TYPE_FACTURE = "facture"
+    TYPE_ACOMPTE = "acompte"
+    TYPE_FINALE = "finale"
+
+    TYPES_FACTURE = (
+        (TYPE_PROFORMA, "Proforma"),
+        (TYPE_FACTURE, "Facture"),
+        (TYPE_ACOMPTE, "Facture d'acompte"),
+        (TYPE_FINALE, "Facture finale"),
+    )
+
+    # =========================================================
+    # STATUTS
+    # =========================================================
+
+    STAT_NON_PAYE = "non_paye"
+    STAT_PARTIEL = "partiel"
+    STAT_PAYE = "paye"
+
+    STATUS = (
+        (STAT_NON_PAYE, "Non payé"),
+        (STAT_PARTIEL, "Partiellement payé"),
+        (STAT_PAYE, "Payé"),
+    )
+
+    # =========================================================
+    # IDENTIFICATION
+    # =========================================================
+
+    uuid = models.UUIDField(
+        default=uuid.uuid4,
+        editable=False,
+        unique=True,
+    )
+
+    numero_facture = models.CharField(
+        max_length=32,
+        editable=False,
+        blank=True,
+    )
+
+    # =========================================================
+    # VENTE / BIJOUTERIE
+    # =========================================================
+
+    vente = models.OneToOneField(
+        "sale.Vente",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="facture_vente",
+    )
+
+    bijouterie = models.ForeignKey(
+        "store.Bijouterie",
+        on_delete=models.PROTECT,
+        related_name="factures",
+    )
+
+    date_creation = models.DateTimeField(
+        auto_now_add=True,
+    )
+
+    # =========================================================
+    # MONTANTS
+    # =========================================================
+
+    montant_ht = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=ZERO,
+    )
+
+    appliquer_tva = models.BooleanField(
+        default=False,
+    )
+
+    taux_tva = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        default=None,
+    )
+
+    montant_tva = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        default=None,
+    )
+
+    frais_transaction = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=ZERO,
+    )
+
+    montant_total = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=ZERO,
+    )
+
+    # =========================================================
+    # STATUT / TYPE
+    # =========================================================
+
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS,
+        default=STAT_NON_PAYE,
+        db_index=True,
+    )
+
+    type_facture = models.CharField(
+        max_length=20,
+        choices=TYPES_FACTURE,
+        default=TYPE_PROFORMA,
+        db_index=True,
+    )
+
+    # =========================================================
+    # PDF / INTÉGRITÉ / QR
+    # =========================================================
+
+    facture_pdf = models.FileField(
+        upload_to="factures/",
+        null=True,
+        blank=True,
+    )
+
+    integrity_hash = models.CharField(
+        max_length=128,
+        null=True,
+        blank=True,
+        db_index=True,
+    )
+
+    qr_code_image = models.ImageField(
+        upload_to="factures/qr/",
+        null=True,
+        blank=True,
+    )
+
+    signed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    # =========================================================
+    # VERROUILLAGE
+    # =========================================================
+
+    is_locked = models.BooleanField(
+        default=False,
+        db_index=True,
+    )
+
+    locked_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    # =========================================================
+    # COMMANDE CLIENT
+    # =========================================================
+
+    commande_client = models.ForeignKey(
+        "order.CommandeClient",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="factures",
+    )
+
+    # =========================================================
+    # CONSOMMATION STOCK
+    # =========================================================
+
+    stock_consumed = models.BooleanField(
+        default=False,
+        db_index=True,
+    )
+
+    # =========================================================
+    # META
+    # =========================================================
+
+    class Meta:
+        ordering = ["-id"]
+
+        indexes = [
+            models.Index(
+                fields=["numero_facture"],
+            ),
+            models.Index(
+                fields=["date_creation"],
+            ),
+            models.Index(
+                fields=["status"],
+            ),
+            models.Index(
+                fields=["type_facture"],
+            ),
+            models.Index(
+                fields=["bijouterie", "date_creation"],
+            ),
+            models.Index(
+                fields=["commande_client"],
+            ),
+        ]
+
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(montant_ht__gte=0),
+                name="facture_montant_ht_gte_0",
+            ),
+            models.CheckConstraint(
+                condition=Q(frais_transaction__gte=0),
+                name="facture_frais_transaction_gte_0",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(taux_tva__isnull=True)
+                    | (
+                        Q(taux_tva__gte=0)
+                        & Q(taux_tva__lte=100)
+                    )
+                ),
+                name="facture_taux_tva_range",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(montant_tva__isnull=True)
+                    | Q(montant_tva__gte=0)
+                ),
+                name="facture_montant_tva_gte_0",
+            ),
+            models.CheckConstraint(
+                condition=Q(montant_total__gte=0),
+                name="facture_montant_total_gte_0",
+            ),
+            models.UniqueConstraint(
+                fields=["bijouterie", "numero_facture"],
+                name="uniq_invoice_per_shop",
+            ),
+        ]
+
+    # =========================================================
+    # STRING
+    # =========================================================
+
+    def __str__(self):
+        return (
+            self.numero_facture
+            or f"Facture #{self.pk or 'N/A'}"
+        )
+
+    # =========================================================
+    # VALIDATION
+    # =========================================================
+
+    def clean(self):
+        super().clean()
+
+        if (
+            self.vente_id
+            and self.bijouterie_id
+            and self.vente.bijouterie_id != self.bijouterie_id
+        ):
+            raise ValidationError({
+                "bijouterie": (
+                    "La bijouterie de la facture doit être "
+                    "identique à celle de la vente."
+                )
+            })
+
+        if self.appliquer_tva and self.taux_tva is None:
+            raise ValidationError({
+                "taux_tva": (
+                    "Le taux de TVA est obligatoire "
+                    "lorsque la TVA est appliquée."
+                )
+            })
+
+        if self.taux_tva is not None:
+            if not (
+                Decimal("0.00")
+                <= self.taux_tva
+                <= Decimal("100.00")
+            ):
+                raise ValidationError({
+                    "taux_tva": (
+                        "Le taux de TVA doit être compris "
+                        "entre 0 et 100."
+===== CALCULS FACTURE =====
+        if self.vente_id:
+            VenteProduit = apps.get_model(
+                "sale",
+                "VenteProduit",
+            )
+
+            contient_bijoux = (
+                VenteProduit.objects
+                .filter(vente_id=self.vente_id)
+                .exists()
+            )
+
+            if not contient_bijoux:
+                raise ValidationError({
+                    "vente": (
+                        "Une vente contenant uniquement "
+                        "des prestations ne nécessite "
+                        "pas de facture. Utilisez le "
+                        "paiement direct avec reçu."
+                    )
+                })
+
+    # =========================================================
+    # NUMÉROTATION
+    # =========================================================
+
+    @staticmethod
+    def generer_numero_unique(bijouterie) -> str:
+        if not bijouterie:
+            raise ValueError(
+                "La bijouterie est obligatoire "
+                "pour générer le numéro de facture."
+            )
+
+        seq = InvoiceCounter.next_for_today(
+            bijouterie
+        )
+
+        day = timezone.localdate().strftime(
+            "%Y%m%d"
+        )
+
+        return f"FAC-{day}-{seq:04d}"
+
+    # =========================================================
+    # CALCUL HT DE LA VENTE
+    # =========================================================
+
+    def calculer_montant_ht_vente(self) -> Decimal:
+        """
+        Calcule le montant HT des bijoux et prestations.
+
+        Utilisation uniquement lors de la préparation
+        d'une nouvelle facture.
+
+        Ne modifie pas le montant HT déjà figé.
+        """
+
+        if not self.vente_id:
+            return ZERO
+
+        total_produits = (
+            self.vente.lignes.aggregate(
+                total=Sum("montant_total")
+            )["total"]
+            or ZERO
+        )
+
+        total_autres = (
+            self.vente.autres.aggregate(
+                total=Sum("montant_total")
+            )["total"]
+            or ZERO
+        )
+
+        return (
+            Decimal(str(total_produits))
+            + Decimal(str(total_autres))
+        ).quantize(
+            TWOPLACES,
+            rounding=ROUND_HALF_UP,
+        )
+
+    # =========================================================
+    # CALCUL DES TOTAUX
+    # =========================================================
+
+    def recalculer_totaux(self):
+        """
+        Calcule les montants d'une nouvelle facture
+        à partir du taux de TVA déjà sélectionné.
+
+        Ne récupère jamais automatiquement le taux
+        actuel de la bijouterie.
+        """
+
+        ht = Decimal(str(self.montant_ht or ZERO))
+        frais = Decimal(str(self.frais_transaction or ZERO))
+
+        if self.appliquer_tva:
+            if self.taux_tva is None:
+                raise ValidationError({
+                    "taux_tva": (
+                        "Le taux de TVA est obligatoire "
+                        "lorsque la TVA est appliquée."
+                    )
+                })
+
+            taux = Decimal(str(self.taux_tva))
+        else:
+            taux = ZERO
+
+        if not ZERO <= taux <= Decimal("100.00"):
+            raise ValidationError({
+                "taux_tva": (
+                    "Le taux de TVA doit être compris "
+                    "entre 0 et 100."
+                )
+            })
+
+        self.taux_tva = taux.quantize(
+            TWOPLACES,
+            rounding=ROUND_HALF_UP,
+        )
+
+        self.montant_tva = (
+            ht * self.taux_tva / Decimal("100")
+        ).quantize(
+            TWOPLACES,
+            rounding=ROUND_HALF_UP,
+        )
+
+        self.montant_total = (
+            ht + self.montant_tva + frais
+        ).quantize(
+            TWOPLACES,
+            rounding=ROUND_HALF_UP,
+        )
+
+
+    # =========================================================
+    # STATUT DE PAIEMENT
+    # =========================================================
+
+    # =========================================================
+    # SAVE
+    # =========================================================
+
+    def save(self, *args, **kwargs):
+        """
+        Sauvegarde sécurisée :
+        - Numérotation automatique.
+        - Calcul de la TVA uniquement à la création.
+        - Conservation des montants historiques.
+        - Protection des factures verrouillées.
+        """
+
+        update_fields = kwargs.get("update_fields")
+
+        if update_fields is not None:
+            update_fields = set(update_fields)
+
+        champs_figes = {
+            "bijouterie_id",
+            "vente_id",
+            "montant_ht",
+            "appliquer_tva",
+            "taux_tva",
+            "montant_tva",
+            "frais_transaction",
+            "montant_total",
+            "numero_facture",
+        }
+
+        if not self._state.adding:
+            old = Facture.objects.get(pk=self.pk)
+
+            # Interdire la modification des valeurs historiques.
+            for champ in champs_figes:
+                if getattr(self, champ) != getattr(old, champ):
+                    raise ValidationError({
+                        champ: (
+                            "Ce champ ne peut plus être modifié "
+                            "après la création de la facture."
+                        )
+                    })
+
+            if old.is_locked:
+                transition_finale = (
+                    update_fields == {"type_facture"}
+                    and old.type_facture == self.TYPE_PROFORMA
+===== SERVICES FINANCIERS =====
+sale/models.py:20:from sale.services.montant_service import (ZERO, calculer_montants,
+sale/models.py:460:    def mettre_a_jour_montant_total(
+sale/models.py:601:    montant_brut_ht = models.DecimalField(
+sale/models.py:657:                condition=Q(montant_brut_ht__gte=0),
+sale/models.py:670:                    montant_reduction__lte=F("montant_brut_ht")
+sale/models.py:1056:            field="montant_brut_ht",
+sale/models.py:1094:        montants = calculer_montants(
+sale/models.py:1095:            montant_brut_ht=montant_brut,
+sale/models.py:1100:        self.montant_brut_ht = montants["montant_brut_ht"]
+sale/models.py:1120:                "montant_brut_ht",
+sale/models.py:1618:    def calculer_montant_ht_vente(self) -> Decimal:
+sale/models.py:2190:    def montant_total_paye(self) -> Decimal:
+sale/services/comptable_export_service.py:46:def _montant(value, champ: str) -> Decimal:
+sale/services/facture_hash_service.py:21:def _montant_signature(value) -> str:
+sale/services/montant_service.py:173:def calculer_montants(
+sale/services/montant_service.py:175:    montant_brut_ht,
+sale/services/montant_service.py:182:    montant_brut_ht :
+sale/services/montant_service.py:192:        montant_brut_ht
+sale/services/montant_service.py:203:        montant_brut_ht,
+sale/services/montant_service.py:204:        field="montant_brut_ht",
+sale/services/montant_service.py:223:            "montant_brut_ht": (
+sale/services/montant_service.py:284:        "montant_brut_ht": brut,
+sale/services/montant_service.py:346:def calculer_montant_bijou(
+sale/services/montant_service.py:471:    return calculer_montants(
+sale/services/montant_service.py:472:        montant_brut_ht=montant_brut,
+sale/services/montant_service.py:482:def calculer_montant_prestation(
+sale/services/paiement_prestation_service.py:86:def _montant_strict(value, field):
+sale/services/paiement_service.py:49:def _money(value, field="montant") -> Decimal:
+sale/services/sale_service.py:160:def calculer_montants(
+sale/services/sale_service.py:162:    montant_brut_ht,
+sale/services/sale_service.py:167:    brut = money(montant_brut_ht)
+sale/services/sale_service.py:177:            "montant_brut_ht": "Montant brut négatif."
+sale/services/sale_service.py:197:        "montant_brut_ht": brut,
+===== PAIEMENT INTEGRAL =====
+1881:    def est_reglee(self):
+1882-        """
+1883-        Vérifie le paiement effectif, sans dépendre
+1884-        uniquement du statut enregistré.
+1885-        """
+1886-        return (
+1887-            self.pk is not None
+1888-            and self.reste_a_payer == ZERO
+1889-            and self.total_paye > ZERO
+1890-        )
+1891-
+1892-
+1893-
+1894-class Paiement(models.Model):
+1895-    """
+1896-    Opération d'encaissement.
+1897-
+1898-    BIJOUX UNIQUEMENT :
+1899-        Vente -> Facture -> Paiement -> PaiementLigne
+1900-
+1901-    PRESTATIONS UNIQUEMENT :
+1902-        Vente -> Paiement -> PaiementLigne
+1903-        Aucune Facture.
+1904-
+1905-    VENTE MIXTE :
+1906-        Vente -> Facture -> Paiement -> PaiementLigne
+1907-
+1908-    Aucun mouvement SALE_OUT dans ce modèle.
+1909-    """
+1910-
+1911-    vente = models.ForeignKey(
+1912-        "sale.Vente",
+1913-        on_delete=models.PROTECT,
+1914-        related_name="paiements",
+1915-        null=True,
+1916-        blank=True,
+1917-    )
+1918-
+1919-    facture = models.ForeignKey(
+1920-        "sale.Facture",
+1921-        on_delete=models.PROTECT,
+1922-        related_name="paiements",
+1923-        null=True,
+1924-        blank=True,
+1925-    )
+1926-    
+1927-    idempotency_key = models.UUIDField(
+1928-        null=True,
+1929-        blank=True,
+1930-        unique=True,
+1931-        editable=False,
+1932-        db_index=True,
+1933-    )
+1934-
+1935-    request_fingerprint = models.CharField(
+1936-        max_length=64,
+1937-        null=True,
+1938-        blank=True,
+1939-        editable=False,
+1940-    )
+1941-    
+===== SIGNATURE HMAC =====
+# sale/services/facture_hash_service.py
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+from decimal import Decimal, InvalidOperation
+
+from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.db import transaction
+from django.utils import timezone
+
+from sale.models import Facture
+
+# ============================================================
+# 1. NORMALISATION DES MONTANTS
+# ============================================================
+
+def _montant_signature(value) -> str:
+    """
+    Normalise un montant pour la signature.
+
+    Exemples :
+        15000
+        15000.0
+        15000.00
+
+    Résultat :
+        "15000.00"
+
+    La normalisation évite de produire
+    des signatures différentes pour des
+    représentations équivalentes.
+    """
+
+    try:
+        montant = Decimal(str(value))
+
+        if not montant.is_finite():
+            raise InvalidOperation
+
+        montant = montant.quantize(
+            Decimal("0.01")
+        )
+
+    except (
+        InvalidOperation,
+        TypeError,
+        ValueError,
+    ) as exc:
+        raise ValidationError({
+            "montant_total": (
+                "Montant de facture invalide."
+            )
+        }) from exc
+
+    return format(montant, ".2f")
+
+
+# ============================================================
+# 2. CLÉ DE SIGNATURE
+# ============================================================
+
+def _get_signing_key() -> bytes:
+    """
+    Récupère la clé secrète HMAC.
+
+    FACTURE_SIGNING_KEY doit être
+    indépendante de SECRET_KEY Django.
+
+    Ne jamais exposer cette clé dans :
+        - Angular ;
+        - les API ;
+        - les QR codes ;
+        - les PDF ;
+        - les logs.
+    """
+
+    secret = getattr(
+        settings,
+        "FACTURE_SIGNING_KEY",
+        None,
+    )
+
+    if not isinstance(secret, str) or not secret:
+        raise ImproperlyConfigured(
+            "FACTURE_SIGNING_KEY doit être "
+            "configurée dans les paramètres Django."
+        )
+
+    if len(secret.encode("utf-8")) < 32:
+        raise ImproperlyConfigured(
+            "FACTURE_SIGNING_KEY doit contenir "
+            "au moins 32 octets."
+        )
+
+    return secret.encode("utf-8")
+
+
+# ============================================================
+# 3. DONNÉES SIGNÉES
+# ============================================================
+
+def _facture_signature_payload(
+    facture: Facture,
+) -> dict:
+    """
+    Construit les données stables
+    de la facture à signer.
+
+    Important :
+        Les informations signées doivent
+        être figées après signature.
+
+    Une modification des champs signés
+    rendra la vérification invalide.
+    """
+
+    if facture is None or facture.pk is None:
+        raise ValidationError({
+            "facture": (
+                "Une facture enregistrée est obligatoire."
+            )
+        })
+
+    if facture.vente_id is None:
+        raise ValidationError({
+            "facture": (
+                "La facture doit être associée "
+                "à une vente."
+            )
+        })
+
+    if facture.bijouterie_id is None:
+        raise ValidationError({
+            "bijouterie": (
+                "La facture doit être associée "
+                "à une bijouterie."
+            )
+        })
+
+    if facture.date_creation is None:
+        raise ValidationError({
+            "date_creation": (
+                "Date de création obligatoire."
+            )
+        })
+
+    vente = facture.vente
+    bijouterie = facture.bijouterie
+
+    client = getattr(
+        vente,
+        "client",
+        None,
+    )
+
+    client_nom = ""
+
+    if client is not None:
+        client_nom = str(
+            getattr(
+                client,
+                "full_name",
+                "",
+            ) or ""
+        ).strip()
+
+    return {
+        "numero_facture": str(
+            facture.numero_facture
+        ).strip(),
+
+        "date_creation": (
+            facture.date_creation.isoformat()
+        ),
+
+        "montant_total": _montant_signature(
+            facture.montant_total
+        ),
+
+        "ninea": str(
+            getattr(
+                bijouterie,
+                "ninea",
+                "",
+            ) or ""
+        ).strip(),
+
+        "client": client_nom,
+    }
+
+
+# ============================================================
+# 4. CALCUL HMAC-SHA256
+# ============================================================
+
+def _calculer_signature(
+    facture: Facture,
+) -> str:
+    """
+    Calcule la signature HMAC-SHA256.
+
+    Utilise :
+        - une clé secrète serveur ;
+        - un JSON canonique ;
+        - SHA-256.
+
+    Retourne une chaîne hexadécimale
+    de 64 caractères.
+    """
+
+    secret = _get_signing_key()
+
+    payload = json.dumps(
+        _facture_signature_payload(facture),
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+    return hmac.new(
+        secret,
+        payload.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+# ============================================================
+# 5. GÉNÉRATION DE LA SIGNATURE
+# ============================================================
+@transaction.atomic
+def generate_facture_hash(
+    facture: Facture,
+) -> str:
+    """
+    Génère la signature HMAC-SHA256
+    d'une facture définitive.
+
+    Conditions :
+        - facture enregistrée ;
+        - paiement intégral ;
+        - stock consommé ;
+        - facture définitive ;
+        - facture non verrouillée ;
+        - aucune signature existante.
+
+    Une signature existante ne doit
+    jamais être remplacée.
+    """
+
+    # ========================================================
+    # 1. VALIDATION DE L'IDENTIFIANT
+    # ========================================================
+
+    if (
+        facture is None
+        or getattr(facture, "pk", None) is None
+    ):
+        raise ValidationError({
+            "facture": (
+                "Une facture enregistrée est obligatoire."
+            )
+        })
+
+    # ========================================================
+    # 2. VERROUILLAGE SQL
+    # ========================================================
+
+    try:
+        facture = (
+            Facture.objects
+            .select_for_update()
+            .get(pk=facture.pk)
+        )
+
+    except Facture.DoesNotExist as exc:
+        raise ValidationError({
+            "facture": "Facture introuvable."
+        }) from exc
+
+    # ========================================================
+    # 3. VÉRIFICATION DU TYPE
+    # ========================================================
+
+    if facture.type_facture != Facture.TYPE_FACTURE:
+        raise ValidationError({
+            "type_facture": (
+                "La facture doit être définitive."
+            )
+        })
+
+    # ========================================================
+    # 4. VÉRIFICATION DU PAIEMENT
+    # ========================================================
+
+    if (
+        facture.status != Facture.STAT_PAYE
+        or not facture.est_reglee()
+    ):
+        raise ValidationError({
+            "facture": (
+                "La facture doit être intégralement payée."
+            )
+        })
+
+    # ========================================================
+    # 5. VÉRIFICATION DU STOCK
+    # ========================================================
+
+    if not facture.stock_consumed:
+        raise ValidationError({
+            "stock": (
+                "Le stock doit être consommé "
+                "avant la signature de la facture."
+            )
+        })
+
+    # ========================================================
+    # 6. PROTECTION DE LA SIGNATURE EXISTANTE
+    # ========================================================
+
+    if facture.integrity_hash:
+        raise ValidationError({
+            "integrity_hash": (
+                "Cette facture possède déjà une signature. "
+                "Une nouvelle signature est interdite."
+            )
+        })
+
+    # ========================================================
+    # 7. PROTECTION DU VERROUILLAGE
+    # ========================================================
+
+    if facture.is_locked:
+        raise ValidationError({
+            "facture": (
+                "Une facture verrouillée ne peut pas "
+                "recevoir une nouvelle signature."
+            )
+        })
+
+    # ========================================================
+    # 8. CALCUL DE LA SIGNATURE
+    # ========================================================
+
+    signature = _calculer_signature(
+        facture
+    )
+
+    # ========================================================
+    # 9. ENREGISTREMENT
+    # ========================================================
+
+    facture.integrity_hash = signature
+    facture.signed_at = timezone.now()
+
+    facture.save(
+        update_fields=[
+            "integrity_hash",
+            "signed_at",
+        ]
+    )
+
+    return signature
+
+# ============================================================
+# 6. VÉRIFICATION DE LA SIGNATURE
+# ============================================================
+
+def verify_facture_hash(
+    facture: Facture,
+) -> bool:
+    """
+    Vérifie l'intégrité d'une facture.
+
+    True :
+        signature valide.
+
+    False :
+        signature absente, incorrecte,
+        ou facture introuvable.
+
+    Ne modifie aucune donnée.
+    """
+
+    if (
+        facture is None
+        or getattr(facture, "pk", None) is None
+    ):
+        return False
+
+    try:
+        facture = (
+            Facture.objects
+            .select_related(
+                "vente",
+                "vente__client",
+                "bijouterie",
+            )
+            .get(pk=facture.pk)
+        )
+
+    except Facture.DoesNotExist:
+        return False
+
+    if not facture.integrity_hash:
+        return False
+
+    if facture.status != Facture.STAT_PAYE:
+        return False
+
+    if facture.type_facture != Facture.TYPE_FACTURE:
+        return False
+
+    if facture.signed_at is None:
+        return False
+
+    expected = _calculer_signature(
+        facture
+    )
+
+    return hmac.compare_digest(
+        str(facture.integrity_hash),
+        expected,
+    )
+

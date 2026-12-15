@@ -1,0 +1,1807 @@
+]633;E;{     echo "===== PERMISSIONS ====="\x3b     sed -n '215,270p' backend/permissions.py\x3b      echo "===== ROLES ====="\x3b     sed -n '490,650p' backend/roles.py\x3b      echo "===== AUTHENTICATION ====="\x3b     cat backend/authentication.py\x3b      echo "===== FACTORIES ====="\x3b     cat sale/tests/factories.py\x3b      echo "===== TESTS API FACTURE ====="\x3b     cat sale/tests/test_facture_pdf_api.py\x3b } > analyse_tests_facture_api.txt;bcb32031-47ee-4482-8a7e-1de8e420f661]633;C===== PERMISSIONS =====
+        ROLE_CASHIER,
+        ROLE_BUYER,
+    }:
+        return True
+
+    # ========================================================
+    # UTILISATEUR SIMPLE
+    # ========================================================
+
+    return is_simple_user(user)
+
+
+def _has_authenticated_scope(
+    request,
+    scope: str,
+) -> bool:
+    """
+    Vérifie simultanément :
+
+    - L'authentification de l'utilisateur.
+    - L'état actif du compte.
+    - La validité du profil professionnel.
+    - Les protections administratives existantes.
+    - La présence d'un JWT d'accès.
+    - Le contexte inscrit dans le JWT.
+    - Le contexte réel de l'utilisateur.
+    """
+
+    user = getattr(request, "user", None)
+
+    if not _user_is_authenticated(user):
+        return False
+
+    token = getattr(request, "auth", None)
+
+    if not isinstance(token, AccessToken):
+        return False
+
+    if token.get("auth_scope") != scope:
+        return False
+
+    return has_auth_scope(
+        user,
+        scope,
+    )
+
+
+def _role_is(user, *roles: str) -> bool:
+
+    if not _user_is_authenticated(user):
+
+        return False
+
+    return has_role(user, *roles)
+
+
+===== ROLES =====
+    return declared_role in {
+        None,
+        ROLE_USER,
+    }
+
+
+# ============================================================
+# 12. RÉSOLUTION DU RÔLE POUR LES JWT
+# ============================================================
+
+def get_jwt_role_name(
+    user,
+) -> Optional[str]:
+    """
+    Retourne le rôle utilisé pour déterminer
+    les durées de validité des JWT.
+
+    Ne donne aucune permission supplémentaire.
+    """
+
+    if not _is_active_authenticated_user(user):
+        return None
+
+    role_name = get_role_name(user)
+
+    if role_name in ALL_ROLES:
+        return role_name
+
+    if is_simple_user(user):
+        return ROLE_USER
+
+    return None
+
+
+
+# ============================================================
+# 13. SÉPARATION DES ESPACES STAFF ET PUBLIC
+# ============================================================
+
+def is_staff_user(user) -> bool:
+    """
+    Vérifie si le compte possède un rôle
+    professionnel valide.
+
+    Ne pas confondre avec user.is_staff,
+    utilisé notamment par Django Admin.
+    """
+
+    return get_role_name(user) in ALL_ROLES
+
+
+def is_public_user(user) -> bool:
+    """
+    Vérifie si le compte est un utilisateur simple.
+
+    Un profil professionnel désactivé ne peut
+    pas devenir automatiquement un compte public.
+    """
+
+    return is_simple_user(user)
+
+
+# ============================================================
+# DÉTERMINATION DU CONTEXTE D'AUTHENTIFICATION
+# ============================================================
+
+def get_auth_scope(user) -> Optional[str]:
+    """
+    Détermine l'espace d'authentification
+    auquel le compte est éligible.
+
+    Retourne :
+
+        staff  : compte professionnel valide.
+        public : utilisateur simple valide.
+        None   : compte non autorisé.
+
+    Cette fonction ne délivre aucun token et
+    ne remplace pas les contrôles de sécurité.
+    """
+
+    if not _is_active_authenticated_user(user):
+        return None
+
+    if getattr(user, "pk", None) is None:
+        return None
+
+    if is_staff_user(user):
+        return AUTH_SCOPE_STAFF
+
+    if is_public_user(user):
+        return AUTH_SCOPE_PUBLIC
+
+    return None
+
+
+# ============================================================
+# VÉRIFICATION DU CONTEXTE D'AUTHENTIFICATION
+# ============================================================
+
+def has_auth_scope(
+    user,
+    scope: str,
+) -> bool:
+    """
+    Vérifie si le compte appartient
+    au contexte demandé.
+    """
+
+    if (
+        not isinstance(scope, str)
+        or scope not in ALL_AUTH_SCOPES
+    ):
+        return False
+
+    return get_auth_scope(user) == scope
+
+
+# ============================================================
+# ÉLIGIBILITÉ À L'ESPACE PRIVÉ — STAFF
+# ============================================================
+
+def can_authenticate_staff(user) -> bool:
+    """
+    Vérifie l'éligibilité du compte
+    à l'espace professionnel.
+
+    Les contrôles du mot de passe, du mode
+    d'urgence et de la session administrative
+    restent obligatoires.
+    """
+
+    return has_auth_scope(
+        user,
+        AUTH_SCOPE_STAFF,
+    )
+
+
+# ============================================================
+# ÉLIGIBILITÉ À L'ESPACE PUBLIC — CLIENT
+# ============================================================
+
+def can_authenticate_public(user) -> bool:
+    """
+    Vérifie l'éligibilité du compte
+    à l'espace client authentifié.
+    """
+
+    return has_auth_scope(
+        user,
+        AUTH_SCOPE_PUBLIC,
+    )
+===== AUTHENTICATION =====
+# backend/authentication.py
+
+from __future__ import annotations
+
+from rest_framework_simplejwt.authentication import JWTAuthentication
+from rest_framework_simplejwt.exceptions import AuthenticationFailed
+
+from administration.services.emergency_access_service import \
+    ensure_emergency_access_allowed
+from administration.services.session_service import \
+    validate_token_admin_security
+from backend.roles import ALL_AUTH_SCOPES, get_auth_scope
+
+# ============================================================
+# AUTHENTIFICATION JWT SÉCURISÉE RIO-GOLD
+# ============================================================
+
+class SecureJWTAuthentication(JWTAuthentication):
+    """
+    Authentification JWT globale de Rio-Gold.
+
+    Responsabilités :
+
+    - Authentification standard Simple JWT.
+    - Validation du contexte Staff/Public.
+    - Vérification de la cohérence du compte utilisateur.
+    - Validation des sessions administratives.
+    - Révocation des anciennes sessions administratives.
+    - Contrôle des accès en mode d'urgence.
+    """
+
+    # ========================================================
+    # 1. VALIDATION DU CONTEXTE STAFF / PUBLIC
+    # ========================================================
+
+    def validate_auth_scope(self, user, validated_token):
+        """
+        Vérifie que le contexte du JWT correspond
+        au contexte réel du compte utilisateur.
+        """
+
+        token_scope = validated_token.get("auth_scope")
+
+        # Vérification du contexte présent dans le JWT.
+        if (
+            not isinstance(token_scope, str)
+            or token_scope not in ALL_AUTH_SCOPES
+        ):
+            raise AuthenticationFailed(
+                "Le contexte d'authentification du token est invalide.",
+                code="invalid_auth_scope",
+            )
+
+        # Détermination du contexte réel de l'utilisateur.
+        current_scope = get_auth_scope(user)
+
+        # Refus des comptes non autorisés.
+        if current_scope is None:
+            raise AuthenticationFailed(
+                "Ce compte utilisateur n'est pas autorisé à se connecter.",
+                code="account_not_authorized",
+            )
+
+        # Vérification de la correspondance des contextes.
+        if token_scope != current_scope:
+            raise AuthenticationFailed(
+                "Le contexte du token ne correspond pas "
+                "au compte utilisateur.",
+                code="auth_scope_mismatch",
+            )
+
+        return token_scope
+
+    # ========================================================
+    # 2. VALIDATION DE L'UTILISATEUR ET DE SA SESSION
+    # ========================================================
+
+    def get_user(self, validated_token):
+
+        user = super().get_user(
+            validated_token
+        )
+
+        # Nouveau contrôle du contexte Staff/Public.
+        self.validate_auth_scope(
+            user=user,
+            validated_token=validated_token,
+        )
+
+        # Validation administrative existante.
+        validate_token_admin_security(
+            user=user,
+            token=validated_token,
+        )
+
+        return user
+
+    # ========================================================
+    # 3. CONTRÔLE DE LA REQUÊTE
+    # ========================================================
+
+    def authenticate(self, request):
+
+        authentication_result = super().authenticate(
+            request
+        )
+
+        # Aucun token JWT fourni.
+        if authentication_result is None:
+            return None
+
+        user, validated_token = authentication_result
+
+        # Vérification centralisée du mode d'urgence.
+        ensure_emergency_access_allowed(
+            request=request,
+            user=user,
+        )
+
+        return user, validated_token
+    
+    
+
+===== FACTORIES =====
+# sale/tests/factories.py
+
+from decimal import Decimal
+from uuid import uuid4
+
+from django.contrib.auth import get_user_model
+from django.db import transaction
+
+from compte_depot.models import ClientDepot, CompteDepot
+from purchase.models import Achat, Fournisseur, Lot, ProduitLine
+from sale.models import Client, ClientBijouterie, ModePaiement
+from staff.models import Cashier, Manager
+from stock.models import Stock, VendorStock
+from store.models import (Bijouterie, Categorie, Marque, MarquePurete, Modele,
+                          Produit, Purete)
+from vendor.models import Vendor
+
+User = get_user_model()
+
+ZERO = Decimal("0.00")
+
+
+# ============================================================
+# 1. IDENTIFIANTS DE TEST
+# ============================================================
+
+def unique_token():
+    return uuid4().hex[:12]
+
+
+# ============================================================
+# 2. UTILISATEUR
+# ============================================================
+
+def create_user(**overrides):
+
+    defaults = {
+        "email": f"test-{unique_token()}@example.test",
+        "first_name": "Utilisateur",
+        "last_name": "Test",
+        "is_active": True,
+        "is_email_verified": True,
+        "is_staff": False,
+        "password": None,
+    }
+
+    defaults.update(overrides)
+
+    return User.objects.create_user(**defaults)
+
+
+# ============================================================
+# 3. BIJOUTERIE
+# ============================================================
+
+def create_bijouterie(**overrides):
+
+    defaults = {
+        "nom": f"Rio-Gold Test {unique_token()}",
+        "adresse": "Dakar - Sénégal",
+        "appliquer_tva": False,
+        "taux_tva": ZERO,
+    }
+
+    defaults.update(overrides)
+
+    return Bijouterie.objects.create(**defaults)
+
+
+# ============================================================
+# 4. VENDEUR
+# ============================================================
+
+def create_vendor(
+    *,
+    bijouterie,
+    user=None,
+    **overrides,
+):
+
+    if user is None:
+        user = create_user(
+            is_staff=True,
+            first_name="Vendeur",
+        )
+
+    defaults = {
+        "user": user,
+        "bijouterie": bijouterie,
+        "verifie": True,
+    }
+
+    defaults.update(overrides)
+
+    return Vendor.objects.create(**defaults)
+
+
+# ============================================================
+# 5. CAISSIER
+# ============================================================
+
+def create_cashier(
+    *,
+    bijouterie,
+    user=None,
+    **overrides,
+):
+
+    if user is None:
+        user = create_user(
+            is_staff=True,
+            first_name="Caissier",
+        )
+
+    defaults = {
+        "user": user,
+        "bijouterie": bijouterie,
+        "verifie": True,
+    }
+
+    defaults.update(overrides)
+
+    return Cashier.objects.create(**defaults)
+
+
+# ============================================================
+# 6. MANAGER
+# ============================================================
+
+@transaction.atomic
+def create_manager(
+    *,
+    bijouteries,
+    user=None,
+    **overrides,
+):
+
+    if user is None:
+        user = create_user(
+            is_staff=True,
+            first_name="Manager",
+        )
+
+    defaults = {
+        "user": user,
+        "verifie": True,
+    }
+
+    defaults.update(overrides)
+
+    manager = Manager.objects.create(**defaults)
+
+    manager.bijouteries.set(bijouteries)
+
+    return manager
+
+
+# ============================================================
+# 7. CATEGORIE
+# ============================================================
+
+def create_categorie(**overrides):
+
+    defaults = {
+        "nom": f"Bague {unique_token()}",
+    }
+
+    defaults.update(overrides)
+
+    return Categorie.objects.create(**defaults)
+
+
+# ============================================================
+# 8. MODELE
+# ============================================================
+
+def create_modele(
+    *,
+    categorie,
+    **overrides,
+):
+
+    defaults = {
+        "modele": f"Alliance {unique_token()}",
+        "categorie": categorie,
+    }
+
+    defaults.update(overrides)
+
+    return Modele.objects.create(**defaults)
+
+
+# ============================================================
+# 9. MARQUE
+# ============================================================
+
+def create_marque(**overrides):
+
+    defaults = {
+        "marque": f"Marque {unique_token()}",
+    }
+
+    defaults.update(overrides)
+
+    return Marque.objects.create(**defaults)
+
+
+# ============================================================
+# 10. PURETE
+# ============================================================
+
+def create_purete(purete="18"):
+
+    instance, _ = Purete.objects.get_or_create(
+        purete=str(purete)
+    )
+
+    return instance
+
+
+# ============================================================
+# 11. TARIF MARQUE / PURETE
+# ============================================================
+
+def create_tarif(
+    *,
+    marque,
+    purete,
+    prix=Decimal("50000.00"),
+):
+
+    tarif, _ = MarquePurete.objects.update_or_create(
+        marque=marque,
+        purete=purete,
+        defaults={
+            "prix": prix,
+        },
+    )
+
+    return tarif
+
+
+# ============================================================
+# 12. PRODUIT
+# ============================================================
+
+@transaction.atomic
+def create_produit(
+    *,
+    categorie=None,
+    modele=None,
+    marque=None,
+    purete=None,
+    **overrides,
+):
+
+    if categorie is None:
+        if modele is not None:
+            categorie = modele.categorie
+        else:
+            categorie = create_categorie()
+
+    if modele is None:
+        modele = create_modele(
+            categorie=categorie,
+        )
+
+    if marque is None:
+        marque = create_marque()
+
+    if purete is None:
+        purete = create_purete("18")
+
+    defaults = {
+        "categorie": categorie,
+        "modele": modele,
+        "marque": marque,
+        "purete": purete,
+        "matiere": "or",
+        "genre": "F",
+        "poids": Decimal("3.00"),
+        "taille": Decimal("18.00"),
+    }
+
+    defaults.update(overrides)
+
+    return Produit.objects.create(**defaults)
+
+
+# ============================================================
+# 13. FOURNISSEUR
+# ============================================================
+
+def create_fournisseur(**overrides):
+
+    defaults = {
+        "nom": "Fournisseur",
+        "prenom": "Test",
+        "telephone": str(
+            770000000 + uuid4().int % 10000000
+        ),
+    }
+
+    defaults.update(overrides)
+
+    return Fournisseur.objects.create(**defaults)
+
+
+# ============================================================
+# 14. ACHAT
+# ============================================================
+
+def create_achat(
+    *,
+    bijouterie,
+    fournisseur=None,
+    **overrides,
+):
+
+    if fournisseur is None:
+        fournisseur = create_fournisseur()
+
+    defaults = {
+        "fournisseur": fournisseur,
+        "bijouterie": bijouterie,
+        "frais_transport": ZERO,
+        "frais_douane": ZERO,
+        "status": Achat.STATUS_CONFIRMED,
+    }
+
+    defaults.update(overrides)
+
+    achat = Achat(**defaults)
+
+    achat.full_clean()
+    achat.save()
+
+    return achat
+
+
+# ============================================================
+# 15. LOT
+# ============================================================
+
+def create_lot(
+    *,
+    achat,
+    **overrides,
+):
+
+    defaults = {
+        "achat": achat,
+        "numero_lot": f"LOT-TEST-{unique_token()}",
+        "description": "Lot de test",
+    }
+
+    defaults.update(overrides)
+
+    return Lot.objects.create(**defaults)
+
+
+# ============================================================
+# 16. PRODUIT LINE
+# ============================================================
+
+@transaction.atomic
+def create_produit_line(
+    *,
+    lot,
+    produit=None,
+    quantite=10,
+    **overrides,
+):
+
+    if produit is None:
+        produit = create_produit()
+
+    defaults = {
+        "lot": lot,
+        "produit": produit,
+        "quantite": quantite,
+        "etat": "N",
+        "poids_unitaire_achat": produit.poids,
+        "prix_achat_gramme": Decimal("40000.00"),
+        "pourcentage_occasion": ZERO,
+    }
+
+    defaults.update(overrides)
+
+    ligne = ProduitLine.objects.create(**defaults)
+
+    lot.achat.update_total()
+
+    return ligne
+
+
+# ============================================================
+# 17. STOCK MAGASIN
+# ============================================================
+
+def create_stock(
+    *,
+    produit_line,
+    bijouterie=None,
+    en_stock=None,
+):
+
+    if bijouterie is None:
+        bijouterie = produit_line.lot.achat.bijouterie
+
+    if en_stock is None:
+        en_stock = produit_line.quantite
+
+    return Stock.objects.create(
+        produit_line=produit_line,
+        bijouterie=bijouterie,
+        en_stock=en_stock,
+    )
+
+
+# ============================================================
+# 18. STOCK VENDEUR
+# ============================================================
+
+def create_vendor_stock(
+    *,
+    produit_line,
+    vendor,
+    quantite_allouee=5,
+    quantite_vendue=0,
+):
+
+    return VendorStock.objects.create(
+        produit_line=produit_line,
+        vendor=vendor,
+        bijouterie=vendor.bijouterie,
+        quantite_allouee=quantite_allouee,
+        quantite_vendue=quantite_vendue,
+    )
+
+
+# ============================================================
+# 19. CLIENT COMMERCIAL
+# ============================================================
+
+@transaction.atomic
+def create_client(
+    *,
+    bijouterie=None,
+    **overrides,
+):
+
+    defaults = {
+        "prenom": "Client",
+        "nom": "Test",
+        "telephone": None,
+    }
+
+    defaults.update(overrides)
+
+    client = Client.objects.create(**defaults)
+
+    if bijouterie is not None:
+
+        ClientBijouterie.objects.get_or_create(
+            client=client,
+            bijouterie=bijouterie,
+        )
+
+    return client
+
+
+# ============================================================
+# 20. CLIENT DEPOT
+# ============================================================
+
+@transaction.atomic
+def create_client_depot(
+    *,
+    bijouterie,
+    **overrides,
+):
+
+    defaults = {
+        "prenom": "Client",
+        "nom": "Depot Test",
+        "telephone": str(
+            780000000 + uuid4().int % 10000000
+        ),
+        "bijouterie": bijouterie,
+    }
+
+    defaults.update(overrides)
+
+    client = ClientDepot.objects.create(**defaults)
+
+    ClientBijouterie.objects.get_or_create(
+        client=client,
+        bijouterie=bijouterie,
+    )
+
+    return client
+
+
+# ============================================================
+# 21. COMPTE DEPOT
+# ============================================================
+
+def create_compte_depot(
+    *,
+    client,
+    created_by=None,
+    **overrides,
+):
+
+    defaults = {
+        "client": client,
+        "created_by": created_by,
+        "numero_compte": f"DEP-TEST-{unique_token()}",
+        "solde": ZERO,
+    }
+
+    defaults.update(overrides)
+
+    compte = CompteDepot(**defaults)
+
+    compte.full_clean()
+    compte.save()
+
+    return compte
+
+
+# ============================================================
+# 22. MODE DE PAIEMENT
+# ============================================================
+
+def create_mode_paiement(
+    code="cash",
+    **overrides,
+):
+
+    code = ModePaiement.normalize_code(code)
+
+    noms = {
+        "cash": "Espèces",
+        "wave": "Wave",
+        "orange_money": "Orange Money",
+        "tpe": "TPE",
+        "depot": "Compte dépôt",
+    }
+
+    defaults = {
+        "nom": noms.get(code, code),
+        "active": True,
+        "est_mode_depot": code == "depot",
+        "necessite_reference": code in {
+            "wave",
+            "orange_money",
+            "tpe",
+        },
+    }
+
+    defaults.update(overrides)
+
+    mode, _ = ModePaiement.objects.update_or_create(
+        code=code,
+        defaults=defaults,
+    )
+
+    return mode
+
+
+# ============================================================
+# 23. ENVIRONNEMENT COMPLET DE VENTE
+# ============================================================
+
+@transaction.atomic
+def create_sale_environment(
+    *,
+    quantite_achetee=10,
+    quantite_allouee=5,
+):
+
+    if not 0 <= quantite_allouee <= quantite_achetee:
+        raise ValueError(
+            "Allocation incompatible avec "
+            "la quantité achetée."
+        )
+
+    bijouterie = create_bijouterie()
+
+    vendor = create_vendor(
+        bijouterie=bijouterie,
+    )
+
+    cashier = create_cashier(
+        bijouterie=bijouterie,
+    )
+
+    produit = create_produit()
+
+    tarif = create_tarif(
+        marque=produit.marque,
+        purete=produit.purete,
+    )
+
+    achat = create_achat(
+        bijouterie=bijouterie,
+    )
+
+    lot = create_lot(
+        achat=achat,
+    )
+
+    produit_line = create_produit_line(
+        lot=lot,
+        produit=produit,
+        quantite=quantite_achetee,
+    )
+
+    stock = create_stock(
+        produit_line=produit_line,
+        bijouterie=bijouterie,
+        en_stock=(
+            quantite_achetee - quantite_allouee
+        ),
+    )
+
+    vendor_stock = create_vendor_stock(
+        produit_line=produit_line,
+        vendor=vendor,
+        quantite_allouee=quantite_allouee,
+    )
+
+    client = create_client(
+        bijouterie=bijouterie,
+    )
+
+    cash = create_mode_paiement("cash")
+
+    wave = create_mode_paiement("wave")
+
+    depot = create_mode_paiement("depot")
+
+    return {
+        "bijouterie": bijouterie,
+        "vendor": vendor,
+        "vendor_user": vendor.user,
+        "cashier": cashier,
+        "cashier_user": cashier.user,
+        "produit": produit,
+        "tarif": tarif,
+        "achat": achat,
+        "lot": lot,
+        "produit_line": produit_line,
+        "stock": stock,
+        "vendor_stock": vendor_stock,
+        "client": client,
+        "cash": cash,
+        "wave": wave,
+        "depot": depot,
+    }
+    
+===== TESTS API FACTURE =====
+# sale/tests/test_facture_pdf_api.py
+
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from uuid import uuid4
+
+from django.core.files.storage import FileSystemStorage
+from django.test import override_settings
+from django.urls import reverse
+from rest_framework.test import APITransactionTestCase
+
+from sale.models import Facture, Paiement
+from sale.services.paiement_service import effectuer_paiement_vente
+from sale.services.sale_service import create_sale_one_vendor
+from sale.tests.factories import (create_bijouterie, create_cashier,
+                                  create_manager, create_sale_environment,
+                                  create_user, create_vendor)
+
+
+@override_settings(
+    FACTURE_SIGNING_KEY=(
+        "test-signature-rio-gold-0123456789abcdef"
+    )
+)
+class FacturePDFAPITests(APITransactionTestCase):
+
+    # ========================================================
+    # 1. ENVIRONNEMENT DE TEST
+    # ========================================================
+
+    @classmethod
+    def initialiser_donnees(self):
+
+        self.env = create_sale_environment(
+            quantite_achetee=10,
+            quantite_allouee=5,
+        )
+
+        self.autre_bijouterie = create_bijouterie()
+
+        self.autre_vendor = create_vendor(
+            bijouterie=self.env["bijouterie"],
+        )
+
+        self.vendor_externe = create_vendor(
+            bijouterie=self.autre_bijouterie,
+        )
+
+        self.cashier_externe = create_cashier(
+            bijouterie=self.autre_bijouterie,
+        )
+
+        self.manager = create_manager(
+            bijouteries=[
+                self.env["bijouterie"],
+            ],
+        )
+
+        self.manager_externe = create_manager(
+            bijouteries=[
+                self.autre_bijouterie,
+            ],
+        )
+
+        self.utilisateur_simple = create_user()
+
+        self.vendor_desactive = create_vendor(
+            bijouterie=self.env["bijouterie"],
+            verifie=False,
+        )
+
+    def setUp(self):
+
+        super().setUp()
+
+        # ========================================================
+        # STOCKAGE TEMPORAIRE DES DOCUMENTS
+        # ========================================================
+
+        self.media_temp = TemporaryDirectory()
+
+        self.addCleanup(
+            self.media_temp.cleanup
+        )
+
+        storage = FileSystemStorage(
+            location=self.media_temp.name,
+            base_url="/media-test/",
+        )
+
+        for nom_champ in (
+            "qr_code_image",
+            "facture_pdf",
+        ):
+
+            champ = Facture._meta.get_field(
+                nom_champ
+            )
+
+            patcher = patch.object(
+                champ,
+                "storage",
+                storage,
+            )
+
+            patcher.start()
+
+            self.addCleanup(
+                patcher.stop
+            )
+
+        # ========================================================
+        # INITIALISATION DES DONNÉES
+        # ========================================================
+
+        self.initialiser_donnees()
+
+    # ========================================================
+    # 2. OUTILS DE TEST
+    # ========================================================
+
+    def creer_proforma(self):
+
+        vente, facture, _ = create_sale_one_vendor(
+            user=self.env["vendor_user"],
+            role="vendor",
+            payload={
+                "client": {
+                    "id": self.env["client"].pk,
+                },
+                "produits": [
+                    {
+                        "produit_line_id": (
+                            self.env["produit_line"].pk
+                        ),
+                        "quantite": 2,
+                        "prix_vente_grammes": "50000.00",
+                        "remise": "0.00",
+                    }
+                ],
+                "autres": [],
+            },
+        )
+
+        return facture
+
+    def creer_facture_payee(
+        self,
+        *,
+        finaliser=True,
+    ):
+
+        facture = self.creer_proforma()
+
+        # ========================================================
+        # DONNÉES DU PAIEMENT
+        # ========================================================
+
+        donnees_paiement = {
+            "user": self.env["cashier_user"],
+            "numero_facture": facture.numero_facture,
+            "lignes_data": [
+                {
+                    "mode_paiement": "cash",
+                    "montant_paye": str(
+                        facture.reste_a_payer
+                    ),
+                }
+            ],
+            "idempotency_key": uuid4(),
+        }
+
+        # ========================================================
+        # PAIEMENT AVEC FINALISATION DOCUMENTAIRE
+        # ========================================================
+
+        if finaliser:
+
+            effectuer_paiement_vente(
+                **donnees_paiement
+            )
+
+        # ========================================================
+        # PAIEMENT SANS FINALISATION DOCUMENTAIRE
+        # ========================================================
+
+        else:
+
+            with patch(
+                "sale.services.paiement_service."
+                "_generate_final_invoice",
+                return_value=None,
+            ) as mock_finalisation:
+
+                effectuer_paiement_vente(
+                    **donnees_paiement
+                )
+
+                mock_finalisation.assert_called_once_with(
+                    facture.pk
+                )
+
+        # ========================================================
+        # VÉRIFICATION DU PAIEMENT
+        # ========================================================
+
+        facture.refresh_from_db()
+
+        self.assertEqual(
+            facture.status,
+            Facture.STAT_PAYE,
+        )
+
+        self.assertTrue(
+            facture.stock_consumed
+        )
+
+        # ========================================================
+        # VÉRIFICATION DOCUMENTAIRE
+        # ========================================================
+
+        if finaliser:
+
+            self.assertTrue(
+                facture.is_locked
+            )
+
+            self.assertTrue(
+                facture.facture_pdf
+            )
+
+        else:
+
+            self.assertFalse(
+                facture.is_locked
+            )
+
+            self.assertFalse(
+                facture.facture_pdf
+            )
+
+        return facture
+
+    def url_facture(self, facture):
+
+        return reverse(
+            "facture-a5-portrait",
+            kwargs={
+                "uuid": facture.uuid,
+            },
+        )
+
+    def telecharger(
+        self,
+        facture,
+        user,
+    ):
+
+        self.client.force_authenticate(
+            user=user
+        )
+
+        return self.client.get(
+            self.url_facture(facture)
+        )
+
+    def verifier_reponse_pdf(
+        self,
+        response,
+    ):
+
+        self.assertEqual(
+            response.status_code,
+            200,
+        )
+
+        self.assertEqual(
+            response["Content-Type"],
+            "application/pdf",
+        )
+
+        self.assertIn(
+            "attachment",
+            response["Content-Disposition"],
+        )
+
+        self.assertIn(
+            "no-store",
+            response["Cache-Control"],
+        )
+
+        self.assertEqual(
+            response["X-Content-Type-Options"],
+            "nosniff",
+        )
+
+        self.assertTrue(
+            response.streaming
+        )
+
+        try:
+
+            contenu = b"".join(
+                response.streaming_content
+            )
+
+        finally:
+
+            response.close()
+
+        self.assertTrue(
+            contenu.startswith(b"%PDF-")
+        )
+
+        self.assertTrue(
+            contenu.rstrip().endswith(b"%%EOF")
+        )
+
+        return contenu
+
+    def verifier_erreur(
+        self,
+        response,
+        status_code,
+        code=None,
+    ):
+
+        self.assertEqual(
+            response.status_code,
+            status_code,
+        )
+
+        if code is not None:
+
+            self.assertEqual(
+                response.data["code"],
+                code,
+            )
+
+    # ========================================================
+    # TEST 01. PROFORMA DYNAMIQUE
+    # ========================================================
+
+    def test_telecharger_proforma(self):
+
+        facture = self.creer_proforma()
+
+        response = self.telecharger(
+            facture,
+            self.env["vendor_user"],
+        )
+
+        self.verifier_reponse_pdf(
+            response
+        )
+
+        facture.refresh_from_db()
+
+        self.assertFalse(
+            facture.facture_pdf
+        )
+
+        self.assertFalse(
+            facture.integrity_hash
+        )
+
+        self.assertFalse(
+            facture.qr_code_image
+        )
+
+        self.assertFalse(
+            facture.is_locked
+        )
+
+        self.assertFalse(
+            facture.stock_consumed
+        )
+
+        self.assertFalse(
+            Paiement.objects.filter(
+                facture=facture,
+            ).exists()
+        )
+
+    # ========================================================
+    # TEST 02. FACTURE DEFINITIVE
+    # ========================================================
+
+    def test_telecharger_facture_definitive(self):
+
+        facture = self.creer_facture_payee()
+
+        response = self.telecharger(
+            facture,
+            self.env["cashier_user"],
+        )
+
+        self.verifier_reponse_pdf(
+            response
+        )
+
+    # ========================================================
+    # TEST 03. PDF IDENTIQUE A L'ORIGINAL
+    # ========================================================
+
+    def test_pdf_identique_original(self):
+
+        facture = self.creer_facture_payee()
+
+        with facture.facture_pdf.open("rb") as fichier:
+
+            original = fichier.read()
+
+        with patch(
+            "sale.views.build_facture_a5_portrait_pdf"
+        ) as mock_builder:
+
+            response = self.telecharger(
+                facture,
+                self.env["cashier_user"],
+            )
+
+            contenu = self.verifier_reponse_pdf(
+                response
+            )
+
+            mock_builder.assert_not_called()
+
+        self.assertEqual(
+            contenu,
+            original,
+        )
+
+    # ========================================================
+    # TEST 04. AUTHENTIFICATION OBLIGATOIRE
+    # ========================================================
+
+    def test_utilisateur_non_authentifie(self):
+
+        facture = self.creer_proforma()
+
+        response = self.client.get(
+            self.url_facture(facture)
+        )
+
+        self.verifier_erreur(
+            response,
+            401,
+        )
+
+    # ========================================================
+    # TEST 05. AUTRE VENDEUR MEME BIJOUTERIE
+    # ========================================================
+
+    def test_autre_vendeur_refuse(self):
+
+        facture = self.creer_proforma()
+
+        response = self.telecharger(
+            facture,
+            self.autre_vendor.user,
+        )
+
+        self.verifier_erreur(
+            response,
+            403,
+            "FACTURE_ACCESS_DENIED",
+        )
+
+    # ========================================================
+    # TEST 06. MANAGER AUTRE BIJOUTERIE
+    # ========================================================
+
+    def test_manager_externe_refuse(self):
+
+        facture = self.creer_proforma()
+
+        response = self.telecharger(
+            facture,
+            self.manager_externe.user,
+        )
+
+        self.verifier_erreur(
+            response,
+            403,
+            "FACTURE_ACCESS_DENIED",
+        )
+
+    # ========================================================
+    # TEST 07. CAISSIER AUTRE BIJOUTERIE
+    # ========================================================
+
+    def test_cashier_externe_refuse(self):
+
+        facture = self.creer_proforma()
+
+        response = self.telecharger(
+            facture,
+            self.cashier_externe.user,
+        )
+
+        self.verifier_erreur(
+            response,
+            403,
+            "FACTURE_ACCESS_DENIED",
+        )
+
+    # ========================================================
+    # TEST 08. UTILISATEUR SIMPLE
+    # ========================================================
+
+    def test_utilisateur_simple_refuse(self):
+
+        facture = self.creer_proforma()
+
+        response = self.telecharger(
+            facture,
+            self.utilisateur_simple,
+        )
+
+        self.verifier_erreur(
+            response,
+            403,
+            "FACTURE_ACCESS_DENIED",
+        )
+
+    # ========================================================
+    # TEST 09. UUID INEXISTANT
+    # ========================================================
+
+    def test_facture_inexistante(self):
+
+        self.client.force_authenticate(
+            user=self.env["cashier_user"],
+        )
+
+        url = reverse(
+            "facture-a5-portrait",
+            kwargs={
+                "uuid": uuid4(),
+            },
+        )
+
+        response = self.client.get(url)
+
+        self.verifier_erreur(
+            response,
+            404,
+            "FACTURE_NOT_FOUND",
+        )
+
+    # ========================================================
+    # TEST 10. PDF ORIGINAL MANQUANT
+    # ========================================================
+
+    def test_pdf_original_manquant(self):
+
+        facture = self.creer_facture_payee()
+
+        nom_pdf = facture.facture_pdf.name
+
+        storage = facture.facture_pdf.storage
+
+        storage.delete(nom_pdf)
+
+        response = self.telecharger(
+            facture,
+            self.env["cashier_user"],
+        )
+
+        self.verifier_erreur(
+            response,
+            404,
+            "FACTURE_PDF_NOT_FOUND",
+        )
+
+        facture.refresh_from_db()
+
+        self.assertEqual(
+            facture.facture_pdf.name,
+            nom_pdf,
+        )
+
+        self.assertTrue(
+            facture.is_locked
+        )
+
+        self.assertFalse(
+            storage.exists(nom_pdf)
+        )
+
+    # ========================================================
+    # TEST 11. FACTURE PAYEE NON FINALISEE
+    # ========================================================
+
+    def test_facture_non_finalisee(self):
+
+        facture = self.creer_facture_payee(
+            finaliser=False,
+        )
+
+        response = self.telecharger(
+            facture,
+            self.env["cashier_user"],
+        )
+
+        self.verifier_erreur(
+            response,
+            409,
+            "FACTURE_NOT_FINALIZED",
+        )
+
+        facture.refresh_from_db()
+
+        self.assertFalse(
+            facture.is_locked
+        )
+
+        self.assertFalse(
+            facture.facture_pdf
+        )
+
+        self.assertEqual(
+            facture.status,
+            Facture.STAT_PAYE,
+        )
+
+    # ========================================================
+    # TEST 12. STOCK NON CONSOMME
+    # ========================================================
+
+    def test_stock_non_consomme(self):
+
+        facture = self.creer_facture_payee(
+            finaliser=False,
+        )
+
+        # Simulation d'une incohérence historique.
+        Facture.objects.filter(
+            pk=facture.pk,
+        ).update(
+            stock_consumed=False,
+        )
+
+        response = self.telecharger(
+            facture,
+            self.env["cashier_user"],
+        )
+
+        self.verifier_erreur(
+            response,
+            409,
+            "FACTURE_STOCK_NOT_CONSUMED",
+        )
+
+    # ========================================================
+    # TEST 13. TELECHARGEMENTS REPETES
+    # ========================================================
+
+    def test_telechargements_repetes(self):
+
+        facture = self.creer_facture_payee()
+
+        etat_initial = Facture.objects.filter(
+            pk=facture.pk,
+        ).values().get()
+
+        documents = []
+
+        for _ in range(3):
+
+            response = self.telecharger(
+                facture,
+                self.env["cashier_user"],
+            )
+
+            documents.append(
+                self.verifier_reponse_pdf(
+                    response
+                )
+            )
+
+        self.assertEqual(
+            documents[0],
+            documents[1],
+        )
+
+        self.assertEqual(
+            documents[1],
+            documents[2],
+        )
+
+        etat_final = Facture.objects.filter(
+            pk=facture.pk,
+        ).values().get()
+
+        self.assertEqual(
+            etat_initial,
+            etat_final,
+        )
+
+        self.assertEqual(
+            Paiement.objects.filter(
+                facture=facture,
+            ).count(),
+            1,
+        )
+
+    # ========================================================
+    # TEST 14. MANAGER AUTORISE
+    # ========================================================
+
+    def test_manager_autorise(self):
+
+        facture = self.creer_facture_payee()
+
+        response = self.telecharger(
+            facture,
+            self.manager.user,
+        )
+
+        self.verifier_reponse_pdf(
+            response
+        )
+
+    # ========================================================
+    # TEST 15. VENDEUR AUTRE BIJOUTERIE
+    # ========================================================
+
+    def test_vendor_externe_refuse(self):
+
+        facture = self.creer_facture_payee()
+
+        response = self.telecharger(
+            facture,
+            self.vendor_externe.user,
+        )
+
+        self.verifier_erreur(
+            response,
+            403,
+            "FACTURE_ACCESS_DENIED",
+        )
+
+    # ========================================================
+    # TEST 16. VENDEUR DESACTIVE
+    # ========================================================
+
+    def test_vendor_desactive_refuse(self):
+
+        facture = self.creer_proforma()
+
+        response = self.telecharger(
+            facture,
+            self.vendor_desactive.user,
+        )
+
+        self.verifier_erreur(
+            response,
+            403,
+            "FACTURE_ACCESS_DENIED",
+        )
+
+    # ========================================================
+    # TEST 17. PROPRIETAIRE DE LA VENTE
+    # ========================================================
+
+    def test_vendor_proprietaire_autorise(self):
+
+        facture = self.creer_facture_payee()
+
+        response = self.telecharger(
+            facture,
+            self.env["vendor_user"],
+        )
+
+        self.verifier_reponse_pdf(
+            response
+        )
+
+    # ========================================================
+    # TEST 18. COMPTE UTILISATEUR INACTIF
+    # ========================================================
+
+    def test_utilisateur_inactif_refuse(self):
+
+        facture = self.creer_proforma()
+
+        user = self.env["vendor_user"]
+
+        user.is_active = False
+
+        user.save(
+            update_fields=["is_active"]
+        )
+
+        response = self.telecharger(
+            facture,
+            user,
+        )
+
+        self.verifier_erreur(
+            response,
+            403,
+            "FACTURE_ACCESS_DENIED",
+        )
+        
+        

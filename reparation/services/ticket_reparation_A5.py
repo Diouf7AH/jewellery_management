@@ -17,6 +17,8 @@ from reportlab.lib.units import mm
 from reportlab.platypus import (HRFlowable, KeepTogether, Paragraph,
                                 SimpleDocTemplate, Spacer, Table, TableStyle)
 
+from reparation.models import Reparation
+
 # ============================================================
 # CONFIGURATION
 # ============================================================
@@ -135,8 +137,8 @@ def _date(valeur):
     raise ValidationError(
         "Une date du ticket est invalide."
     )
-    
-    
+
+
 def _nom_client(client):
     if client is None:
         return "-"
@@ -335,6 +337,50 @@ def _bloc_bijou(bijou, numero, styles):
 
 
 # ============================================================
+# BLOC GLOBAL DE NETTOYAGE
+# ============================================================
+
+def _bloc_nettoyage(ligne, styles):
+
+    elements = []
+
+    elements.append(
+        Paragraph(
+            "DESCRIPTION DES BIJOUX À NETTOYER",
+            styles["section"],
+        )
+    )
+
+    informations = [
+        (
+            "Description",
+            getattr(ligne, "description_bijou", None),
+        ),
+        (
+            "Travail demandé",
+            "Nettoyage",
+        ),
+        (
+            "Prix global",
+            _montant(
+                getattr(ligne, "prix_reparation", None)
+            ),
+        ),
+    ]
+
+    elements.append(
+        _tableau_informations(
+            informations,
+            styles,
+        )
+    )
+
+    elements.append(Spacer(1, 4 * mm))
+
+    return KeepTogether(elements)
+
+
+# ============================================================
 # PIED DE PAGE
 # ============================================================
 
@@ -351,7 +397,7 @@ def _pied_de_page(canvas, document):
     canvas.drawString(
         MARGE_GAUCHE,
         6 * mm,
-        "RIO-GOLD - Ticket de dépôt",
+        f"RIO-GOLD - {document.title.split(' - ', 1)[0]}",
     )
 
     canvas.drawRightString(
@@ -366,26 +412,28 @@ def _pied_de_page(canvas, document):
 # ============================================================
 # GÉNÉRATION DU TICKET A5
 # ============================================================
-
 def generer_ticket_depot_pdf(reparation) -> bytes:
     """
-    Génère le ticket de dépôt de réparation au format A5.
+    Génère un bon de dépôt au format A5 pour
+    une prestation de nettoyage ou de réparation.
 
-    Le ticket contient :
-    - Informations de la bijouterie.
-    - Informations du client.
-    - Numéro du dossier.
-    - Date du dépôt.
-    - Date prévue de récupération.
-    - Tous les bijoux déposés.
-    - État des bijoux à la réception.
-    - Travaux demandés.
-    - Prix de réparation de chaque bijou.
-    - Montant total convenu.
-    - Emplacements de signature.
+    Nettoyage :
+    - Une seule ligne descriptive.
+    - Prix global convenu.
+
+    Réparation :
+    - Une ligne détaillée par bijou.
+    - Type, description, poids et pureté.
+    - État à la réception.
+    - Travail demandé.
+    - Prix individuel.
+
+    Le bon est disponible dès la création du dossier
+    et peut être réimprimé après paiement.
 
     Aucun paiement n'est enregistré.
-    Aucun objet Vente, VenteAutre ou Facture n'est créé.
+    Aucun changement de statut.
+    Aucun objet Vente, VenteAutre ou Facture créé.
 
     Retour :
         bytes : contenu du PDF.
@@ -397,8 +445,31 @@ def generer_ticket_depot_pdf(reparation) -> bytes:
 
     if reparation is None:
         raise ValidationError(
-            "La réparation est introuvable."
+            "Le dossier de prestation est introuvable."
         )
+
+    # Déterminer le type de bon.
+
+    if (
+        reparation.type_prestation
+        == Reparation.TypePrestation.NETTOYAGE
+    ):
+        titre_document = "BON DE NETTOYAGE"
+        est_nettoyage = True
+
+    elif (
+        reparation.type_prestation
+        == Reparation.TypePrestation.REPARATION
+    ):
+        titre_document = "BON DE RÉPARATION"
+        est_nettoyage = False
+
+    else:
+        raise ValidationError({
+            "type_prestation": (
+                "Type de prestation invalide."
+            )
+        })
 
     bijoux = list(
         reparation.bijoux.all().order_by(
@@ -430,7 +501,7 @@ def generer_ticket_depot_pdf(reparation) -> bytes:
         topMargin=MARGE_HAUT,
         bottomMargin=MARGE_BAS,
         title=(
-            "Ticket de dépôt - "
+            f"{titre_document} - "
             f"{reparation.numero_reparation}"
         ),
         author="Rio-Gold",
@@ -458,7 +529,7 @@ def generer_ticket_depot_pdf(reparation) -> bytes:
 
     elements.append(
         Paragraph(
-            "TICKET DE DÉPÔT DE RÉPARATION",
+            titre_document,
             styles["sous_titre"],
         )
     )
@@ -483,7 +554,7 @@ def generer_ticket_depot_pdf(reparation) -> bytes:
 
     elements.append(Spacer(1, 3 * mm))
 
-    # --------------------------------------------------------
+        # --------------------------------------------------------
     # 4. Informations du dossier
     # --------------------------------------------------------
 
@@ -494,26 +565,29 @@ def generer_ticket_depot_pdf(reparation) -> bytes:
         )
     )
 
+    informations_dossier = [
+        (
+            "N° dossier",
+            reparation.numero_reparation,
+        ),
+        (
+            "Date de dépôt",
+            _date(reparation.date_depot),
+        ),
+        (
+            "Date prévue",
+            _date(reparation.date_prevue),
+        ),
+    ]
+
+    if not est_nettoyage:
+        informations_dossier.append(
+            ("Nombre de bijoux", len(bijoux))
+        )
+
     elements.append(
         _tableau_informations(
-            [
-                (
-                    "N° réparation",
-                    reparation.numero_reparation,
-                ),
-                (
-                    "Date de dépôt",
-                    _date(reparation.date_depot),
-                ),
-                (
-                    "Date prévue",
-                    _date(reparation.date_prevue),
-                ),
-                (
-                    "Nombre de bijoux",
-                    len(bijoux),
-                ),
-            ],
+            informations_dossier,
             styles,
         )
     )
@@ -556,20 +630,39 @@ def generer_ticket_depot_pdf(reparation) -> bytes:
         )
     )
 
-    for index, bijou in enumerate(bijoux, start=1):
+    if est_nettoyage:
 
-        numero = (
-            getattr(bijou, "numero_ligne", None)
-            or index
-        )
+        if len(bijoux) != 1:
+            raise ValidationError({
+                "bijoux": (
+                    "Un nettoyage doit contenir "
+                    "une seule ligne descriptive."
+                )
+            })
 
         elements.append(
-            _bloc_bijou(
-                bijou,
-                numero,
+            _bloc_nettoyage(
+                bijoux[0],
                 styles,
             )
         )
+
+    else:
+
+        for index, bijou in enumerate(bijoux, start=1):
+
+            numero = (
+                getattr(bijou, "numero_ligne", None)
+                or index
+            )
+
+            elements.append(
+                _bloc_bijou(
+                    bijou,
+                    numero,
+                    styles,
+                )
+            )
 
     # --------------------------------------------------------
     # 7. Montant total convenu
@@ -614,10 +707,16 @@ def generer_ticket_depot_pdf(reparation) -> bytes:
 
         "La date prévue de récupération est indicative.",
 
-        "Le paiement intégral de la réparation est "
-        "obligatoire avant la restitution des bijoux.",
+        "Veuillez présenter ce bon lors de la "
+        "récupération de vos bijoux.",
 
-        "Ce ticket de dépôt ne constitue pas "
+        "Le paiement intégral de la prestation est "
+        "obligatoire avant la remise des bijoux.",
+
+        "Un reçu de paiement est délivré après "
+        "l'encaissement intégral.",
+
+        "Ce bon de dépôt ne constitue pas "
         "un reçu de paiement.",
     ]
 

@@ -13,9 +13,9 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 
 from purchase.models import ProduitLine
-from sale.models import (Client, ClientBijouterie, Facture, Vente, VenteAutre,
-                         VenteProduit)
+from sale.models import Client, Facture, Vente, VenteAutre, VenteProduit
 from sale.services.client_bijouterie_service import verifier_client_associe
+from sale.services.client_service import recuperer_ou_creer_client
 from sale.services.sale_context_service import \
     resolve_vendor_and_bijouterie_for_sale
 from sale.services.vendor_stock_service import ensure_vendor_stock_available
@@ -216,13 +216,25 @@ def upsert_client_for_payment(
     vente=None,
 ):
     """
-    Associe un client à une vente.
+    Récupère ou crée le client au moment du paiement
+    d'une facture ou d'une prestation ordinaire.
 
-    - Ne fusionne jamais automatiquement les clients.
-    - Ne modifie pas une fiche client existante.
-    - Vérifie l'association client/bijouterie.
-    - Verrouille la vente pendant l'opération.
+    La gestion commune des clients est déléguée
+    à client_service.py.
+
+    Règles :
+        - Téléphone facultatif.
+        - Aucun doublon volontaire.
+        - Aucune modification automatique de l'identité.
+        - Aucun remplacement du client déjà associé.
+        - Vérification de l'association client/bijouterie.
+        - Verrouillage de la vente.
+        - Transaction atomique.
     """
+
+    # ========================================================
+    # 1. RÉSOUDRE LA VENTE DEPUIS LA FACTURE
+    # ========================================================
 
     if facture is not None:
 
@@ -239,7 +251,12 @@ def upsert_client_for_payment(
 
         vente = facture.vente
 
-    if vente is None:
+    # ========================================================
+    # 2. VÉRIFIER LA VENTE
+    # ========================================================
+
+    if vente is None or not vente.pk:
+
         raise ValidationError({
             "vente": (
                 "Une vente ou une facture "
@@ -247,139 +264,88 @@ def upsert_client_for_payment(
             )
         })
 
+    # ========================================================
+    # 3. VÉRIFIER LES DONNÉES CLIENT
+    # ========================================================
+
     if not isinstance(client_data, dict):
+
         raise ValidationError({
             "client": "Un objet JSON est attendu."
         })
 
+    # ========================================================
+    # 4. VERROUILLER LA VENTE
+    # ========================================================
+
     try:
+
         vente = (
             Vente.objects
             .select_for_update()
-            .select_related(
-                "bijouterie",
-                "client",
-            )
             .get(pk=vente.pk)
         )
 
     except Vente.DoesNotExist as exc:
+
         raise ValidationError({
             "vente": "Vente introuvable."
         }) from exc
 
     bijouterie = vente.bijouterie
-    client = vente.client
 
-    nom = str(
-        client_data.get("nom") or ""
-    ).strip()
+    # ========================================================
+    # 5. CLIENT DÉJÀ ASSOCIÉ À LA VENTE
+    # ========================================================
 
-    prenom = str(
-        client_data.get("prenom") or ""
-    ).strip()
+    if vente.client_id is not None:
 
-    telephone = str(
-        client_data.get("telephone") or ""
-    ).strip()
+        client_id = client_data.get("id")
 
-    # --------------------------------------------------------
-    # CLIENT DÉJÀ ASSOCIÉ À LA VENTE
-    # --------------------------------------------------------
+        if client_id not in (None, ""):
 
-    if client is not None:
+            client_id = sale_positive_int(
+                client_id,
+                field="client.id",
+            )
 
-        verifier_client_associe(
-            client=client,
+            if client_id != vente.client_id:
+
+                raise ValidationError({
+                    "client": (
+                        "La vente est déjà associée "
+                        "à un autre client."
+                    )
+                })
+
+        # Imposer le client déjà associé à la vente.
+
+        donnees_client = {
+            **client_data,
+            "id": vente.client_id,
+        }
+
+        client, _ = recuperer_ou_creer_client(
+            client_data=donnees_client,
             bijouterie=bijouterie,
+            telephone_obligatoire=False,
         )
-
-        if (
-            telephone
-            and Client.objects.filter(
-                telephone=telephone
-            ).exclude(
-                pk=client.pk
-            ).exists()
-        ):
-            raise ValidationError({
-                "telephone": (
-                    "Ce téléphone appartient "
-                    "à un autre client."
-                )
-            })
 
         return client
 
-    # --------------------------------------------------------
-    # CLIENT EXISTANT
-    # --------------------------------------------------------
+    # ========================================================
+    # 6. RÉCUPÉRER OU CRÉER LE CLIENT
+    # ========================================================
 
-    client_id = client_data.get("id")
+    client, _ = recuperer_ou_creer_client(
+        client_data=client_data,
+        bijouterie=bijouterie,
+        telephone_obligatoire=False,
+    )
 
-    if client_id not in (None, ""):
-
-        client_id = sale_positive_int(
-            client_id,
-            field="client.id",
-        )
-
-        client = (
-            Client.objects
-            .filter(pk=client_id)
-            .first()
-        )
-
-        if client is None:
-            raise ValidationError({
-                "client": "Client introuvable."
-            })
-
-        verifier_client_associe(
-            client=client,
-            bijouterie=bijouterie,
-        )
-
-    # --------------------------------------------------------
-    # NOUVEAU CLIENT
-    # --------------------------------------------------------
-
-    else:
-
-        if not nom or not prenom:
-            raise ValidationError({
-                "client": (
-                    "Le nom et le prénom sont "
-                    "obligatoires pour créer "
-                    "une nouvelle fiche client."
-                )
-            })
-
-        if (
-            telephone
-            and Client.objects.filter(
-                telephone=telephone
-            ).exists()
-        ):
-            raise ValidationError({
-                "client": (
-                    "Un client existe déjà avec "
-                    "ce téléphone. Vérifiez son "
-                    "identité et sélectionnez "
-                    "sa fiche."
-                )
-            })
-
-        client = Client.objects.create(
-            nom=nom,
-            prenom=prenom,
-            telephone=telephone or None,
-        )
-
-        ClientBijouterie.objects.get_or_create(
-            client=client,
-            bijouterie=bijouterie,
-        )
+    # ========================================================
+    # 7. ASSOCIER LE CLIENT À LA VENTE
+    # ========================================================
 
     vente.client = client
 
@@ -388,6 +354,10 @@ def upsert_client_for_payment(
     vente.save(
         update_fields=["client"]
     )
+
+    # ========================================================
+    # 8. RETOURNER LE CLIENT
+    # ========================================================
 
     return client
 

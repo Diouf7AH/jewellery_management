@@ -468,7 +468,7 @@ class Purete(models.Model):
         default_manager_name = "objects"
 
     def __str__(self):
-        return f"{self.purete}K"
+        return f"{self.purete}"
 
     # ========================================================
     # PURETES INITIALES

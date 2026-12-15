@@ -16,6 +16,7 @@ from django.dispatch import receiver
 from django.utils import timezone
 from django.utils.text import slugify
 
+from backend.utils.telephone import normaliser_telephone
 from sale.services.montant_service import (ZERO, calculer_montants,
                                            calculer_solde_paiement,
                                            decimal_value, money, money_strict)
@@ -26,8 +27,17 @@ TWOPLACES = Decimal("0.01")
 ZERO = Decimal("0.00")
 
 
-
 class Client(models.Model):
+    """
+    Client commercial commun aux différents modules
+    de gestion de RIO-GOLD.
+
+    Le numéro de téléphone est facultatif et unique
+    lorsqu'il est renseigné.
+
+    Les numéros sont enregistrés au format E.164.
+    """
+
     user = models.OneToOneField(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -45,7 +55,7 @@ class Client(models.Model):
     )
 
     telephone = models.CharField(
-        max_length=15,
+        max_length=20,
         unique=True,
         blank=True,
         null=True,
@@ -67,7 +77,7 @@ class Client(models.Model):
         null=True,
         verbose_name="Adresse",
     )
-    
+
     bijouteries = models.ManyToManyField(
         "store.Bijouterie",
         through="sale.ClientBijouterie",
@@ -94,9 +104,47 @@ class Client(models.Model):
         verbose_name = "Client"
         verbose_name_plural = "Clients"
 
+    # ========================================================
+    # NORMALISATION DU TELEPHONE
+    # ========================================================
+
+    def clean(self):
+        super().clean()
+
+        self.telephone = normaliser_telephone(
+            self.telephone,
+            obligatoire=False,
+        )
+
+    # ========================================================
+    # ENREGISTREMENT
+    # ========================================================
+
+    def save(self, *args, **kwargs):
+        update_fields = kwargs.get("update_fields")
+
+        if (
+            update_fields is None
+            or "telephone" in update_fields
+        ):
+            self.telephone = normaliser_telephone(
+                self.telephone,
+                obligatoire=False,
+            )
+
+        super().save(*args, **kwargs)
+
+    # ========================================================
+    # NOM COMPLET
+    # ========================================================
+
     @property
     def full_name(self):
         return f"{self.prenom} {self.nom}".strip()
+
+    # ========================================================
+    # REPRESENTATION
+    # ========================================================
 
     def __str__(self):
         return (
@@ -1105,10 +1153,8 @@ class VenteAutre(models.Model):
     """
 
     TYPE_POUDRE_OR_ARGENT = "POUDRE_OR_ARGENT"
-    TYPE_NETTOYAGE = "NETTOYAGE"
     TYPE_DECORATION = "DECORATION"
     TYPE_BOITE_CADEAU = "BOITE_CADEAU"
-    TYPE_REPARATION = "REPARATION"
     TYPE_AUTRE = "AUTRE"
 
     TYPE_CHOICES = [
@@ -1117,20 +1163,12 @@ class VenteAutre(models.Model):
             "Poudre or / argent",
         ),
         (
-            TYPE_NETTOYAGE,
-            "Nettoyage",
-        ),
-        (
             TYPE_DECORATION,
             "Décoration",
         ),
         (
             TYPE_BOITE_CADEAU,
             "Boîte cadeau",
-        ),
-        (
-            TYPE_REPARATION,
-            "Réparation immédiate",
         ),
         (
             TYPE_AUTRE,

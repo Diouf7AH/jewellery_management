@@ -1,0 +1,1713 @@
+]633;E;{     echo "===== QR UTILS ====="\x3b     cat sale/pdf/facture_A5_portrait/qr_utils.py\x3b      echo "===== BOTTOM ====="\x3b     cat sale/pdf/facture_A5_portrait/bottom.py\x3b      echo "===== THEME ====="\x3b     cat sale/pdf/facture_A5_portrait/theme.py\x3b      echo "===== BUILDER ====="\x3b     cat sale/pdf/facture_A5_portrait/builder.py\x3b      echo "===== SERVICE QR OFFICIEL ====="\x3b     cat sale/services/facture_qr_service.py\x3b      echo "===== UTILISATION DES QR ====="\x3b     git grep --untracked -nE     'make_invoice_qr_reader|qr_code_bytes|qr_code_path|draw_qr_verification'     -- "*.py"\x3b  } > analyse_qr_facture_A5.txt;bcb32031-47ee-4482-8a7e-1de8e420f661]633;C===== QR UTILS =====
+# sale/pdf/facture_A5_portrait/qr_utils.py
+
+from __future__ import annotations
+
+from io import BytesIO
+
+import qrcode
+from reportlab.lib.utils import ImageReader
+
+
+def make_invoice_qr_reader(
+    numero_facture,
+):
+    """
+    Génère le QR code de la facture en mémoire.
+    """
+
+    buffer = BytesIO()
+
+    qr = qrcode.QRCode(
+        version=1,
+        box_size=10,
+        border=2,
+    )
+
+    qr.add_data(
+        numero_facture
+    )
+
+    qr.make(
+        fit=True
+    )
+
+    image = qr.make_image(
+        fill_color="black",
+        back_color="white",
+    )
+
+    image.save(
+        buffer,
+        format="PNG",
+    )
+
+    buffer.seek(0)
+
+    return ImageReader(
+        buffer
+    )
+    ===== BOTTOM =====
+# sale/pdf/facture_A5_portrait/bottom.py
+
+from __future__ import annotations
+
+from reportlab.lib.units import mm
+
+from .helpers import dec, discount_total, truncate
+from .qr_utils import make_invoice_qr_reader
+from .theme import DARK, GOLD, LINE, MUTED, WHITE, money_fcfa, safe
+
+
+def draw_qr_verification(
+    c,
+    data,
+):
+    x = 7 * mm
+    y = 47 * mm
+
+    numero = safe(
+        data.get("invoice_no")
+    )
+
+    if not numero:
+        return
+
+    qr_size = 25 * mm
+
+    qr = make_invoice_qr_reader(
+        numero
+    )
+
+    c.drawImage(
+        qr,
+        x,
+        y,
+        width=qr_size,
+        height=qr_size,
+        preserveAspectRatio=True,
+        mask="auto",
+    )
+
+    text_x = (
+        x
+        + qr_size
+        + 4 * mm
+    )
+
+    c.setFillColor(
+        DARK
+    )
+
+    c.setFont(
+        "Helvetica",
+        6.8,
+    )
+
+    c.drawString(
+        text_x,
+        y + 19 * mm,
+        "Scannez ce QR code",
+    )
+
+    c.drawString(
+        text_x,
+        y + 15 * mm,
+        "pour vérifier l'authenticité",
+    )
+
+    c.drawString(
+        text_x,
+        y + 11 * mm,
+        "de cette facture.",
+    )
+
+    c.setFont(
+        "Helvetica-Bold",
+        6.8,
+    )
+
+    c.drawString(
+        text_x,
+        y + 5 * mm,
+        truncate(
+            f"N° {numero}",
+            25,
+        ),
+    )
+
+
+def draw_totals(
+    c,
+    w,
+    data,
+):
+    box_x = 81 * mm
+    box_y = 48 * mm
+
+    box_w = (
+        w
+        - box_x
+        - 7 * mm
+    )
+
+    row_h = 8 * mm
+
+    total_ht = dec(
+        data.get(
+            "total_ht"
+        )
+    )
+
+    remise = discount_total(
+        data
+    )
+
+    total_ttc = dec(
+        data.get(
+            "total_ttc"
+        )
+    )
+
+    rows = [
+        (
+            "Total HT",
+            total_ht,
+            False,
+        ),
+        (
+            "Remise",
+            remise,
+            False,
+        ),
+        (
+            "Total TTC",
+            total_ttc,
+            True,
+        ),
+    ]
+
+    amount_paid = dec(
+        data.get(
+            "amount_paid"
+        )
+    )
+
+    remaining = dec(
+        data.get(
+            "remaining_amount"
+        )
+    )
+
+    if amount_paid > 0:
+        rows.append(
+            (
+                "Montant payé",
+                amount_paid,
+                False,
+            )
+        )
+
+    if remaining > 0:
+        rows.append(
+            (
+                "Reste à payer",
+                remaining,
+                True,
+            )
+        )
+
+    box_h = (
+        len(rows)
+        * row_h
+    )
+
+    c.setStrokeColor(
+        LINE
+    )
+
+    c.setLineWidth(
+        0.5
+    )
+
+    c.rect(
+        box_x,
+        box_y,
+        box_w,
+        box_h,
+        stroke=1,
+        fill=0,
+    )
+
+    y = (
+        box_y
+        + box_h
+        - row_h
+    )
+
+    for (
+        label,
+        amount,
+        highlight,
+    ) in rows:
+
+        if highlight:
+            c.setFillColor(
+                GOLD
+            )
+
+            c.rect(
+                box_x,
+                y,
+                box_w,
+                row_h,
+                stroke=0,
+                fill=1,
+            )
+
+            c.setFillColor(
+                WHITE
+            )
+
+        else:
+            c.setFillColor(
+                DARK
+            )
+
+        c.setFont(
+            "Helvetica-Bold",
+            7.5,
+        )
+
+        c.drawString(
+            box_x + 4 * mm,
+            y + 2.7 * mm,
+            label,
+        )
+
+        c.drawRightString(
+            box_x + box_w - 4 * mm,
+            y + 2.7 * mm,
+            money_fcfa(
+                amount
+            ),
+        )
+
+        c.setStrokeColor(
+            LINE
+        )
+
+        c.setLineWidth(
+            0.3
+        )
+
+        c.line(
+            box_x,
+            y,
+            box_x + box_w,
+            y,
+        )
+
+        y -= row_h
+
+def draw_conditions(c):
+    x = 7 * mm
+    y = 32 * mm
+
+    # ========================================================
+    # TITRE
+    # ========================================================
+
+    c.setFillColor(GOLD)
+    c.setFont(
+        "Helvetica-Bold",
+        8,
+    )
+
+    c.drawString(
+        x,
+        y,
+        "CONDITIONS DE VENTE",
+    )
+
+    # ========================================================
+    # CONDITIONS
+    # ========================================================
+
+    c.setFillColor(DARK)
+    c.setFont(
+        "Helvetica",
+        6.8,
+    )
+
+    c.drawString(
+        x + 3 * mm,
+        y - 6 * mm,
+        "• Articles ni repris ni échangés, sauf défaut constaté.",
+    )
+
+    c.drawString(
+        x + 3 * mm,
+        y - 10 * mm,
+        "• Garantie commerciale : 72 h contre les défauts de fabrication.",
+    )
+
+    c.drawString(
+        x + 3 * mm,
+        y - 14 * mm,
+        "• Hors usure normale, choc, casse et mauvaise utilisation.",
+    )
+
+    c.drawString(
+        x + 3 * mm,
+        y - 18 * mm,
+        "• Vérifiez vos articles avant de partir.",
+    )
+    
+    
+def draw_signature_box(
+    c,
+    w,
+):
+    box_w = 48 * mm
+    box_h = 18 * mm
+
+    x = (
+        w
+        - box_w
+        - 7 * mm
+    )
+
+    y = 19 * mm
+
+    c.setFillColor(
+        DARK
+    )
+
+    c.setFont(
+        "Helvetica-Bold",
+        7.3,
+    )
+
+    c.drawCentredString(
+        x + box_w / 2,
+        y + box_h + 4 * mm,
+        "Signature & Cachet",
+    )
+
+    c.setStrokeColor(
+        LINE
+    )
+
+    c.setLineWidth(
+        0.6
+    )
+
+    c.roundRect(
+        x,
+        y,
+        box_w,
+        box_h,
+        2 * mm,
+        stroke=1,
+        fill=0,
+    )
+
+    c.setFillColor(
+        MUTED
+    )
+
+    c.setFont(
+        "Helvetica-Bold",
+        11,
+    )
+
+    c.drawCentredString(
+        x + box_w / 2,
+        y + 9 * mm,
+        "RIO-GOLD",
+    )
+
+    c.setFont(
+        "Helvetica",
+        5.3,
+    )
+
+    c.drawCentredString(
+        x + box_w / 2,
+        y + 5 * mm,
+        "BIJOUTERIE",
+    )
+
+
+def draw_footer(
+    c,
+    w,
+):
+    y = 7 * mm
+
+    c.setStrokeColor(
+        GOLD
+    )
+
+    c.setLineWidth(
+        0.6
+    )
+
+    c.line(
+        7 * mm,
+        y,
+        48 * mm,
+        y,
+    )
+
+    c.line(
+        w - 48 * mm,
+        y,
+        w - 7 * mm,
+        y,
+    )
+
+    c.setFillColor(
+        GOLD
+    )
+
+    c.setFont(
+        "Helvetica-BoldOblique",
+        7.2,
+    )
+
+    c.drawCentredString(
+        w / 2,
+        y - 1 * mm,
+        "L'éclat de vos plus beaux moments",
+    )
+
+
+def draw_invoice_bottom(
+    c,
+    w,
+    data,
+):
+    """
+    Dessine tout le bas de la facture.
+    """
+
+    draw_qr_verification(
+        c,
+        data,
+    )
+
+    draw_totals(
+        c,
+        w,
+        data,
+    )
+
+    draw_conditions(
+        c,
+    )
+
+    draw_signature_box(
+        c,
+        w,
+    )
+
+    draw_footer(
+        c,
+        w,
+    )
+    
+===== THEME =====
+# sale/pdf/facture_A5_portrait/theme.py
+
+from __future__ import annotations
+
+from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
+from typing import Optional
+
+from django.conf import settings
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A5
+from reportlab.lib.units import mm
+
+from sale.services.pdf_amount_validation import validate_pdf_amount
+
+# ============================================================
+# 1. DIMENSIONS DE LA FACTURE A5 PORTRAIT
+# ============================================================
+
+PAGE_SIZE = A5
+
+PAGE_WIDTH, PAGE_HEIGHT = PAGE_SIZE
+
+
+# ============================================================
+# 2. MARGES DE SÉCURITÉ
+# ============================================================
+
+MARGIN_LEFT = 10 * mm
+MARGIN_RIGHT = 10 * mm
+MARGIN_TOP = 10 * mm
+MARGIN_BOTTOM = 10 * mm
+
+
+# ============================================================
+# 3. ZONE UTILE D'IMPRESSION
+# ============================================================
+
+CONTENT_WIDTH = (
+    PAGE_WIDTH
+    - MARGIN_LEFT
+    - MARGIN_RIGHT
+)
+
+CONTENT_HEIGHT = (
+    PAGE_HEIGHT
+    - MARGIN_TOP
+    - MARGIN_BOTTOM
+)
+
+CONTENT_LEFT = MARGIN_LEFT
+
+CONTENT_RIGHT = (
+    PAGE_WIDTH - MARGIN_RIGHT
+)
+
+CONTENT_TOP = (
+    PAGE_HEIGHT - MARGIN_TOP
+)
+
+CONTENT_BOTTOM = MARGIN_BOTTOM
+
+
+# ============================================================
+# 4. DIMENSIONS GRAPHIQUES
+# ============================================================
+
+SECTION_GAP = 4 * mm
+
+COLUMN_PADDING = 2 * mm
+
+TABLE_HEADER_HEIGHT = 8 * mm
+
+TABLE_ROW_HEIGHT = 7 * mm
+
+TABLE_ROW_DETAIL_HEIGHT = 9 * mm
+
+QR_SIZE = 25 * mm
+
+LOGO_WIDTH = 29 * mm
+
+LOGO_HEIGHT = 27 * mm
+
+RECAP_TITLE_OFFSET = 43 * mm
+
+# Seuil provisoire de sécurité.
+# Sera ajusté après la correction de bottom.py.
+BOTTOM_RESERVED_HEIGHT = 90 * mm
+
+
+# ============================================================
+# 5. COULEURS RIO-GOLD
+# ============================================================
+
+BLACK = colors.black
+WHITE = colors.white
+
+DARK = colors.HexColor("#2B2B2B")
+MID = colors.HexColor("#EAEAEA")
+LINE = colors.HexColor("#D0D0D0")
+MUTED = colors.HexColor("#6B6B6B")
+
+GOLD = colors.HexColor("#D4AF37")
+
+# Couleurs complémentaires pour les prochains
+# composants de la facture.
+
+BRAND_BLACK = colors.HexColor("#141414")
+
+GOLD_DARK = colors.HexColor("#806020")
+
+IVORY = colors.HexColor("#F8F5EE")
+
+
+# ============================================================
+# 6. UTILITAIRES TEXTE
+# ============================================================
+
+def safe(value) -> str:
+    """
+    Convertit une valeur en chaîne de caractères.
+    """
+
+    if value is None:
+        return ""
+
+    return str(value)
+
+
+# ============================================================
+# 7. FORMATAGE DES MONTANTS FCFA
+# ============================================================
+
+def money_fcfa(value) -> str:
+    """
+    Formate un montant financier en FCFA.
+
+    Aucun montant invalide ne doit être
+    remplacé silencieusement par zéro.
+
+    L'arrondi à l'unité concerne uniquement
+    l'affichage du montant dans le PDF.
+    """
+
+    montant = validate_pdf_amount(
+        value,
+        "montant_affichage",
+    )
+
+    montant = montant.quantize(
+        Decimal("1"),
+        rounding=ROUND_HALF_UP,
+    )
+
+    return (
+        f"{montant:,.0f}".replace(",", " ")
+        + " FCFA"
+    )
+
+
+# ============================================================
+# 8. OUTILS GRAPHIQUES REPORTLAB
+# ============================================================
+
+def pill(
+    c,
+    x,
+    y,
+    w,
+    h,
+    fill,
+    radius=3,
+):
+    """
+    Dessine un rectangle arrondi rempli.
+
+    L'état graphique du canvas est restauré
+    après le dessin.
+    """
+
+    if w <= 0 or h <= 0:
+        return
+
+    radius = max(
+        0,
+        min(
+            radius,
+            w / 2,
+            h / 2,
+        ),
+    )
+
+    c.saveState()
+
+    try:
+        c.setFillColor(fill)
+
+        c.roundRect(
+            x,
+            y,
+            w,
+            h,
+            radius,
+            stroke=0,
+            fill=1,
+        )
+
+    finally:
+        c.restoreState()
+
+
+# ============================================================
+# 9. GESTION SÉCURISÉE DES LOGOS
+# ============================================================
+
+def _logo_path(
+    filename: str,
+) -> Optional[str]:
+    """
+    Recherche un logo dans :
+
+        MEDIA_ROOT/logo/
+
+    Sécurité :
+        - nom de fichier simple uniquement ;
+        - aucun chemin absolu ;
+        - aucun chemin parent ;
+        - fichier existant et régulier.
+    """
+
+    media_root = getattr(
+        settings,
+        "MEDIA_ROOT",
+        None,
+    )
+
+    if not media_root:
+        return None
+
+    if not filename:
+        return None
+
+    filename = str(filename)
+
+    if (
+        filename in {".", ".."}
+        or "/" in filename
+        or "\\" in filename
+    ):
+        return None
+
+    try:
+        logo_dir = (
+            Path(media_root)
+            / "logo"
+        ).resolve()
+
+        logo_path = (
+            logo_dir
+            / filename
+        ).resolve()
+
+        # Empêcher la sortie du dossier logo.
+        if logo_path.parent != logo_dir:
+            return None
+
+        if not logo_path.is_file():
+            return None
+
+        return str(logo_path)
+
+    except (
+        OSError,
+        RuntimeError,
+        ValueError,
+        TypeError,
+    ):
+        return None
+
+
+# ============================================================
+# 10. LOGO DORÉ
+# ============================================================
+
+def get_logo_gold() -> Optional[str]:
+    """
+    MEDIA_ROOT/logo/gold_logo.png
+    """
+
+    return _logo_path(
+        "gold_logo.png"
+    )
+
+
+# ============================================================
+# 11. LOGO NOIR
+# ============================================================
+
+def get_logo_noir() -> Optional[str]:
+    """
+    MEDIA_ROOT/logo/logo_noir.png
+    """
+
+    return _logo_path(
+        "logo_noir.png"
+    )
+
+
+# ============================================================
+# 12. LOGO BLANC
+# ============================================================
+
+def get_logo_blanc() -> Optional[str]:
+    """
+    MEDIA_ROOT/logo/logo_blanc.png
+    """
+
+    return _logo_path(
+        "logo_blanc.png"
+    )
+
+
+# ============================================================
+# 13. EXPORTS PUBLICS
+# ============================================================
+
+__all__ = [
+
+    # Dimensions de la page
+    "PAGE_SIZE",
+    "PAGE_WIDTH",
+    "PAGE_HEIGHT",
+
+    # Marges
+    "MARGIN_LEFT",
+    "MARGIN_RIGHT",
+    "MARGIN_TOP",
+    "MARGIN_BOTTOM",
+
+    # Zone utile
+    "CONTENT_WIDTH",
+    "CONTENT_HEIGHT",
+    "CONTENT_LEFT",
+    "CONTENT_RIGHT",
+    "CONTENT_TOP",
+    "CONTENT_BOTTOM",
+
+    # Dimensions graphiques
+    "SECTION_GAP",
+    "COLUMN_PADDING",
+    "TABLE_HEADER_HEIGHT",
+    "TABLE_ROW_HEIGHT",
+    "TABLE_ROW_DETAIL_HEIGHT",
+    "QR_SIZE",
+    "LOGO_WIDTH",
+    "LOGO_HEIGHT",
+
+    # Couleurs
+    "BLACK",
+    "WHITE",
+    "DARK",
+    "MID",
+    "LINE",
+    "MUTED",
+    "GOLD",
+    "BRAND_BLACK",
+    "GOLD_DARK",
+    "IVORY",
+
+    # Utilitaires
+    "safe",
+    "money_fcfa",
+    "pill",
+
+    # Logos
+    "get_logo_gold",
+    "get_logo_noir",
+    "get_logo_blanc",
+
+    "RECAP_TITLE_OFFSET",
+    "BOTTOM_RESERVED_HEIGHT",
+]===== BUILDER =====
+# sale/pdf/facture_A5_portrait/builder.py
+
+from __future__ import annotations
+
+from reportlab.pdfbase.pdfmetrics import stringWidth
+from reportlab.pdfgen import canvas
+
+from .bottom import draw_invoice_bottom
+from .header import draw_client_vendor, draw_header, draw_invoice_info
+from .table import draw_lines_paginated
+from .theme import (BOTTOM_RESERVED_HEIGHT, CONTENT_LEFT, CONTENT_RIGHT, DARK,
+                    PAGE_HEIGHT, PAGE_SIZE, PAGE_WIDTH, RECAP_TITLE_OFFSET,
+                    SECTION_GAP, safe)
+
+# ============================================================
+# 1. FORMAT DE LA FACTURE
+# ============================================================
+
+# Alias conservé pour la compatibilité.
+PAGE = PAGE_SIZE
+
+
+# ============================================================
+# 2. EN-TÊTE DE LA PREMIÈRE PAGE
+# ============================================================
+
+def _draw_first_page_header(
+    c,
+    w,
+    h,
+    data: dict,
+) -> None:
+    """
+    Dessine les informations principales
+    de la première page.
+    """
+
+    draw_header(
+        c,
+        w,
+        h,
+        data,
+    )
+
+    draw_invoice_info(
+        c,
+        w,
+        h,
+        data,
+    )
+
+    draw_client_vendor(
+        c,
+        w,
+        h,
+        data,
+    )
+
+
+# ============================================================
+# 3. EN-TÊTE DE LA PAGE RÉCAPITULATIVE
+# ============================================================
+
+def _draw_recap_header(
+    c,
+    w,
+    h,
+    data: dict,
+    page_number: int,
+) -> None:
+    """
+    Dessine l'en-tête d'une page
+    récapitulative.
+
+    Compatible avec :
+        - facture proforma ;
+        - facture définitive.
+    """
+
+    draw_header(
+        c,
+        w,
+        h,
+        data,
+    )
+
+    title = (
+        safe(data.get("title")).strip()
+        or "FACTURE"
+    )
+
+    invoice_no = safe(
+        data.get("invoice_no")
+    ).strip()
+
+    recap_title = (
+        f"{title} {invoice_no}"
+        f" - RÉCAPITULATIF"
+    ).strip()
+
+    page_label = f"Page {page_number}"
+
+    y = h - RECAP_TITLE_OFFSET
+
+    c.saveState()
+
+    try:
+
+        c.setFillColor(DARK)
+
+        # ====================================================
+        # LARGEUR DISPONIBLE POUR LE TITRE
+        # ====================================================
+
+        page_label_width = stringWidth(
+            page_label,
+            "Helvetica",
+            7.5,
+        )
+
+        available_width = (
+            CONTENT_RIGHT
+            - CONTENT_LEFT
+            - page_label_width
+            - SECTION_GAP
+        )
+
+        font_size = 10
+
+        # Réduire la taille du titre si nécessaire.
+        while (
+            font_size > 7
+            and stringWidth(
+                recap_title,
+                "Helvetica-Bold",
+                font_size,
+            ) > available_width
+        ):
+            font_size -= 0.5
+
+        c.setFont(
+            "Helvetica-Bold",
+            font_size,
+        )
+
+        # Si le titre reste trop long, placer
+        # le numéro de page sur une ligne séparée.
+        if stringWidth(
+            recap_title,
+            "Helvetica-Bold",
+            font_size,
+        ) > available_width:
+
+            full_width = (
+                CONTENT_RIGHT
+                - CONTENT_LEFT
+            )
+
+            # Découpage selon la largeur réelle.
+            current_line = ""
+            title_lines = []
+
+            for character in recap_title:
+
+                candidate = (
+                    current_line + character
+                )
+
+                if stringWidth(
+                    candidate,
+                    "Helvetica-Bold",
+                    font_size,
+                ) <= full_width:
+
+                    current_line = candidate
+
+                else:
+
+                    if current_line:
+                        title_lines.append(
+                            current_line
+                        )
+
+                    current_line = character
+
+            if current_line:
+                title_lines.append(
+                    current_line
+                )
+
+            for line in title_lines:
+
+                c.drawString(
+                    CONTENT_LEFT,
+                    y,
+                    line,
+                )
+
+                y -= font_size + 3
+
+        else:
+
+            c.drawString(
+                CONTENT_LEFT,
+                y,
+                recap_title,
+            )
+
+        # ====================================================
+        # NUMÉRO DE PAGE
+        # ====================================================
+
+        c.setFont(
+            "Helvetica",
+            7.5,
+        )
+
+        c.drawRightString(
+            CONTENT_RIGHT,
+            y,
+            page_label,
+        )
+
+    finally:
+
+        c.restoreState()
+
+
+# ============================================================
+# 4. GÉNÉRATEUR PRINCIPAL
+# ============================================================
+
+def build_facture_a5_portrait_pdf(
+    path,
+    data: dict,
+):
+    """
+    Génère une facture Rio-Gold.
+
+    Format :
+        A5 portrait : 148 x 210 mm.
+
+    Compatible avec :
+        - facture proforma ;
+        - facture définitive ;
+        - anciennes factures mixtes ;
+        - plusieurs lignes de bijoux ;
+        - pagination automatique ;
+        - page récapitulative.
+
+    Aucune modification :
+        - des paiements ;
+        - des montants financiers ;
+        - du stock ;
+        - de la base de données.
+    """
+
+    # ========================================================
+    # 1. VALIDATION DES DONNÉES
+    # ========================================================
+
+    if not isinstance(data, dict):
+
+        raise ValueError(
+            "Les données de la facture "
+            "doivent être un dictionnaire."
+        )
+
+    # ========================================================
+    # 2. DIMENSIONS CENTRALISÉES
+    # ========================================================
+
+    w = PAGE_WIDTH
+    h = PAGE_HEIGHT
+
+    # ========================================================
+    # 3. CRÉATION DU DOCUMENT
+    # ========================================================
+
+    c = canvas.Canvas(
+        path,
+        pagesize=PAGE_SIZE,
+    )
+
+    # ========================================================
+    # 4. PREMIÈRE PAGE
+    # ========================================================
+
+    _draw_first_page_header(
+        c,
+        w,
+        h,
+        data,
+    )
+
+    # ========================================================
+    # 5. TABLEAU DES LIGNES
+    # ========================================================
+
+    yrow, page_number = draw_lines_paginated(
+        c,
+        w,
+        h,
+        data,
+    )
+
+    # ========================================================
+    # 6. VÉRIFICATION DE L'ESPACE DISPONIBLE
+    # ========================================================
+
+    minimum_y = (
+        BOTTOM_RESERVED_HEIGHT
+        + SECTION_GAP
+    )
+
+    if yrow < minimum_y:
+
+        c.showPage()
+
+        page_number += 1
+
+        _draw_recap_header(
+            c,
+            w,
+            h,
+            data,
+            page_number,
+        )
+
+    # ========================================================
+    # 7. BAS DE FACTURE
+    # ========================================================
+
+    draw_invoice_bottom(
+        c,
+        w,
+        data,
+    )
+
+    # ========================================================
+    # 8. FINALISATION DU PDF
+    # ========================================================
+
+    c.showPage()
+
+    c.save()
+
+    return path===== SERVICE QR OFFICIEL =====
+# sale/services/facture_qr_service.py
+
+from __future__ import annotations
+
+import json
+import re
+from io import BytesIO
+
+import qrcode
+from django.core.exceptions import ValidationError
+from django.core.files.base import ContentFile
+from django.db import transaction
+from django.utils import timezone
+
+from sale.models import Facture
+from sale.services.facture_hash_service import verify_facture_hash
+
+# ============================================================
+# 1. URL DU QR CODE
+# ============================================================
+
+def _facture_qr_url(facture) -> str | None:
+    """
+    Retourne l'URL du QR code si disponible.
+
+    Retourne None si le stockage ne fournit
+    pas d'URL accessible.
+    """
+
+    if not facture.qr_code_image:
+        return None
+
+    try:
+        return facture.qr_code_image.url
+
+    except (
+        ValueError,
+        NotImplementedError,
+        OSError,
+    ):
+        return None
+
+# ============================================================
+# 2. VALIDATION DE LA FACTURE
+# ============================================================
+
+def _valider_facture_pour_qr(
+    facture: Facture,
+) -> None:
+    """
+    Vérifie les conditions de génération
+    du QR code officiel Rio-Gold.
+
+    Aucune modification de la base de données.
+    """
+
+    # ========================================================
+    # 1. TYPE DE FACTURE
+    # ========================================================
+
+    if facture.type_facture != Facture.TYPE_FACTURE:
+        raise ValidationError({
+            "type_facture": (
+                "Le QR code officiel nécessite "
+                "une facture définitive."
+            )
+        })
+
+    # ========================================================
+    # 2. PAIEMENT INTÉGRAL
+    # ========================================================
+
+    if (
+        facture.status != Facture.STAT_PAYE
+        or not facture.est_reglee()
+    ):
+        raise ValidationError({
+            "facture": (
+                "Le QR code officiel nécessite "
+                "une facture intégralement payée."
+            )
+        })
+
+    # ========================================================
+    # 3. CONSOMMATION DU STOCK
+    # ========================================================
+
+    if not facture.stock_consumed:
+        raise ValidationError({
+            "stock": (
+                "Le stock doit être consommé "
+                "avant la génération du QR code."
+            )
+        })
+
+    # ========================================================
+    # 4. BIJOUTERIE
+    # ========================================================
+
+    if not facture.bijouterie_id:
+        raise ValidationError({
+            "bijouterie": (
+                "La bijouterie de la facture "
+                "est obligatoire."
+            )
+        })
+
+    # ========================================================
+    # 5. DATE DE CRÉATION
+    # ========================================================
+
+    if not facture.date_creation:
+        raise ValidationError({
+            "date_creation": (
+                "La date de création est obligatoire."
+            )
+        })
+
+    # ========================================================
+    # 6. NUMÉRO DE FACTURE
+    # ========================================================
+
+    if not facture.numero_facture:
+        raise ValidationError({
+            "numero_facture": (
+                "Le numéro de facture est obligatoire."
+            )
+        })
+
+    # ========================================================
+    # 7. EXISTENCE DE LA SIGNATURE
+    # ========================================================
+
+    if not facture.integrity_hash:
+        raise ValidationError({
+            "integrity_hash": (
+                "La signature HMAC-SHA256 doit être "
+                "générée avant le QR code."
+            )
+        })
+
+    # ========================================================
+    # 8. DATE DE SIGNATURE
+    # ========================================================
+
+    if not facture.signed_at:
+        raise ValidationError({
+            "signed_at": (
+                "La date de signature est obligatoire."
+            )
+        })
+
+    # ========================================================
+    # 9. INTÉGRITÉ DE LA SIGNATURE
+    # ========================================================
+
+    if not verify_facture_hash(facture):
+        raise ValidationError({
+            "integrity_hash": (
+                "La signature de la facture est invalide. "
+                "Génération du QR code refusée."
+            )
+        })
+
+
+# ============================================================
+# 3. CONSTRUCTION DU CONTENU QR
+# ============================================================
+
+def _construire_payload_qr(
+    facture: Facture,
+) -> dict:
+    """
+    Construit le contenu JSON du QR code.
+
+    Le QR contient :
+        - numéro de facture ;
+        - date de création ;
+        - NINEA de la bijouterie ;
+        - montant TTC ;
+        - signature HMAC-SHA256.
+
+    La clé secrète n'est jamais incluse.
+    """
+
+    date_creation = facture.date_creation
+
+    if timezone.is_aware(date_creation):
+        date_creation = timezone.localtime(
+            date_creation
+        )
+
+    return {
+        "invoice": str(
+            facture.numero_facture
+        ),
+
+        "date": date_creation.strftime(
+            "%Y-%m-%d"
+        ),
+
+        "ninea": str(
+            getattr(
+                facture.bijouterie,
+                "ninea",
+                "",
+            ) or ""
+        ),
+
+        "ttc": str(
+            facture.montant_total
+        ),
+
+        "hash": str(
+            facture.integrity_hash
+        ),
+    }
+
+
+# ============================================================
+# 4. GÉNÉRATION PNG
+# ============================================================
+
+def _generer_png_qr(
+    qr_content: str,
+) -> bytes:
+    """
+    Génère un QR code PNG.
+
+    Retourne le contenu binaire PNG.
+    """
+
+    qr = qrcode.QRCode(
+        version=None,
+        error_correction=(
+            qrcode.constants.ERROR_CORRECT_M
+        ),
+        box_size=8,
+        border=4,
+    )
+
+    qr.add_data(qr_content)
+
+    qr.make(
+        fit=True
+    )
+
+    image = qr.make_image(
+        fill_color="black",
+        back_color="white",
+    )
+
+    buffer = BytesIO()
+
+    try:
+        image.save(
+            buffer,
+            format="PNG",
+        )
+
+        png_content = buffer.getvalue()
+
+    finally:
+        buffer.close()
+
+    if not png_content.startswith(
+        b"\x89PNG\r\n\x1a\n"
+    ):
+        raise ValidationError({
+            "qr_code_image": (
+                "La génération du QR code a échoué."
+            )
+        })
+
+    return png_content
+
+
+# ============================================================
+# 5. NOM DU FICHIER
+# ============================================================
+
+def _nom_fichier_qr(
+    facture: Facture,
+) -> str:
+    """
+    Génère un nom de fichier sécurisé.
+    """
+
+    numero = str(
+        facture.numero_facture
+        or facture.pk
+    )
+
+    numero_securise = re.sub(
+        r"[^A-Za-z0-9_-]",
+        "_",
+        numero,
+    )
+
+    numero_securise = (
+        numero_securise[:100]
+        or str(facture.pk)
+    )
+
+    return (
+        f"qr_{numero_securise}_{facture.pk}.png"
+    )
+
+# ============================================================
+# 6. SERVICE PRINCIPAL
+# ============================================================
+
+@transaction.atomic
+def generate_facture_qr(
+    facture: Facture,
+) -> str | None:
+    """
+    Génère le QR code officiel d'une facture.
+
+    Conditions :
+        - facture enregistrée ;
+        - facture intégralement payée ;
+        - stock consommé ;
+        - facture définitive ;
+        - signature HMAC-SHA256 valide ;
+        - bijouterie obligatoire.
+
+    Règles :
+        - un seul QR code par facture ;
+        - aucun remplacement automatique ;
+        - aucune modification du stock ;
+        - aucune modification des paiements ;
+        - aucune nouvelle génération sur une
+          facture verrouillée.
+
+    Retour :
+        URL du QR code ou None.
+    """
+
+    # ========================================================
+    # 1. VALIDATION DE L'IDENTIFIANT
+    # ========================================================
+
+    if (
+        facture is None
+        or getattr(facture, "pk", None) is None
+    ):
+        raise ValidationError({
+            "facture": (
+                "Une facture enregistrée "
+                "est obligatoire."
+            )
+        })
+
+    # ========================================================
+    # 2. VERROUILLAGE SQL
+    # ========================================================
+
+    try:
+        facture = (
+            Facture.objects
+            .select_for_update()
+            .get(pk=facture.pk)
+        )
+
+    except Facture.DoesNotExist as exc:
+        raise ValidationError({
+            "facture": "Facture introuvable."
+        }) from exc
+
+    # ========================================================
+    # 3. VALIDATION DE LA FACTURE
+    # ========================================================
+
+    _valider_facture_pour_qr(facture)
+
+    # ========================================================
+    # 4. QR CODE DÉJÀ EXISTANT
+    # ========================================================
+
+    if facture.qr_code_image:
+        return _facture_qr_url(facture)
+
+    # ========================================================
+    # 5. PROTECTION DU VERROUILLAGE
+    # ========================================================
+
+    if facture.is_locked:
+        raise ValidationError({
+            "facture": (
+                "Une facture verrouillée ne peut pas "
+                "recevoir un nouveau QR code."
+            )
+        })
+
+    # ========================================================
+    # 6. DONNÉES DU QR CODE
+    # ========================================================
+
+    payload = _construire_payload_qr(
+        facture
+    )
+
+    qr_content = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+    # ========================================================
+    # 7. GÉNÉRATION DE L'IMAGE PNG
+    # ========================================================
+
+    png_content = _generer_png_qr(
+        qr_content
+    )
+
+    # ========================================================
+    # 8. NOM DU FICHIER
+    # ========================================================
+
+    filename = _nom_fichier_qr(
+        facture
+    )
+
+    # ========================================================
+    # 9. ENREGISTREMENT
+    # ========================================================
+
+    facture.qr_code_image.save(
+        filename,
+        ContentFile(png_content),
+        save=False,
+    )
+
+    facture.save(
+        update_fields=[
+            "qr_code_image",
+        ]
+    )
+
+    # ========================================================
+    # 10. RETOUR
+    # ========================================================
+
+    return _facture_qr_url(
+        facture
+    )
+    
+    
+
+===== UTILISATION DES QR =====
+sale/pdf/facture_A5_portrait/bottom.py:8:from .qr_utils import make_invoice_qr_reader
+sale/pdf/facture_A5_portrait/bottom.py:12:def draw_qr_verification(
+sale/pdf/facture_A5_portrait/bottom.py:28:    qr = make_invoice_qr_reader(
+sale/pdf/facture_A5_portrait/bottom.py:446:    draw_qr_verification(
+sale/pdf/facture_A5_portrait/qr_utils.py:11:def make_invoice_qr_reader(
+sale/services/facture_pdf_data_service.py:396:    Le nouveau générateur utilisera qr_code_bytes.
+sale/services/facture_pdf_data_service.py:1099:        qr_code_bytes = _lire_qr_officiel(
+sale/services/facture_pdf_data_service.py:1226:            "qr_code_bytes": qr_code_bytes,
+sale/services/facture_pdf_data_service.py:1229:            "qr_code_path": _chemin_qr(facture),

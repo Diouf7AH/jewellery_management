@@ -2,65 +2,40 @@
 
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 
-# ============================================================
-# CONSTANTES
-# ============================================================
+from django.core.exceptions import ValidationError
+
+from sale.services.montant_service import dec, money_strict
 
 CENTIME = Decimal("0.01")
 ZERO = Decimal("0.00")
 
 
-# ============================================================
-# VALIDATION DES MONTANTS POUR PDF
-# ============================================================
-
 def validate_pdf_amount(
     value,
-    field_name: str,
+    field_name: str = "montant",
     *,
     allow_negative: bool = False,
+    field: str | None = None,
 ) -> Decimal:
     """
-    Valide un montant destiné à la génération PDF.
+    Validation stricte des montants destinés aux PDF.
 
-    Règles :
-        - valeur obligatoire ;
-        - booléens interdits ;
-        - conversion Decimal ;
-        - NaN et Infinity interdits ;
-        - deux décimales maximum ;
-        - aucun arrondi silencieux ;
-        - montant négatif interdit par défaut ;
-        - montant négatif autorisé si allow_negative=True.
+    Réutilise le service financier central.
 
-    Exemples valides :
-        15000
-        "15000"
-        "15000.5"
-        "15000.50"
-        Decimal("15000.50")
+    Conserve la compatibilité avec :
+        - field_name ;
+        - field ;
+        - allow_negative.
 
-    Exemples invalides :
-        None
-        ""
-        True
-        "abc"
-        "NaN"
-        "Infinity"
-        "15000.555"
+    Retourne un Decimal à deux décimales.
 
-    Retour :
-        Decimal normalisé à deux décimales.
-
-    Exception :
-        ValueError.
+    Exception : ValueError.
     """
 
-    # ========================================================
-    # 1. VALIDATION DU NOM DU CHAMP
-    # ========================================================
+    if field is not None:
+        field_name = field
 
     if (
         not isinstance(field_name, str)
@@ -72,83 +47,39 @@ def validate_pdf_amount(
 
     field_name = field_name.strip()
 
-    # ========================================================
-    # 2. VALIDATION DE LA PRÉSENCE
-    # ========================================================
+    try:
 
-    if (
-        value is None
-        or isinstance(value, bool)
-        or (
+        if not allow_negative:
+            return money_strict(
+                value,
+                field=field_name,
+            )
+
+        if value is None or (
             isinstance(value, str)
             and not value.strip()
+        ):
+            raise ValueError(
+                f"{field_name} : montant obligatoire."
+            )
+
+        montant = dec(
+            value,
+            field=field_name,
         )
-    ):
-        raise ValueError(
-            f"Le montant '{field_name}' "
-            "est manquant ou invalide."
+
+        montant_normalise = money_strict(
+            montant.copy_abs(),
+            field=field_name,
         )
 
-    # ========================================================
-    # 3. CONVERSION EN DECIMAL
-    # ========================================================
+        if montant < ZERO:
+            return montant_normalise.copy_negate()
 
-    try:
-        montant = Decimal(str(value))
+        return montant_normalise
 
-    except (
-        InvalidOperation,
-        ValueError,
-        TypeError,
-    ) as exc:
+    except ValidationError as exc:
         raise ValueError(
-            f"Le montant '{field_name}' est invalide."
+            f"{field_name} : "
+            f"{'; '.join(exc.messages)}"
         ) from exc
-
-    # ========================================================
-    # 4. VÉRIFICATION DU NOMBRE FINI
-    # ========================================================
-
-    if not montant.is_finite():
-        raise ValueError(
-            f"Le montant '{field_name}' doit être fini."
-        )
-
-    # ========================================================
-    # 5. VALIDATION DES MONTANTS NÉGATIFS
-    # ========================================================
-
-    if not allow_negative and montant < ZERO:
-        raise ValueError(
-            f"Le montant '{field_name}' "
-            "ne peut pas être négatif."
-        )
-
-    # ========================================================
-    # 6. VALIDATION DES DÉCIMALES
-    # ========================================================
-
-    try:
-        montant_normalise = montant.quantize(
-            CENTIME
-        )
-
-    except InvalidOperation as exc:
-        raise ValueError(
-            f"Le montant '{field_name}' "
-            "est hors limites."
-        ) from exc
-
-    if montant != montant_normalise:
-        raise ValueError(
-            f"Le montant '{field_name}' "
-            "ne peut pas dépasser deux décimales."
-        )
-
-    # ========================================================
-    # 7. RETOUR
-    # ========================================================
-
-    return montant_normalise
-
-

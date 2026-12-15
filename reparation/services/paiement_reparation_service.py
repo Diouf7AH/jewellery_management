@@ -1,18 +1,25 @@
 # reparation/services/paiement_reparation_service.py
 
 """
-Encaissement des réparations Rio-Gold.
+Encaissement des nettoyages et réparations Rio-Gold.
 
-Règles :
+Règles métier :
+- Prise en charge du nettoyage et de la réparation.
 - Aucun lien avec Vente, VenteAutre ou Facture.
 - Paiement intégral uniquement.
 - Exactement un mode de paiement.
-- Réparation obligatoirement PRET.
-- Total des bijoux vérifié avant encaissement.
+- Prestation obligatoirement au statut EN_COURS.
+- Total des lignes vérifié avant encaissement.
+- Client enregistré à la réception conservé.
 - Aucun double paiement.
 - Compte dépôt débité atomiquement.
 - Rejeu idempotent par le même utilisateur.
-- Restitution effectuée séparément.
+- Passage automatique au statut PRET_PAYE.
+- Paiement et changement de statut atomiques.
+- Reçu de paiement disponible après encaissement intégral.
+
+Aucun changement manuel de statut.
+Aucune opération indépendante de restitution.
 """
 
 from __future__ import annotations
@@ -24,7 +31,7 @@ import uuid
 from django.core.exceptions import ValidationError
 from django.db import transaction
 
-from compte_depot.models import CompteDepot
+from compte_depot.models import CompteDepot, CompteDepotTransaction
 from compte_depot.services.depot_retrait_services import effectuer_retrait
 from reparation.models import PaiementReparation, Reparation
 from reparation.services.reparation_service import (
@@ -63,10 +70,6 @@ def _cle_uuid(value):
             )
         }) from exc
 
-
-# ============================================================
-# PRÉPARATION DE LA LIGNE DE PAIEMENT
-# ============================================================
 
 # ============================================================
 # PRÉPARATION DE LA LIGNE DE PAIEMENT
@@ -300,9 +303,248 @@ def _empreinte(
 
 
 # ============================================================
-# ENCAISSEMENT INTÉGRAL D'UNE RÉPARATION
+# VÉRIFICATION DU PAIEMENT INTÉGRAL
 # ============================================================
 
+def verifier_paiement_integral_reparation(
+    *,
+    reparation,
+):
+    """
+    Vérifie le paiement complet du dossier.
+
+    À appeler dans transaction.atomic()
+    après verrouillage de la réparation.
+
+    Retourne le paiement vérifié.
+    """
+
+    # ========================================================
+    # 1. RÉCUPÉRER ET VERROUILLER LE PAIEMENT
+    # ========================================================
+
+    try:
+
+        paiement = (
+            PaiementReparation.objects
+            .select_for_update()
+            .get(
+                reparation_id=reparation.pk,
+            )
+        )
+
+    except PaiementReparation.DoesNotExist as exc:
+
+        raise ValidationError({
+            "paiement": (
+                "Cette réparation n'est pas encore payée."
+            )
+        }) from exc
+
+    # ========================================================
+    # 2. VÉRIFIER LE MONTANT DU DOSSIER
+    # ========================================================
+
+    prix = money_strict(
+        reparation.prix_convenu,
+        field="prix_convenu",
+    )
+
+    montant = money_strict(
+        paiement.montant_paye,
+        field="montant_paye",
+    )
+
+    if prix <= 0 or montant != prix:
+
+        raise ValidationError({
+            "paiement": (
+                "Le paiement intégral de la réparation "
+                "n'est pas confirmé."
+            )
+        })
+
+    # ========================================================
+    # 3. VÉRIFIER LE MODE DE PAIEMENT
+    # ========================================================
+
+    mode = paiement.mode_paiement
+
+    est_depot = mode.code == "depot"
+
+    if bool(mode.est_mode_depot) != est_depot:
+
+        raise ValidationError({
+            "paiement": (
+                "Configuration incohérente "
+                "du mode de paiement dépôt."
+            )
+        })
+
+    # ========================================================
+    # 4. PAIEMENT PAR COMPTE DÉPÔT
+    # ========================================================
+
+    if est_depot:
+
+        # ----------------------------------------------------
+        # 4.1 Vérifier les relations
+        # ----------------------------------------------------
+
+        if (
+            not paiement.compte_depot_id
+            or not paiement.transaction_depot_id
+        ):
+
+            raise ValidationError({
+                "paiement": (
+                    "Le retrait du compte dépôt "
+                    "n'est pas enregistré."
+                )
+            })
+
+        compte = paiement.compte_depot
+
+        retrait = paiement.transaction_depot
+
+        # ----------------------------------------------------
+        # 4.2 Vérifier le propriétaire du compte
+        # ----------------------------------------------------
+
+        if compte.client_id != reparation.client_id:
+
+            raise ValidationError({
+                "paiement": (
+                    "Le compte dépôt ne correspond pas "
+                    "au client de la réparation."
+                )
+            })
+
+        # ----------------------------------------------------
+        # 4.3 Vérifier la bijouterie du compte
+        # ----------------------------------------------------
+
+        if (
+            compte.client.bijouterie_id
+            != reparation.bijouterie_id
+        ):
+
+            raise ValidationError({
+                "paiement": (
+                    "Le compte dépôt appartient "
+                    "à une autre bijouterie."
+                )
+            })
+
+        # ----------------------------------------------------
+        # 4.4 Vérifier le compte de la transaction
+        # ----------------------------------------------------
+
+        if retrait.compte_id != compte.pk:
+
+            raise ValidationError({
+                "paiement": (
+                    "La transaction ne correspond pas "
+                    "au compte dépôt."
+                )
+            })
+
+        # ----------------------------------------------------
+        # 4.5 Vérifier le type de transaction
+        # ----------------------------------------------------
+
+        if (
+            retrait.type_transaction
+            != CompteDepotTransaction.TYPE_RETRAIT
+        ):
+
+            raise ValidationError({
+                "paiement": (
+                    "La transaction doit être un retrait."
+                )
+            })
+
+        # ----------------------------------------------------
+        # 4.6 Vérifier le statut du retrait
+        # ----------------------------------------------------
+
+        if (
+            retrait.statut
+            != CompteDepotTransaction.STAT_TERMINE
+        ):
+
+            raise ValidationError({
+                "paiement": (
+                    "Le retrait du compte dépôt "
+                    "n'est pas terminé."
+                )
+            })
+
+        # ----------------------------------------------------
+        # 4.7 Vérifier le montant retiré
+        # ----------------------------------------------------
+
+        montant_retrait = money_strict(
+            retrait.montant,
+            field="montant_retrait",
+        )
+
+        if montant_retrait != montant:
+
+            raise ValidationError({
+                "paiement": (
+                    "Le montant retiré ne correspond pas "
+                    "au paiement de la réparation."
+                )
+            })
+
+        # ----------------------------------------------------
+        # 4.8 Vérifier les soldes historiques
+        # ----------------------------------------------------
+
+        solde_avant = money_strict(
+            retrait.solde_avant,
+            field="solde_avant",
+        )
+
+        solde_apres = money_strict(
+            retrait.solde_apres,
+            field="solde_apres",
+        )
+
+        if (
+            solde_avant - montant_retrait
+            != solde_apres
+        ):
+
+            raise ValidationError({
+                "paiement": (
+                    "Les soldes historiques du retrait "
+                    "sont incohérents."
+                )
+            })
+
+    # ========================================================
+    # 5. AUTRES MODES DE PAIEMENT
+    # ========================================================
+
+    elif (
+        paiement.compte_depot_id
+        or paiement.transaction_depot_id
+    ):
+
+        raise ValidationError({
+            "paiement": (
+                "Un compte dépôt ne peut pas être lié "
+                "à un autre mode de paiement."
+            )
+        })
+
+    return paiement
+
+# ============================================================
+# ENCAISSEMENT INTÉGRAL D'UNE RÉPARATION
+# ============================================================
 @transaction.atomic
 def payer_reparation(
     *,
@@ -313,7 +555,8 @@ def payer_reparation(
     idempotency_key,
 ):
     """
-    Encaisse intégralement une réparation.
+    Encaisse intégralement une prestation
+    de nettoyage ou de réparation.
 
     Permissions :
     - Administrateur : toutes les bijouteries.
@@ -321,21 +564,25 @@ def payer_reparation(
     - Caissier : sa bijouterie.
 
     Règles métier :
-    - Réparation au statut PRET.
+    - Prestation obligatoirement au statut EN_COURS.
     - Un seul mode de paiement.
     - Paiement intégral obligatoire.
     - Aucun paiement en double.
     - Idempotence de l'encaissement.
     - Retrait atomique en cas de paiement par compte dépôt.
+    - Passage automatique au statut PRET_PAYE.
     - Aucun objet Vente, VenteAutre ou Facture créé.
 
-    Retourne un dictionnaire JSON-compatible.
+    Le paiement et le changement de statut sont
+    réalisés dans une seule transaction atomique.
 
     Une demande identique avec la même clé
     et le même utilisateur retourne la réponse initiale.
 
-    La restitution reste une opération séparée.
-    Aucun ticket final n'est généré ici.
+    Le reçu PDF est disponible après validation
+    du paiement, mais n'est pas généré dans ce service.
+
+    Retourne un dictionnaire JSON-compatible.
     """
 
     # ========================================================
@@ -372,7 +619,7 @@ def payer_reparation(
             )
         }) from exc
 
-    # ========================================================
+        # ========================================================
     # 3. VÉRIFIER LES PERMISSIONS
     # ========================================================
 
@@ -380,6 +627,24 @@ def payer_reparation(
         user=user,
         reparation=reparation,
         roles_autorises=ROLES_PAIEMENT,
+    )
+
+    # ========================================================
+    # VÉRIFIER LE TYPE DE PRESTATION
+    # ========================================================
+
+    if (
+        reparation.type_prestation
+        not in Reparation.TypePrestation.values
+    ):
+        raise ValidationError({
+            "type_prestation": (
+                "Type de prestation invalide."
+            )
+        })
+
+    libelle_prestation = (
+        reparation.get_type_prestation_display()
     )
 
     # ========================================================
@@ -408,20 +673,18 @@ def payer_reparation(
     )
 
     if prix <= 0:
-
         raise ValidationError({
             "prix_convenu": (
-                "Le montant de la réparation "
+                "Le montant de la prestation "
                 "doit être strictement positif."
             )
         })
 
     if montant != prix:
-
         raise ValidationError({
             "montant_paye": (
                 "Le paiement doit couvrir exactement "
-                "le montant total de la réparation."
+                "le montant total de la prestation."
             )
         })
 
@@ -490,20 +753,20 @@ def payer_reparation(
 
         raise ValidationError({
             "paiement": (
-                "Cette réparation est déjà payée."
+                "Cette prestation est déjà payée."
             )
         })
 
-    # ========================================================
-    # 9. VÉRIFIER LE STATUT DE LA RÉPARATION
+        # ========================================================
+    # 9. VÉRIFIER LE STATUT DE LA PRESTATION
     # ========================================================
 
-    if reparation.statut != Reparation.Statut.PRET:
+    if reparation.statut != Reparation.Statut.EN_COURS:
 
         raise ValidationError({
             "statut": (
-                "La réparation doit être prête "
-                "avant le paiement."
+                "Seule une prestation en cours "
+                "peut être payée."
             )
         })
 
@@ -584,7 +847,7 @@ def payer_reparation(
             ),
 
             commentaire=(
-                f"Paiement réparation "
+                f"Paiement {libelle_prestation.lower()} "
                 f"{reparation.numero_reparation}"
             ),
         )
@@ -610,7 +873,7 @@ def payer_reparation(
             )
         })
 
-    # ========================================================
+        # ========================================================
     # 13. ENREGISTRER LE PAIEMENT
     # ========================================================
 
@@ -637,7 +900,21 @@ def payer_reparation(
     paiement.save()
 
     # ========================================================
-    # 14. PRÉPARER LA RÉPONSE
+    # 14. VÉRIFIER LE PAIEMENT ET FINALISER LE DOSSIER
+    # ========================================================
+
+    verifier_paiement_integral_reparation(
+        reparation=reparation,
+    )
+
+    reparation.statut = Reparation.Statut.PRET_PAYE
+
+    reparation.save(
+        update_fields=["statut"]
+    )
+
+    # ========================================================
+    # 15. PRÉPARER LA RÉPONSE
     # ========================================================
 
     resultat = {
@@ -653,6 +930,8 @@ def payer_reparation(
             reparation.uuid
         ),
 
+        "type_prestation": reparation.type_prestation,
+
         "montant_paiement": str(
             montant
         ),
@@ -663,11 +942,9 @@ def payer_reparation(
 
         "reste_a_payer": "0.00",
 
-        "statut_reparation": (
-            reparation.statut
-        ),
+        "statut": reparation.statut,
 
-        "restitution_effectuee": False,
+        "recu_paiement_disponible": True,
 
         "transaction_depot_id": (
             retrait.pk
@@ -677,7 +954,7 @@ def payer_reparation(
     }
 
     # ========================================================
-    # 15. SAUVEGARDER LA RÉPONSE IDEMPOTENTE
+    # 16. SAUVEGARDER LA RÉPONSE IDEMPOTENTE
     # ========================================================
 
     paiement.response_snapshot = resultat
@@ -689,11 +966,10 @@ def payer_reparation(
     )
 
     # ========================================================
-    # 16. RETOURNER LE RÉSULTAT
+    # 17. RETOURNER LE RÉSULTAT
     # ========================================================
 
     return dict(resultat)
-
 
 
 

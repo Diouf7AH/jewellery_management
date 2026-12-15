@@ -1,43 +1,51 @@
 # sale/pdf/facture_A5_portrait/bottom.py
-
 from __future__ import annotations
 
 from reportlab.lib.units import mm
+from reportlab.pdfbase.pdfmetrics import stringWidth
 
-from .helpers import dec, discount_total, truncate
+from sale.services.pdf_amount_validation import validate_pdf_amount
+
+from .helpers import dec, discount_total
 from .qr_utils import make_invoice_qr_reader
-from .theme import DARK, GOLD, LINE, MUTED, WHITE, money_fcfa, safe
+from .theme import (CONTENT_LEFT, DARK, GOLD, LINE, MARGIN_RIGHT, MUTED,
+                    QR_SIZE, WHITE, money_fcfa, safe)
 
 
-def draw_qr_verification(
-    c,
-    data,
-):
-    x = 7 * mm
-    y = 47 * mm
+def draw_qr_verification(c, data) -> None:
+    """
+    Insère le QR officiel en conservant
+    la présentation originale de la facture A5.
+
+    Aucun nouveau QR n'est généré.
+    """
+
+    # ========================================================
+    # 1. RECUPERATION DU QR OFFICIEL
+    # ========================================================
+
+    qr = make_invoice_qr_reader(
+        data.get("qr_code_bytes")
+    )
 
     numero = safe(
         data.get("invoice_no")
-    )
+    ).strip()
 
     if not numero:
-        return
+        raise ValueError(
+            "Le numéro de facture est obligatoire."
+        )
 
-    qr_size = 25 * mm
+    # ========================================================
+    # 2. POSITION ET DIMENSIONS ORIGINALES
+    # ========================================================
 
-    qr = make_invoice_qr_reader(
-        numero
-    )
+    x = CONTENT_LEFT
 
-    c.drawImage(
-        qr,
-        x,
-        y,
-        width=qr_size,
-        height=qr_size,
-        preserveAspectRatio=True,
-        mask="auto",
-    )
+    y = 47 * mm
+
+    qr_size = QR_SIZE
 
     text_x = (
         x
@@ -45,84 +53,229 @@ def draw_qr_verification(
         + 4 * mm
     )
 
-    c.setFillColor(
-        DARK
-    )
+    # Limite avant le tableau des totaux.
+    text_right = 81 * mm - 3 * mm
 
-    c.setFont(
-        "Helvetica",
-        6.8,
-    )
+    available_width = text_right - text_x
 
-    c.drawString(
-        text_x,
-        y + 19 * mm,
-        "Scannez ce QR code",
-    )
+    # ========================================================
+    # 3. DESSIN DU QR OFFICIEL
+    # ========================================================
 
-    c.drawString(
-        text_x,
-        y + 15 * mm,
-        "pour vérifier l'authenticité",
-    )
+    c.saveState()
 
-    c.drawString(
-        text_x,
-        y + 11 * mm,
-        "de cette facture.",
-    )
+    try:
 
-    c.setFont(
-        "Helvetica-Bold",
-        6.8,
-    )
+        c.drawImage(
+            qr,
+            x,
+            y,
+            width=qr_size,
+            height=qr_size,
+            preserveAspectRatio=True,
+            mask="auto",
+        )
 
-    c.drawString(
-        text_x,
-        y + 5 * mm,
-        truncate(
-            f"N° {numero}",
-            25,
-        ),
-    )
+        # ====================================================
+        # 4. TEXTE D'ACCOMPAGNEMENT
+        # ====================================================
 
+        c.setFillColor(DARK)
 
-def draw_totals(
-    c,
-    w,
-    data,
-):
+        lignes = [
+            "Scannez ce QR code",
+            "pour consulter les données",
+            "de cette facture.",
+        ]
+
+        font_size = 6.8
+
+        while (
+            font_size > 6
+            and any(
+                stringWidth(
+                    ligne,
+                    "Helvetica",
+                    font_size,
+                ) > available_width
+                for ligne in lignes
+            )
+        ):
+            font_size = max(
+                6,
+                font_size - 0.2,
+            )
+
+        if any(
+            stringWidth(
+                ligne,
+                "Helvetica",
+                font_size,
+            ) > available_width
+            for ligne in lignes
+        ):
+            raise ValueError(
+                "Le texte du QR dépasse "
+                "la largeur disponible."
+            )
+
+        c.setFont(
+            "Helvetica",
+            font_size,
+        )
+
+        for index, ligne in enumerate(lignes):
+
+            c.drawString(
+                text_x,
+                y + (19 - index * 4) * mm,
+                ligne,
+            )
+
+        # ====================================================
+        # 5. NUMERO DE FACTURE
+        # ====================================================
+
+        numero_txt = f"N° {numero}"
+
+        font_size = 6.8
+
+        while (
+            font_size > 6
+            and stringWidth(
+                numero_txt,
+                "Helvetica-Bold",
+                font_size,
+            ) > available_width
+        ):
+            font_size = max(
+                6,
+                font_size - 0.2,
+            )
+
+        # Le numéro complet reste disponible
+        # dans l'en-tête et dans le QR officiel.
+
+        if stringWidth(
+            numero_txt,
+            "Helvetica-Bold",
+            font_size,
+        ) > available_width:
+
+            while (
+                numero_txt
+                and stringWidth(
+                    numero_txt + "...",
+                    "Helvetica-Bold",
+                    font_size,
+                ) > available_width
+            ):
+                numero_txt = numero_txt[:-1]
+
+            numero_txt += "..."
+
+        c.setFont(
+            "Helvetica-Bold",
+            font_size,
+        )
+
+        c.drawString(
+            text_x,
+            y + 5 * mm,
+            numero_txt,
+        )
+
+    finally:
+
+        c.restoreState()
+
+def draw_totals(c, w, data):
+    """
+    Dessine le récapitulatif financier de la facture.
+
+    Conservation du design original RIO-GOLD.
+
+    Les montants proviennent exclusivement du
+    service facture_pdf_data_service.py.
+    """
+
+    # ========================================================
+    # 1. POSITION ET DIMENSIONS
+    # ========================================================
+
     box_x = 81 * mm
     box_y = 48 * mm
 
-    box_w = (
-        w
-        - box_x
-        - 7 * mm
-    )
+    box_w = w - box_x - MARGIN_RIGHT
 
     row_h = 8 * mm
 
-    total_ht = dec(
-        data.get(
-            "total_ht"
-        )
+    padding = 2 * mm
+
+    # ========================================================
+    # 2. VALIDATION DES MONTANTS
+    # ========================================================
+
+    total_brut_ht = validate_pdf_amount(
+        data.get("total_brut_ht"),
+        "total_brut_ht",
     )
 
-    remise = discount_total(
-        data
+    remise = validate_pdf_amount(
+        data.get("discount_total"),
+        "discount_total",
     )
 
-    total_ttc = dec(
-        data.get(
-            "total_ttc"
-        )
+    total_ht = validate_pdf_amount(
+        data.get("total_ht"),
+        "total_ht",
     )
+
+    taux_tva = validate_pdf_amount(
+        data.get("taux_tva"),
+        "taux_tva",
+    )
+
+    montant_tva = validate_pdf_amount(
+        data.get("montant_tva"),
+        "montant_tva",
+    )
+
+    frais_transaction = validate_pdf_amount(
+        data.get("frais_transaction"),
+        "frais_transaction",
+    )
+
+    total_ttc = validate_pdf_amount(
+        data.get("total_ttc"),
+        "total_ttc",
+    )
+
+    amount_paid = validate_pdf_amount(
+        data.get("amount_paid"),
+        "amount_paid",
+    )
+
+    remaining = validate_pdf_amount(
+        data.get("remaining_amount"),
+        "remaining_amount",
+    )
+
+    appliquer_tva = data.get("appliquer_tva")
+
+    if not isinstance(appliquer_tva, bool):
+        raise ValueError(
+            "Application de la TVA invalide."
+        )
+
+    # ========================================================
+    # 3. CONSTRUCTION DU RECAPITULATIF
+    # ========================================================
 
     rows = [
         (
-            "Total HT",
-            total_ht,
+            "Total brut HT",
+            total_brut_ht,
             False,
         ),
         (
@@ -130,26 +283,53 @@ def draw_totals(
             remise,
             False,
         ),
+    ]
+
+    if appliquer_tva or frais_transaction > 0:
+
+        rows.append(
+            (
+                "Total net HT",
+                total_ht,
+                False,
+            )
+        )
+
+    if appliquer_tva:
+
+        taux_txt = format(
+            taux_tva.normalize(),
+            "f",
+        ).replace(".", ",")
+
+        rows.append(
+            (
+                f"TVA ({taux_txt} %)",
+                montant_tva,
+                False,
+            )
+        )
+
+    if frais_transaction > 0:
+
+        rows.append(
+            (
+                "Frais transaction",
+                frais_transaction,
+                False,
+            )
+        )
+
+    rows.append(
         (
             "Total TTC",
             total_ttc,
             True,
-        ),
-    ]
-
-    amount_paid = dec(
-        data.get(
-            "amount_paid"
-        )
-    )
-
-    remaining = dec(
-        data.get(
-            "remaining_amount"
         )
     )
 
     if amount_paid > 0:
+
         rows.append(
             (
                 "Montant payé",
@@ -159,6 +339,7 @@ def draw_totals(
         )
 
     if remaining > 0:
+
         rows.append(
             (
                 "Reste à payer",
@@ -167,98 +348,155 @@ def draw_totals(
             )
         )
 
-    box_h = (
-        len(rows)
-        * row_h
-    )
+    # ========================================================
+    # 4. DIMENSIONS DU TABLEAU
+    # ========================================================
 
-    c.setStrokeColor(
-        LINE
-    )
+    box_h = len(rows) * row_h
 
-    c.setLineWidth(
-        0.5
-    )
+    # ========================================================
+    # 5. DESSIN DU TABLEAU ORIGINAL
+    # ========================================================
 
-    c.rect(
-        box_x,
-        box_y,
-        box_w,
-        box_h,
-        stroke=1,
-        fill=0,
-    )
+    c.saveState()
 
-    y = (
-        box_y
-        + box_h
-        - row_h
-    )
+    try:
 
-    for (
-        label,
-        amount,
-        highlight,
-    ) in rows:
+        c.setStrokeColor(LINE)
+        c.setLineWidth(0.5)
 
-        if highlight:
-            c.setFillColor(
-                GOLD
+        c.rect(
+            box_x,
+            box_y,
+            box_w,
+            box_h,
+            stroke=1,
+            fill=0,
+        )
+
+        y = box_y + box_h - row_h
+
+        for label, amount, highlight in rows:
+
+            if highlight:
+
+                c.setFillColor(GOLD)
+
+                c.rect(
+                    box_x,
+                    y,
+                    box_w,
+                    row_h,
+                    stroke=0,
+                    fill=1,
+                )
+
+                c.setFillColor(WHITE)
+
+            else:
+
+                c.setFillColor(DARK)
+
+            # ================================================
+            # 6. FORMATAGE DU MONTANT
+            # ================================================
+
+            if amount == amount.to_integral_value():
+
+                montant_txt = (
+                    f"{amount:,.0f}"
+                    .replace(",", " ")
+                    + " FCFA"
+                )
+
+            else:
+
+                montant_txt = (
+                    f"{amount:,.2f}"
+                    .replace(",", " ")
+                    .replace(".", ",")
+                    + " FCFA"
+                )
+
+            # ================================================
+            # 7. PREVENTION DES CHEVAUCHEMENTS
+            # ================================================
+
+            font_name = "Helvetica-Bold"
+
+            font_size = 7.5
+
+            available_width = (
+                box_w
+                - 2 * padding
+                - 2 * mm
             )
 
-            c.rect(
+            while font_size >= 6.0:
+
+                label_width = stringWidth(
+                    label,
+                    font_name,
+                    font_size,
+                )
+
+                amount_width = stringWidth(
+                    montant_txt,
+                    font_name,
+                    font_size,
+                )
+
+                if (
+                    label_width + amount_width
+                    <= available_width
+                ):
+                    break
+
+                font_size -= 0.25
+
+            if font_size < 6.0:
+
+                raise ValueError(
+                    "Le montant ou le libellé dépasse "
+                    "la largeur du récapitulatif."
+                )
+
+            c.setFont(
+                font_name,
+                font_size,
+            )
+
+            c.drawString(
+                box_x + padding,
+                y + 2.7 * mm,
+                label,
+            )
+
+            c.drawRightString(
+                box_x + box_w - padding,
+                y + 2.7 * mm,
+                montant_txt,
+            )
+
+            # ================================================
+            # 8. SEPARATEUR ORIGINAL
+            # ================================================
+
+            c.setStrokeColor(LINE)
+            c.setLineWidth(0.3)
+
+            c.line(
                 box_x,
                 y,
-                box_w,
-                row_h,
-                stroke=0,
-                fill=1,
+                box_x + box_w,
+                y,
             )
 
-            c.setFillColor(
-                WHITE
-            )
+            y -= row_h
 
-        else:
-            c.setFillColor(
-                DARK
-            )
+    finally:
 
-        c.setFont(
-            "Helvetica-Bold",
-            7.5,
-        )
-
-        c.drawString(
-            box_x + 4 * mm,
-            y + 2.7 * mm,
-            label,
-        )
-
-        c.drawRightString(
-            box_x + box_w - 4 * mm,
-            y + 2.7 * mm,
-            money_fcfa(
-                amount
-            ),
-        )
-
-        c.setStrokeColor(
-            LINE
-        )
-
-        c.setLineWidth(
-            0.3
-        )
-
-        c.line(
-            box_x,
-            y,
-            box_x + box_w,
-            y,
-        )
-
-        y -= row_h
+        c.restoreState()
 
 def draw_conditions(c):
     x = 7 * mm

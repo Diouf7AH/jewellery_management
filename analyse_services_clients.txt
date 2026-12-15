@@ -1,0 +1,1472 @@
+===== SALE SERVICE : GESTION CLIENT =====
+# sale/services/sale_service.py
+
+"""
+Services de création des ventes Rio-Gold.
+"""
+
+from __future__ import annotations
+
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Any, Dict
+
+from django.core.exceptions import ValidationError
+from django.db import transaction
+
+from purchase.models import ProduitLine
+from sale.models import (Client, ClientBijouterie, Facture, Vente, VenteAutre,
+                         VenteProduit)
+from sale.services.client_bijouterie_service import verifier_client_associe
+from sale.services.sale_context_service import \
+    resolve_vendor_and_bijouterie_for_sale
+from sale.services.vendor_stock_service import ensure_vendor_stock_available
+from store.models import MarquePurete
+from vendor.services.qr_scan_service import decode_etiquette_qr
+
+ZERO = Decimal("0.00")
+TWOPLACES = Decimal("0.01")
+
+POURCENTAGES_OCCASION = {
+    Decimal(str(x))
+    for x in (5, 10, 15, 20, 25, 30)
+}
+
+
+# ============================================================
+# 1. CONVERSION DÉCIMALE
+# ============================================================
+
+def sale_decimal(
+    value,
+    *,
+    field="montant",
+    default=ZERO,
+) -> Decimal:
+
+    if value is None:
+        return default
+
+    if isinstance(value, str) and not value.strip():
+        return default
+
+    if isinstance(value, bool):
+        raise ValidationError({
+            field: "Valeur décimale invalide."
+        })
+
+    try:
+        result = Decimal(str(value))
+
+    except (
+        InvalidOperation,
+        TypeError,
+        ValueError,
+    ) as exc:
+        raise ValidationError({
+            field: "Valeur décimale invalide."
+        }) from exc
+
+    if not result.is_finite():
+        raise ValidationError({
+            field: "La valeur doit être un nombre fini."
+        })
+
+    return result
+
+
+# ============================================================
+# 2. ENTIER STRICTEMENT POSITIF
+# ============================================================
+
+def sale_positive_int(
+    value,
+    *,
+    field="quantite",
+) -> int:
+
+    if isinstance(value, bool):
+        raise ValidationError({
+            field: "Un entier positif est attendu."
+        })
+
+    if isinstance(value, int):
+        result = value
+
+    elif (
+        isinstance(value, str)
+        and value.strip().isascii()
+        and value.strip().isdecimal()
+    ):
+        result = int(value.strip())
+
+    else:
+        raise ValidationError({
+            field: "Un entier positif est attendu."
+        })
+
+    if result <= 0:
+        raise ValidationError({
+            field: "La quantité doit être supérieure à zéro."
+        })
+
+        "montant_tva": montant_tva,
+        "montant_total": money(
+            montant_ht + montant_tva
+        ),
+    }
+
+
+# ============================================================
+# 5. CLIENT AU MOMENT DU PAIEMENT
+# ============================================================
+
+@transaction.atomic
+def upsert_client_for_payment(
+    *,
+    client_data: dict,
+    facture=None,
+    vente=None,
+):
+    """
+    Associe un client à une vente.
+
+    - Ne fusionne jamais automatiquement les clients.
+    - Ne modifie pas une fiche client existante.
+    - Vérifie l'association client/bijouterie.
+    - Verrouille la vente pendant l'opération.
+    """
+
+    if facture is not None:
+
+        if (
+            vente is not None
+            and facture.vente_id != vente.pk
+        ):
+            raise ValidationError({
+                "vente": (
+                    "La vente ne correspond pas "
+                    "à la facture."
+                )
+            })
+
+        vente = facture.vente
+
+    if vente is None:
+        raise ValidationError({
+            "vente": (
+                "Une vente ou une facture "
+                "est obligatoire."
+            )
+        })
+
+    if not isinstance(client_data, dict):
+        raise ValidationError({
+            "client": "Un objet JSON est attendu."
+        })
+
+    try:
+        vente = (
+            Vente.objects
+            .select_for_update()
+            .select_related(
+                "bijouterie",
+                "client",
+            )
+            .get(pk=vente.pk)
+        )
+
+    except Vente.DoesNotExist as exc:
+        raise ValidationError({
+            "vente": "Vente introuvable."
+        }) from exc
+
+    bijouterie = vente.bijouterie
+    client = vente.client
+
+    nom = str(
+        client_data.get("nom") or ""
+    ).strip()
+
+    prenom = str(
+        client_data.get("prenom") or ""
+    ).strip()
+
+    telephone = str(
+        client_data.get("telephone") or ""
+    ).strip()
+
+    # --------------------------------------------------------
+    # CLIENT DÉJÀ ASSOCIÉ À LA VENTE
+    # --------------------------------------------------------
+
+    if client is not None:
+
+        verifier_client_associe(
+            client=client,
+            bijouterie=bijouterie,
+        )
+
+        if (
+            telephone
+            and Client.objects.filter(
+                telephone=telephone
+            ).exclude(
+                pk=client.pk
+            ).exists()
+        ):
+            raise ValidationError({
+                "telephone": (
+                    "Ce téléphone appartient "
+                    "à un autre client."
+                )
+            })
+
+        return client
+
+    # --------------------------------------------------------
+    # CLIENT EXISTANT
+    # --------------------------------------------------------
+
+    client_id = client_data.get("id")
+
+    if client_id not in (None, ""):
+
+        client_id = sale_positive_int(
+            client_id,
+            field="client.id",
+        )
+
+        client = (
+            Client.objects
+            .filter(pk=client_id)
+            .first()
+        )
+
+        if client is None:
+            raise ValidationError({
+                "client": "Client introuvable."
+            })
+
+        verifier_client_associe(
+            client=client,
+            bijouterie=bijouterie,
+        )
+
+    # --------------------------------------------------------
+    # NOUVEAU CLIENT
+    # --------------------------------------------------------
+
+    else:
+
+        if not nom or not prenom:
+            raise ValidationError({
+                "client": (
+                    "Le nom et le prénom sont "
+                    "obligatoires pour créer "
+                    "une nouvelle fiche client."
+                )
+            })
+
+        if (
+            telephone
+            and Client.objects.filter(
+                telephone=telephone
+            ).exists()
+        ):
+            raise ValidationError({
+                "client": (
+                    "Un client existe déjà avec "
+                    "ce téléphone. Vérifiez son "
+                    "identité et sélectionnez "
+                    "sa fiche."
+                )
+            })
+
+        client = Client.objects.create(
+            nom=nom,
+            prenom=prenom,
+            telephone=telephone or None,
+        )
+
+        ClientBijouterie.objects.get_or_create(
+            client=client,
+            bijouterie=bijouterie,
+        )
+
+    vente.client = client
+
+    vente.full_clean()
+
+    vente.save(
+        update_fields=["client"]
+    )
+
+    return client
+
+
+# ============================================================
+# 6. RECHERCHE PRODUITLINE PAR ID OU QR
+# ============================================================
+
+def resolve_produit_line_for_sale(
+    item,
+    *,
+    index,
+):
+    """
+    Résout une ProduitLine.
+===== ORDER : GESTION CLIENT =====
+from __future__ import annotations
+
+from decimal import Decimal
+
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
+from rest_framework import serializers
+
+from compte_depot.models import CompteDepot, CompteDepotTransaction
+from person.models import Ouvrier
+from sale.models import Client, Facture, ModePaiement
+from store.models import Bijouterie, Categorie, Marque, Modele, Produit, Purete
+from vendor.models import Vendor
+
+from .models import (CommandeClient, CommandeClientHistorique,
+                     CommandeProduitClient)
+from .services.commande_finance_service import (
+    create_facture_acompte_for_commande, register_facture_payment)
+from .services.commande_history_service import add_commande_history
+
+ZERO = Decimal("0.00")
+
+
+def dec(v) -> Decimal:
+    if v in (None, "", "null"):
+        return ZERO
+    try:
+        return Decimal(str(v))
+    except Exception:
+        raise serializers.ValidationError(f"Valeur décimale invalide : {v}")
+
+
+class OuvrierSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = Ouvrier
+        fields = [
+            "id",
+            "nom",
+            "prenom",
+            "telephone",
+            "specialite",
+            "active",
+            "created_at",
+        ]
+        read_only_fields = ["id", "created_at"]
+
+
+class CommandeProduitClientSerializer(serializers.ModelSerializer):
+    produit_id = serializers.PrimaryKeyRelatedField(
+        source="produit",
+        queryset=Produit.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    categorie_id = serializers.PrimaryKeyRelatedField(
+        source="categorie",
+        queryset=Categorie.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    marque_id = serializers.PrimaryKeyRelatedField(
+        source="marque",
+        queryset=Marque.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    modele_id = serializers.PrimaryKeyRelatedField(
+        source="modele",
+        queryset=Modele.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    purete_id = serializers.PrimaryKeyRelatedField(
+        source="purete",
+        queryset=Purete.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+
+    produit_nom = serializers.CharField(source="produit.nom", read_only=True)
+    categorie_nom = serializers.CharField(source="categorie.nom", read_only=True)
+    marque_nom = serializers.CharField(source="marque.nom", read_only=True)
+    modele_nom = serializers.CharField(source="modele.nom", read_only=True)
+    purete_nom = serializers.CharField(source="purete.nom", read_only=True)
+
+    class Meta:
+        model = CommandeProduitClient
+        fields = [
+            "id",
+            "produit_id",
+        queryset=ModePaiement.objects.filter(active=True),
+    )
+    montant_paye = serializers.DecimalField(max_digits=10, decimal_places=2)
+    reference = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    compte_depot_id = serializers.PrimaryKeyRelatedField(
+        source="compte_depot",
+        queryset=CompteDepot.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+    transaction_depot_id = serializers.PrimaryKeyRelatedField(
+        source="transaction_depot",
+        queryset=CompteDepotTransaction.objects.all(),
+        required=False,
+        allow_null=True,
+    )
+
+
+class CreateCommandeClientSerializer(serializers.Serializer):
+    client_id = serializers.IntegerField(required=False)
+    client_nom = serializers.CharField(required=False, allow_blank=True)
+    client_prenom = serializers.CharField(required=False, allow_blank=True)
+    client_telephone = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+
+    bijouterie_id = serializers.PrimaryKeyRelatedField(
+        source="bijouterie",
+        queryset=Bijouterie.objects.all(),
+    )
+    vendor_id = serializers.PrimaryKeyRelatedField(
+        source="vendor",
+        queryset=Vendor.objects.filter(verifie=True),
+    )
+
+    date_debut = serializers.DateField(required=False, allow_null=True)
+    date_fin_prevue = serializers.DateField(required=False, allow_null=True)
+    notes_client = serializers.CharField(required=False, allow_blank=True)
+    notes_internes = serializers.CharField(required=False, allow_blank=True)
+
+    lignes = CommandeProduitClientSerializer(many=True)
+    lignes_paiement_acompte = PaiementLigneInSerializer(many=True)
+
+    def validate(self, attrs):
+        lignes = attrs.get("lignes") or []
+        if not lignes:
+            raise serializers.ValidationError({"lignes": "Au moins une ligne est obligatoire."})
+
+        lignes_paiement = attrs.get("lignes_paiement_acompte") or []
+        if not lignes_paiement:
+            raise serializers.ValidationError({
+                "lignes_paiement_acompte": "Au moins une ligne de paiement est obligatoire."
+            })
+
+        vendor = attrs["vendor"]
+        bijouterie = attrs["bijouterie"]
+        if vendor.bijouterie_id and vendor.bijouterie_id != bijouterie.id:
+            raise serializers.ValidationError({
+                "vendor_id": "Ce vendeur n'appartient pas à cette bijouterie."
+            })
+
+        client_id = attrs.get("client_id")
+        client_nom = (attrs.get("client_nom") or "").strip()
+        client_prenom = (attrs.get("client_prenom") or "").strip()
+
+        if not client_id and (not client_nom or not client_prenom):
+            raise serializers.ValidationError({
+                "client": "client_id ou bien client_nom + client_prenom sont obligatoires."
+            })
+
+        date_debut = attrs.get("date_debut")
+        date_fin_prevue = attrs.get("date_fin_prevue")
+        if date_debut and date_fin_prevue and date_fin_prevue < date_debut:
+            raise serializers.ValidationError({
+                "date_fin_prevue": "La date de fin prévue ne peut pas être antérieure à la date de début."
+            })
+
+        return attrs
+
+    def _resolve_client(self, validated_data):
+        client_id = validated_data.get("client_id")
+        client_nom = (validated_data.get("client_nom") or "").strip()
+        client_prenom = (validated_data.get("client_prenom") or "").strip()
+        client_telephone = (validated_data.get("client_telephone") or "").strip() or None
+
+        if client_id:
+            try:
+                return Client.objects.get(pk=client_id)
+            except Client.DoesNotExist:
+                raise serializers.ValidationError({"client_id": "Client introuvable."})
+
+        if client_telephone:
+            existing = Client.objects.filter(telephone=client_telephone).first()
+            if existing:
+                changed = False
+                if existing.nom != client_nom:
+                    existing.nom = client_nom
+                    changed = True
+                if existing.prenom != client_prenom:
+                    existing.prenom = client_prenom
+                    changed = True
+                if changed:
+                    existing.save()
+                return existing
+
+        existing = Client.objects.filter(
+            nom__iexact=client_nom,
+            prenom__iexact=client_prenom,
+        ).first()
+        if existing:
+            return existing
+
+        return Client.objects.create(
+            nom=client_nom,
+            prenom=client_prenom,
+            telephone=client_telephone,
+        )
+
+    @transaction.atomic
+    def create(self, validated_data):
+        request = self.context["request"]
+        user = request.user
+
+        lignes_data = validated_data.pop("lignes", [])
+        lignes_paiement = validated_data.pop("lignes_paiement_acompte", [])
+        client = self._resolve_client(validated_data)
+
+        # ✅ Création commande
+        commande = CommandeClient.objects.create(
+            client=client,
+            bijouterie=validated_data["bijouterie"],
+            vendor=validated_data["vendor"],
+            date_debut=validated_data.get("date_debut"),
+            date_fin_prevue=validated_data.get("date_fin_prevue"),
+            notes_client=validated_data.get("notes_client", ""),
+            notes_internes=validated_data.get("notes_internes", ""),
+            statut=CommandeClient.STATUT_EN_ATTENTE,
+            created_by=user,
+            updated_by=user,
+        )
+
+        # ✅ Lignes
+        for ligne_data in lignes_data:
+            CommandeProduitClient.objects.create(
+                commande=commande,
+                **ligne_data,
+            )
+
+        commande.recalculate_total(save=True)
+
+        # 💰 TOTAL PAYÉ
+        montant_total_paiement = sum(
+            dec(l["montant_paye"]) for l in lignes_paiement
+===== RACHAT OR : GESTION CLIENT =====
+# stock_matiere_premiere/serializers.py
+
+from decimal import Decimal
+
+from django.db import transaction
+from django.utils import timezone
+from rest_framework import serializers
+
+from purchase.models import Fournisseur
+from sale.models import Client
+from store.models import MATIERE, Purete
+
+from .models import (AchatMatierePremiere, AchatMatierePremiereItem,
+                     MatierePremiereStock, RachatClient, RachatClientItem,
+                     VenteMatierePremiere)
+
+
+def generate_ticket_number(prefix, model_class):
+    today = timezone.localdate()
+    date_part = today.strftime("%Y%m%d")
+    base = f"{prefix}-{date_part}"
+
+    last = (
+        model_class.objects
+        .filter(numero_ticket__startswith=base)
+        .order_by("-id")
+        .first()
+    )
+
+    if not last:
+        next_number = 1
+    else:
+        try:
+            next_number = int(last.numero_ticket.split("-")[-1]) + 1
+        except Exception:
+            next_number = 1
+
+    return f"{base}-{next_number:04d}"
+
+
+# class ClientRachatSerializer(serializers.Serializer):
+#     nom = serializers.CharField(required=True, allow_blank=False)
+#     prenom = serializers.CharField(required=True, allow_blank=False)
+#     telephone = serializers.CharField(required=True, allow_blank=False)
+#     address = serializers.CharField(required=True, allow_blank=False)
+
+
+# class RachatClientItemInputSerializer(serializers.Serializer):
+#     description = serializers.CharField()
+#     matiere = serializers.ChoiceField(choices=MATIERE)
+#     purete = serializers.SlugRelatedField(slug_field="purete",queryset=Purete.objects.all(),)
+#     poids = serializers.DecimalField(max_digits=14,decimal_places=3,min_value=Decimal("0.001"),)
+
+
+
+# class RachatClientCreateSerializer(serializers.Serializer):
+#     # bijouterie_id = serializers.IntegerField(required=False)
+#     bijouterie = serializers.CharField(required=False, allow_blank=True)
+#     client = ClientRachatSerializer()
+#     cni_client = serializers.CharField(
+#         required=False,
+#         allow_blank=True,
+#         allow_null=True
+#     )
+
+
+
+
+class ClientRachatSerializer(serializers.Serializer):
+    nom = serializers.CharField(required=True, allow_blank=False)
+    prenom = serializers.CharField(required=True, allow_blank=False)
+    telephone = serializers.CharField(required=True, allow_blank=False)
+    address = serializers.CharField(required=True, allow_blank=False)
+
+
+class RachatClientItemInputSerializer(serializers.Serializer):
+    description = serializers.CharField()
+    matiere = serializers.ChoiceField(choices=MATIERE)
+    purete = serializers.SlugRelatedField(
+        slug_field="purete",
+        queryset=Purete.objects.all(),
+    )
+    poids = serializers.DecimalField(
+        max_digits=14,
+        decimal_places=3,
+        min_value=Decimal("0.001"),
+    )
+
+
+class RachatClientCreateSerializer(serializers.Serializer):
+    bijouterie = serializers.CharField(required=False, allow_blank=True)
+    client = ClientRachatSerializer()
+    cni_client = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    montant_total = serializers.DecimalField(
+        max_digits=16,
+        decimal_places=2,
+        min_value=Decimal("0.01"),
+    )
+    mode_paiement = serializers.CharField(default="especes")
+    mention = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+    items = RachatClientItemInputSerializer(many=True)
+
+    def validate(self, attrs):
+        if not attrs.get("items"):
+            raise serializers.ValidationError({
+                "items": "Au moins une ligne de rachat est obligatoire."
+            })
+        return attrs
+
+    def _get_or_create_client(self, client_data):
+        telephone = client_data["telephone"]
+        nom = client_data["nom"]
+        prenom = client_data["prenom"]
+        address = client_data["address"]
+
+        client = Client.objects.filter(telephone=telephone).first()
+
+        if client:
+            updated_fields = []
+
+            if not getattr(client, "nom", None):
+                client.nom = nom
+                updated_fields.append("nom")
+
+            if not getattr(client, "prenom", None):
+                client.prenom = prenom
+                updated_fields.append("prenom")
+
+            if hasattr(client, "address") and not getattr(client, "address", None):
+                client.address = address
+                updated_fields.append("address")
+
+            if updated_fields:
+                client.save(update_fields=updated_fields)
+
+            return client
+
+        create_data = {
+            "nom": nom,
+            "prenom": prenom,
+            "telephone": telephone,
+        }
+
+        if hasattr(Client, "address"):
+            create_data["address"] = address
+
+        return Client.objects.create(**create_data)
+
+    @transaction.atomic
+    def create(self, validated_data):
+        bijouterie = self.context["bijouterie"]
+
+        validated_data.pop("bijouterie", None)
+
+        client_data = validated_data.pop("client")
+        items_data = validated_data.pop("items")
+
+        client = self._get_or_create_client(client_data)
+
+        rachat = RachatClient.objects.create(
+            numero_ticket=generate_ticket_number("RCH", RachatClient),
+            client=client,
+            bijouterie=bijouterie,
+            montant_total=validated_data["montant_total"],
+            mode_paiement=validated_data.get("mode_paiement", "especes"),
+            adresse_client=client_data["address"],
+            mention=validated_data.get("mention"),
+            cni_client=validated_data.get("cni_client"),
+            payment_status=RachatClient.PAYMENT_PENDING,
+        )
+
+        for item_data in items_data:
+            RachatClientItem.objects.create(
+                rachat=rachat,
+                description=item_data["description"],
+                matiere=item_data["matiere"],
+                purete=item_data["purete"],
+                poids=item_data["poids"],
+            )
+
+        return rachat
+    
+
+
+class RaffinageCreateSerializer(serializers.Serializer):
+    matiere = serializers.ChoiceField(choices=MATIERE)
+===== COMPTE DEPOT : GESTION CLIENT =====
+        telephone = client_data["telephone"].strip()
+
+        client_data["telephone"] = telephone
+
+        bijouterie_id = serializer.validated_data.get(
+            "bijouterie_id"
+        )
+
+        # ====================================================
+        # 3. BIJOUTERIES ACCESSIBLES
+        # ====================================================
+
+        bijouteries = get_user_bijouteries(user)
+
+        # ====================================================
+        # 4. BIJOUTERIE DU CAISSIER
+        # ====================================================
+
+        if role == ROLE_CASHIER:
+
+            user_bijouterie = bijouteries.first()
+
+            if not user_bijouterie:
+
+                raise PermissionDenied(
+                    "Aucune bijouterie associée au caissier."
+                )
+
+            if (
+                bijouterie_id is not None
+                and bijouterie_id != user_bijouterie.pk
+            ):
+
+                raise PermissionDenied(
+                    "Vous ne pouvez pas effectuer cette "
+                    "opération dans une autre bijouterie."
+                )
+
+        # ====================================================
+        # 5. BIJOUTERIE ADMIN OU MANAGER
+        # ====================================================
+
+        else:
+
+            if not bijouterie_id:
+
+                raise ValidationError({
+                    "bijouterie_id": (
+                        "Ce champ est obligatoire pour "
+                        "l'admin et le manager."
+                    )
+                })
+
+            user_bijouterie = (
+                bijouteries
+                .filter(pk=bijouterie_id)
+                .first()
+            )
+
+            if not user_bijouterie:
+
+                raise PermissionDenied(
+                    "Bijouterie introuvable ou accès refusé."
+                )
+
+        # ====================================================
+        # 6. TRAITEMENT FINANCIER ATOMIQUE
+        # ====================================================
+
+        def traitement():
+
+            montant_normalise = money_strict(
+                montant,
+                field="montant",
+            )
+
+            # Vérifier à nouveau les autorisations.
+
+            if not get_user_bijouteries(user).filter(
+                pk=user_bijouterie.pk
+            ).exists():
+
+                raise PermissionDenied(
+                    "Accès à cette bijouterie refusé."
+                )
+
+            # ================================================
+            # 7. RECHERCHER LE CLIENT COMMERCIAL
+            # ================================================
+
+            try:
+
+                client_base = (
+                    Client.objects
+                    .select_for_update()
+                    .get(telephone=telephone)
+                )
+
+            except Client.DoesNotExist:
+
+                client_base = None
+
+            except Client.MultipleObjectsReturned:
+
+                raise ValidationError({
+                    "telephone": (
+                        "Plusieurs clients correspondent "
+                        "à ce numéro de téléphone."
+                    )
+                })
+
+            nouveau_client = False
+
+            # ================================================
+            # 8. CLIENT COMMERCIAL EXISTANT
+            # ================================================
+
+            if client_base is not None:
+
+                # Vérifier les informations d'identité.
+                # Cette comparaison ne remplace pas une
+                # vérification réelle de l'identité.
+
+                for champ in ("nom", "prenom"):
+
+                    valeur_saisie = (
+                        client_data.get(champ) or ""
+                    ).strip().casefold()
+
+                    valeur_existante = (
+                        getattr(client_base, champ, "") or ""
+                    ).strip().casefold()
+
+                    if (
+                        not valeur_saisie
+                        or valeur_saisie != valeur_existante
+                    ):
+
+                        raise ValidationError({
+                            champ: (
+                                "Les informations du client "
+                                "doivent être vérifiées."
+                            )
+                        })
+
+                # ============================================
+                # VÉRIFIER LE RATTACHEMENT À LA BIJOUTERIE
+                # ============================================
+
+                client_associe = (
+                    ClientBijouterie.objects
+                    .filter(
+                        client_id=client_base.pk,
+                        bijouterie_id=user_bijouterie.pk,
+                    )
+                    .exists()
+                )
+
+                if not client_associe:
+
+                    raise PermissionDenied(
+                        "Le rattachement du client à cette "
+                        "bijouterie doit être vérifié."
+                    )
+
+                # ============================================
+                # RECHERCHER OU CRÉER LE PROFIL DÉPÔT
+                # ============================================
+
+                client_depot = (
+                    creer_profil_depot_client_existant(
+                        client=client_base,
+                        bijouterie=user_bijouterie,
+                    )
+                )
+
+            # ================================================
+            # 9. CLIENT TOTALEMENT NOUVEAU
+            # ================================================
+
+            else:
+
+                client_depot = ClientDepot.objects.create(
+                    **client_data,
+                    bijouterie=user_bijouterie,
+                )
+
+                nouveau_client = True
+
+                # Associer le nouveau client à la bijouterie.
+
+                ClientBijouterie.objects.get_or_create(
+                    client_id=client_depot.pk,
+                    bijouterie_id=user_bijouterie.pk,
+                )
+
+            # ================================================
+            # 10. VÉRIFICATION DU PROFIL DÉPÔT
+            # ================================================
+
+            if client_depot.bijouterie_id is None:
+
+                raise ValidationError({
+                    "bijouterie": (
+                        "Le profil dépôt ne possède "
+                        "aucune bijouterie associée."
+                    )
+                })
+
+            if (
+                client_depot.bijouterie_id
+                != user_bijouterie.pk
+            ):
+
+                raise PermissionDenied(
+                    "Ce profil dépôt appartient "
+                    "à une autre bijouterie."
+                )
+
+            # ================================================
+            # 11. RECHERCHER LE COMPTE DÉPÔT
+            # ================================================
+
+            compte = (
+                CompteDepot.objects
+                .select_for_update()
+                .filter(client_id=client_depot.pk)
+                .first()
+            )
+
+            # ================================================
+            # 12. COMPTE EXISTANT : DÉPÔT
+            # ================================================
+
+            if compte is not None:
+
+                tx = effectuer_depot(
+                    compte_id=compte.pk,
+                    montant=montant_normalise,
+                    user=user,
+                    reference="DEPOT_COMPTE_EXISTANT",
+                    commentaire=(
+                        "Dépôt sur compte existant."
+                    ),
+                )
+
+                operation_type = (
+                    "deposit_existing_account"
+                )
+
+                message = (
+===== REPARATION : GESTION CLIENT =====
+                    f"Ligne {numero_ligne} : "
+                    "prix hors format autorisé."
+                )
+            })
+
+        montant_total += prix
+
+        # ====================================================
+        # 8. PRÉPARATION DE LA LIGNE
+        # ====================================================
+
+        bijoux_prepares.append({
+            "numero_ligne": numero_ligne,
+            "type_bijou": type_bijou,
+            "description_bijou": valeurs[
+                "description_bijou"
+            ],
+            "poids": poids,
+            "purete": purete,
+            "etat_reception": etat_reception,
+            "travail_demande": travail_demande,
+            "prix_reparation": prix,
+        })
+
+    # ========================================================
+    # 9. VALIDATION DU MONTANT TOTAL
+    # ========================================================
+
+    if montant_total <= 0:
+        raise ValidationError({
+            "bijoux": (
+                "Le montant total doit être positif."
+            )
+        })
+
+    if montant_total >= Decimal("1000000000000"):
+        raise ValidationError({
+            "bijoux": (
+                "Le montant total dépasse "
+                "la capacité du champ prix_convenu."
+            )
+        })
+
+    return bijoux_prepares, montant_total
+
+
+# ============================================================
+# CRÉATION D'UNE RÉPARATION
+# ============================================================
+
+@transaction.atomic
+def creer_reparation(
+    *,
+    bijouterie_id,
+    client_id,
+    vendeur_id,
+    bijoux_data,
+    type_prestation=Reparation.TypePrestation.REPARATION,
+    date_prevue=None,
+    user=None,
+):
+    """
+    Crée un dossier de nettoyage ou de réparation.
+
+    Le montant est calculé à partir des lignes.
+
+    Toutes les opérations sont atomiques.
+    """
+
+    # --------------------------------------------------------
+    # 1. Bijouterie
+    # --------------------------------------------------------
+
+    try:
+        bijouterie = Bijouterie.objects.get(
+            pk=bijouterie_id
+        )
+    except Bijouterie.DoesNotExist:
+        raise ValidationError({
+            "bijouterie_id": "Bijouterie introuvable."
+        })
+
+    # --------------------------------------------------------
+    # 2. Permissions
+    # --------------------------------------------------------
+
+    verifier_permission_reparation(
+        user=user,
+        bijouterie=bijouterie,
+        roles_autorises=ROLES_CREATION,
+    )
+
+    # --------------------------------------------------------
+    # 3. Client
+    # --------------------------------------------------------
+
+    try:
+        client = Client.objects.get(pk=client_id)
+    except Client.DoesNotExist:
+        raise ValidationError({
+            "client_id": "Client introuvable."
+        })
+
+    _verifier_association_client(
+        client=client,
+        bijouterie=bijouterie,
+    )
+
+    # --------------------------------------------------------
+    # 4. Vendeur
+    # --------------------------------------------------------
+
+    try:
+        vendeur = (
+            Vendor.objects
+            .select_related("user")
+            .get(pk=vendeur_id)
+        )
+
+    except Vendor.DoesNotExist:
+        raise ValidationError({
+            "vendeur_id": "Vendeur introuvable."
+        })
+
+    # Vérifier l'appartenance à la bijouterie
+
+    if vendeur.bijouterie_id != bijouterie.pk:
+
+        raise ValidationError({
+            "vendeur_id": (
+                "Le vendeur n'appartient pas "
+                "à cette bijouterie."
+            )
+        })
+
+    # Vérifier l'activation du vendeur
+
+    if not vendeur.verifie or not vendeur.user.is_active:
+
+        raise ValidationError({
+            "vendeur_id": (
+                "Vendeur désactivé ou non vérifié."
+            )
+        })
+
+    # ========================================================
+    # NOUVEAU — Vérifier l'identité du vendeur connecté
+    # ========================================================
+
+    role = (
+        get_role_name(user) or ""
+    ).strip().lower()
+
+    if role == ROLE_VENDOR:
+
+        if vendeur.user_id != user.pk:
+
+            raise ValidationError({
+                "vendeur_id": (
+                    "Vous ne pouvez pas créer une réparation "
+                    "au nom d'un autre vendeur."
+                )
+            })
+
+    # --------------------------------------------------------
+    # 5. Préparer les bijoux
+    # --------------------------------------------------------
+
+    bijoux_prepares, montant_total = _preparer_bijoux(
+        bijoux_data=bijoux_data,
+        type_prestation=type_prestation,
+===== SALE : MODIFICATION VENTE =====
+                ),
+                status_code=status.HTTP_403_FORBIDDEN,
+            )
+
+        if not vendor.bijouterie_id:
+            return error_response(
+                code="VENDOR_WITHOUT_STORE",
+                message=(
+                    "Le vendeur n'est rattaché "
+                    "à aucune bijouterie."
+                ),
+                status_code=status.HTTP_403_FORBIDDEN,
+            )
+
+        if vendor.bijouterie_id != vente.bijouterie_id:
+            return error_response(
+                code="VENDOR_STORE_MISMATCH",
+                message=(
+                    "Le vendeur sélectionné n'appartient "
+                    "pas à la bijouterie de la vente."
+                ),
+                status_code=status.HTTP_403_FORBIDDEN,
+            )
+
+        # =====================================================
+        # 7. PRODUITS
+        # =====================================================
+
+        produits_data = data.get(
+            "produits"
+        )
+
+        if not produits_data:
+            return error_response(
+                code="EMPTY_SALE_LINES",
+                message=(
+                    "La vente doit contenir "
+                    "au moins un bijou."
+                ),
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # =====================================================
+        # 8. PRÉPARATION DES NOUVELLES LIGNES
+        # =====================================================
+
+        prepared_lines = []
+
+        requested_by_produit_line = {}
+
+        for index, item in enumerate(
+            produits_data,
+            start=1,
+        ):
+
+            # -------------------------------------------------
+            # QUANTITÉ
+            # -------------------------------------------------
+
+            try:
+                quantite = int(
+                    item.get(
+                        "quantite",
+                        1,
+                    )
+                )
+
+            except (TypeError, ValueError):
+                return error_response(
+                    code="INVALID_QUANTITY",
+                    message=(
+                        f"Quantité invalide "
+                        f"à la ligne {index}."
+                    ),
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if quantite <= 0:
+                return error_response(
+                    code="INVALID_QUANTITY",
+                    message=(
+                        f"La quantité doit être supérieure "
+                        f"ou égale à 1 à la ligne {index}."
+                    ),
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+
+            # -------------------------------------------------
+            # PRODUITLINE EXACTE
+            # -------------------------------------------------
+
+            produit_line = (
+                _resolve_produit_line_for_sale_item(
+                    item
+                )
+            )
+
+            if produit_line is None:
+                return error_response(
+                    code="PRODUIT_LINE_NOT_FOUND",
+                    message=(
+                        f"ProduitLine introuvable "
+                        f"à la ligne {index}. "
+                        f"Vérifiez produit_line_id ou le QR."
+                    ),
+                    status_code=status.HTTP_404_NOT_FOUND,
+                )
+
+            # -------------------------------------------------
+            # PRODUIT
+            # -------------------------------------------------
+
+            produit = getattr(
+                produit_line,
+                "produit",
+                None,
+            )
+
+            if produit is None:
+                return error_response(
+                    code="PRODUCT_NOT_FOUND",
+                    message=(
+                        f"Aucun produit n'est associé "
+                        f"à la ProduitLine "
+                        f"#{produit_line.id}."
+                    ),
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+
+            # -------------------------------------------------
+            # LOT
+            # -------------------------------------------------
+
+            if not produit_line.lot_id:
+                return error_response(
+                    code="PRODUIT_LINE_WITHOUT_LOT",
+                    message=(
+                        f"La ProduitLine "
+                        f"#{produit_line.id} "
+                        f"n'est associée à aucun lot."
+                    ),
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+
+            # -------------------------------------------------
+            # QUANTITÉ CUMULÉE
+            # -------------------------------------------------
+
+            produit_line_id = produit_line.id
+
+            requested_by_produit_line[
+                produit_line_id
+            ] = (
+                requested_by_produit_line.get(
+                    produit_line_id,
+                    0,
+                )
+                + quantite
+            )
+
+            # -------------------------------------------------
+            # PRIX DE VENTE PAR GRAMME
+            # -------------------------------------------------
+
+            prix_vente_grammes = item.get(
+                "prix_vente_grammes"
+            )
+
+            if prix_vente_grammes in (
+                None,
+                "",
+                0,
+                "0",
+                "0.00",
+            ):
+
+                marque = getattr(
+                    produit,
+                    "marque",
+                    None,
+                )
+
+                prix_marque = getattr(
+                    marque,
+                    "prix",
+                    None,
+                )
+
+                if prix_marque in (None, ""):
+                    return error_response(
+                        code="PRICE_NOT_FOUND",
+                        message=(
+                            f"Aucun prix disponible "
+                            f"pour {produit.nom}."
+                        ),
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                    )
+
+                prix_vente_grammes = prix_marque
+
+            try:
+                prix_vente_grammes = Decimal(
+                    str(prix_vente_grammes)
+                )
+
+            except (
+                InvalidOperation,
+                TypeError,
+                ValueError,
+            ):
+                return error_response(
+                    code="INVALID_PRICE",
+                    message=(
+                        f"Prix invalide pour "
+                        f"{produit.nom}."
+                    ),
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if (
+                not prix_vente_grammes.is_finite()
+                or prix_vente_grammes <= Decimal("0.00")
+            ):
+                return error_response(
+                    code="INVALID_PRICE",
+                    message=(
+                        f"Le prix de vente de "
+                        f"{produit.nom} doit être "
+                        f"supérieur à zéro."
+                    ),
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+
+            # -------------------------------------------------
+            # REMISE
+            # -------------------------------------------------
+
+            try:
+                remise = Decimal(
+                    str(
+                        item.get("remise")
+                        or "0.00"
+                    )
+                )
+
+            except (
+                InvalidOperation,
+                TypeError,
+                ValueError,
+            ):
+                return error_response(
+                    code="INVALID_DISCOUNT",
+                    message=(
+                        f"Remise invalide "
+                        f"à la ligne {index}."
+                    ),
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if (
+                not remise.is_finite()
+                or remise < Decimal("0.00")
+            ):
+                return error_response(
+                    code="INVALID_DISCOUNT",
+                    message=(
+                        f"La remise doit être positive "
+                        f"ou nulle à la ligne {index}."
+                    ),
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+
+            # -------------------------------------------------
+            # AUTRES FRAIS SUR LA LIGNE BIJOU
+            # -------------------------------------------------
+
+            try:
+                autres = Decimal(
+                    str(
+                        item.get("autres")
+                        or "0.00"
+                    )
+                )
+
+            except (
+                InvalidOperation,
+                TypeError,
+                ValueError,
+            ):
+                return error_response(
+                    code="INVALID_OTHER_AMOUNT",
+                    message=(
+                        f"Montant 'autres' invalide "
+                        f"à la ligne {index}."
+                    ),
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                )
+
+            if (
+                not autres.is_finite()
+                or autres < Decimal("0.00")

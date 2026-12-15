@@ -2,12 +2,14 @@
 from decimal import Decimal
 
 from django.apps import apps
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import models
 from django.db.models import Sum
 from rest_framework import serializers
 
 from backend.permissions import (ROLE_ADMIN, ROLE_CASHIER, ROLE_MANAGER,
                                  ROLE_VENDOR, get_role_name)
+from backend.utils.telephone import normaliser_telephone
 from store.models import Bijouterie, MarquePurete, Produit
 from store.serializers import BijouterieSerializer
 from vendor.models import Vendor
@@ -2491,20 +2493,124 @@ class PaiementFactureMultiModeResponseSerializer(
         ),
     )
     
-    
-# ==========================================================
-# CLIENT INPUT
-# ==========================================================
+# ============================================================
+# IDENTIFICATION OU CRÉATION DU CLIENT
+# ============================================================
 
 class ClientInputSerializer(serializers.Serializer):
-    nom = serializers.CharField(max_length=100)
-    prenom = serializers.CharField(max_length=100)
+    """
+    Identification ou création d'un client.
+
+    Client existant :
+    - identification par ID ;
+    - ou identification par téléphone.
+
+    Nouveau client :
+    - nom obligatoire ;
+    - prénom obligatoire ;
+    - téléphone facultatif.
+
+    La recherche et la création sont centralisées
+    dans sale/services/client_service.py.
+    """
+
+    id = serializers.IntegerField(
+        required=False,
+        min_value=1,
+    )
+
+    nom = serializers.CharField(
+        max_length=100,
+        required=False,
+        trim_whitespace=True,
+    )
+
+    prenom = serializers.CharField(
+        max_length=100,
+        required=False,
+        trim_whitespace=True,
+    )
+
     telephone = serializers.CharField(
-        max_length=15,
+        max_length=50,
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        trim_whitespace=True,
+    )
+
+    cni = serializers.CharField(
+        max_length=50,
         required=False,
         allow_blank=True,
         allow_null=True,
     )
+
+    address = serializers.CharField(
+        max_length=255,
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+    )
+
+    # ========================================================
+    # 1. NORMALISATION DU TÉLÉPHONE
+    # ========================================================
+
+    def validate_telephone(self, value):
+
+        try:
+
+            return normaliser_telephone(
+                value,
+                obligatoire=False,
+            )
+
+        except DjangoValidationError as exc:
+
+            raise serializers.ValidationError(
+                exc.messages
+            ) from exc
+
+    # ========================================================
+    # 2. VALIDATION DES DONNÉES CLIENT
+    # ========================================================
+
+    def validate(self, attrs):
+
+        attrs = super().validate(attrs)
+
+        # Objet vide : conserver le client actuel.
+        if not attrs:
+            return attrs
+
+        # Identification par ID.
+        if attrs.get("id") is not None:
+            return attrs
+
+        # Identification ou création par téléphone.
+        if attrs.get("telephone"):
+            return attrs
+
+        # Création d'un client sans téléphone.
+        errors = {}
+
+        if not attrs.get("nom"):
+            errors["nom"] = (
+                "Le nom est obligatoire."
+            )
+
+        if not attrs.get("prenom"):
+            errors["prenom"] = (
+                "Le prénom est obligatoire."
+            )
+
+        if errors:
+            raise serializers.ValidationError(
+                errors
+            )
+
+        return attrs
 
 
 # ==========================================================

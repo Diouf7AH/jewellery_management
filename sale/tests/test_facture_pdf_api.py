@@ -8,7 +8,9 @@ from django.core.files.storage import FileSystemStorage
 from django.test import override_settings
 from django.urls import reverse
 from rest_framework.test import APITransactionTestCase
+from rest_framework_simplejwt.tokens import AccessToken
 
+from backend.roles import AUTH_SCOPE_PUBLIC, AUTH_SCOPE_STAFF, get_auth_scope
 from sale.models import Facture, Paiement
 from sale.services.paiement_service import effectuer_paiement_vente
 from sale.services.sale_service import create_sale_one_vendor
@@ -73,9 +75,9 @@ class FacturePDFAPITests(APITransactionTestCase):
 
         super().setUp()
 
-        # ========================================================
+        # ====================================================
         # STOCKAGE TEMPORAIRE DES DOCUMENTS
-        # ========================================================
+        # ====================================================
 
         self.media_temp = TemporaryDirectory()
 
@@ -109,11 +111,38 @@ class FacturePDFAPITests(APITransactionTestCase):
                 patcher.stop
             )
 
-        # ========================================================
+        # ====================================================
         # INITIALISATION DES DONNÉES
-        # ========================================================
+        # ====================================================
 
         self.initialiser_donnees()
+
+        # ====================================================
+        # VÉRIFICATION DES PROFILS STAFF
+        # ====================================================
+
+        utilisateurs_staff = (
+            self.env["vendor_user"],
+            self.env["cashier_user"],
+            self.manager.user,
+            self.manager_externe.user,
+            self.autre_vendor.user,
+            self.vendor_externe.user,
+            self.cashier_externe.user,
+        )
+
+        for user in utilisateurs_staff:
+
+            user.refresh_from_db()
+
+            self.assertEqual(
+                get_auth_scope(user),
+                AUTH_SCOPE_STAFF,
+                msg=(
+                    "Profil de test non éligible "
+                    f"à l'espace Staff : {user.pk}"
+                ),
+            )
 
     # ========================================================
     # 2. OUTILS DE TEST
@@ -152,9 +181,9 @@ class FacturePDFAPITests(APITransactionTestCase):
 
         facture = self.creer_proforma()
 
-        # ========================================================
+        # ====================================================
         # DONNÉES DU PAIEMENT
-        # ========================================================
+        # ====================================================
 
         donnees_paiement = {
             "user": self.env["cashier_user"],
@@ -170,9 +199,9 @@ class FacturePDFAPITests(APITransactionTestCase):
             "idempotency_key": uuid4(),
         }
 
-        # ========================================================
+        # ====================================================
         # PAIEMENT AVEC FINALISATION DOCUMENTAIRE
-        # ========================================================
+        # ====================================================
 
         if finaliser:
 
@@ -180,9 +209,9 @@ class FacturePDFAPITests(APITransactionTestCase):
                 **donnees_paiement
             )
 
-        # ========================================================
+        # ====================================================
         # PAIEMENT SANS FINALISATION DOCUMENTAIRE
-        # ========================================================
+        # ====================================================
 
         else:
 
@@ -200,9 +229,9 @@ class FacturePDFAPITests(APITransactionTestCase):
                     facture.pk
                 )
 
-        # ========================================================
+        # ====================================================
         # VÉRIFICATION DU PAIEMENT
-        # ========================================================
+        # ====================================================
 
         facture.refresh_from_db()
 
@@ -215,9 +244,9 @@ class FacturePDFAPITests(APITransactionTestCase):
             facture.stock_consumed
         )
 
-        # ========================================================
+        # ====================================================
         # VÉRIFICATION DOCUMENTAIRE
-        # ========================================================
+        # ====================================================
 
         if finaliser:
 
@@ -241,6 +270,10 @@ class FacturePDFAPITests(APITransactionTestCase):
 
         return facture
 
+    # ========================================================
+    # 3. URL DE TÉLÉCHARGEMENT
+    # ========================================================
+
     def url_facture(self, facture):
 
         return reverse(
@@ -250,19 +283,45 @@ class FacturePDFAPITests(APITransactionTestCase):
             },
         )
 
+    # ========================================================
+    # 4. AUTHENTIFICATION JWT POUR LES TESTS
+    # ========================================================
+
+    def authentifier_staff(
+        self,
+        user,
+        *,
+        scope=AUTH_SCOPE_STAFF,
+    ):
+
+        token = AccessToken.for_user(user)
+
+        token["auth_scope"] = scope
+
+        self.client.force_authenticate(
+            user=user,
+            token=token,
+        )
+
+    # ========================================================
+    # 5. TÉLÉCHARGEMENT
+    # ========================================================
+
     def telecharger(
         self,
         facture,
         user,
     ):
 
-        self.client.force_authenticate(
-            user=user
-        )
+        self.authentifier_staff(user)
 
         return self.client.get(
             self.url_facture(facture)
         )
+
+    # ========================================================
+    # 6. VÉRIFICATION D'UNE RÉPONSE PDF
+    # ========================================================
 
     def verifier_reponse_pdf(
         self,
@@ -272,6 +331,9 @@ class FacturePDFAPITests(APITransactionTestCase):
         self.assertEqual(
             response.status_code,
             200,
+            msg=repr(
+                getattr(response, "data", None)
+            ),
         )
 
         self.assertEqual(
@@ -318,6 +380,10 @@ class FacturePDFAPITests(APITransactionTestCase):
 
         return contenu
 
+    # ========================================================
+    # 7. VÉRIFICATION D'UNE ERREUR MÉTIER
+    # ========================================================
+
     def verifier_erreur(
         self,
         response,
@@ -325,36 +391,89 @@ class FacturePDFAPITests(APITransactionTestCase):
         code=None,
     ):
 
+        data = getattr(
+            response,
+            "data",
+            None,
+        )
+
         self.assertEqual(
             response.status_code,
             status_code,
+            msg=repr(data),
         )
 
         if code is not None:
 
+            self.assertIsInstance(
+                data,
+                dict,
+            )
+
+            self.assertIn(
+                "code",
+                data,
+                msg=repr(data),
+            )
+
             self.assertEqual(
-                response.data["code"],
+                data["code"],
                 code,
             )
 
     # ========================================================
-    # TEST 01. PROFORMA DYNAMIQUE
+    # 8. VÉRIFICATION D'UN REFUS DE PERMISSION DRF
     # ========================================================
 
-    def test_telecharger_proforma(self):
+    def verifier_refus_permission(
+        self,
+        response,
+    ):
+
+        self.verifier_erreur(
+            response,
+            403,
+        )
+
+        self.assertIn(
+            "detail",
+            response.data,
+        )
+
+        self.assertEqual(
+            response.data["detail"].code,
+            "permission_denied",
+        )
+
+    # ========================================================
+    # TEST 01. PROFORMA A5 INTERDITE
+    # ========================================================
+
+    def test_telecharger_proforma_a5_refusee(self):
 
         facture = self.creer_proforma()
+
+        etat_initial = Facture.objects.filter(
+            pk=facture.pk,
+        ).values().get()
 
         response = self.telecharger(
             facture,
             self.env["vendor_user"],
         )
 
-        self.verifier_reponse_pdf(
-            response
+        self.verifier_erreur(
+            response,
+            400,
+            "PROFORMA_A5_NOT_ALLOWED",
         )
 
         facture.refresh_from_db()
+
+        self.assertEqual(
+            facture.type_facture,
+            Facture.TYPE_PROFORMA,
+        )
 
         self.assertFalse(
             facture.facture_pdf
@@ -382,8 +501,17 @@ class FacturePDFAPITests(APITransactionTestCase):
             ).exists()
         )
 
+        etat_final = Facture.objects.filter(
+            pk=facture.pk,
+        ).values().get()
+
+        self.assertEqual(
+            etat_initial,
+            etat_final,
+        )
+
     # ========================================================
-    # TEST 02. FACTURE DEFINITIVE
+    # TEST 02. FACTURE DÉFINITIVE
     # ========================================================
 
     def test_telecharger_facture_definitive(self):
@@ -400,19 +528,29 @@ class FacturePDFAPITests(APITransactionTestCase):
         )
 
     # ========================================================
-    # TEST 03. PDF IDENTIQUE A L'ORIGINAL
+    # TEST 03. PDF IDENTIQUE À L'ORIGINAL
     # ========================================================
 
     def test_pdf_identique_original(self):
 
         facture = self.creer_facture_payee()
 
+        nom_pdf = facture.facture_pdf.name
+
+        etat_initial = Facture.objects.filter(
+            pk=facture.pk,
+        ).values().get()
+
         with facture.facture_pdf.open("rb") as fichier:
 
             original = fichier.read()
 
         with patch(
-            "sale.views.build_facture_a5_portrait_pdf"
+            "sale.services.facture_pdf_service."
+            "build_facture_a5_portrait_pdf",
+            side_effect=AssertionError(
+                "Le PDF original ne doit pas être régénéré."
+            ),
         ) as mock_builder:
 
             response = self.telecharger(
@@ -429,6 +567,22 @@ class FacturePDFAPITests(APITransactionTestCase):
         self.assertEqual(
             contenu,
             original,
+        )
+
+        facture.refresh_from_db()
+
+        self.assertEqual(
+            facture.facture_pdf.name,
+            nom_pdf,
+        )
+
+        etat_final = Facture.objects.filter(
+            pk=facture.pk,
+        ).values().get()
+
+        self.assertEqual(
+            etat_initial,
+            etat_final,
         )
 
     # ========================================================
@@ -449,7 +603,7 @@ class FacturePDFAPITests(APITransactionTestCase):
         )
 
     # ========================================================
-    # TEST 05. AUTRE VENDEUR MEME BIJOUTERIE
+    # TEST 05. AUTRE VENDEUR DE LA MÊME BIJOUTERIE
     # ========================================================
 
     def test_autre_vendeur_refuse(self):
@@ -468,7 +622,7 @@ class FacturePDFAPITests(APITransactionTestCase):
         )
 
     # ========================================================
-    # TEST 06. MANAGER AUTRE BIJOUTERIE
+    # TEST 06. MANAGER D'UNE AUTRE BIJOUTERIE
     # ========================================================
 
     def test_manager_externe_refuse(self):
@@ -487,7 +641,7 @@ class FacturePDFAPITests(APITransactionTestCase):
         )
 
     # ========================================================
-    # TEST 07. CAISSIER AUTRE BIJOUTERIE
+    # TEST 07. CAISSIER D'UNE AUTRE BIJOUTERIE
     # ========================================================
 
     def test_cashier_externe_refuse(self):
@@ -506,22 +660,24 @@ class FacturePDFAPITests(APITransactionTestCase):
         )
 
     # ========================================================
-    # TEST 08. UTILISATEUR SIMPLE
+    # TEST 08. UTILISATEUR SIMPLE AVEC JWT PUBLIC
     # ========================================================
 
     def test_utilisateur_simple_refuse(self):
 
         facture = self.creer_proforma()
 
-        response = self.telecharger(
-            facture,
+        self.authentifier_staff(
             self.utilisateur_simple,
+            scope=AUTH_SCOPE_PUBLIC,
         )
 
-        self.verifier_erreur(
-            response,
-            403,
-            "FACTURE_ACCESS_DENIED",
+        response = self.client.get(
+            self.url_facture(facture)
+        )
+
+        self.verifier_refus_permission(
+            response
         )
 
     # ========================================================
@@ -530,8 +686,8 @@ class FacturePDFAPITests(APITransactionTestCase):
 
     def test_facture_inexistante(self):
 
-        self.client.force_authenticate(
-            user=self.env["cashier_user"],
+        self.authentifier_staff(
+            self.env["cashier_user"]
         )
 
         url = reverse(
@@ -590,7 +746,7 @@ class FacturePDFAPITests(APITransactionTestCase):
         )
 
     # ========================================================
-    # TEST 11. FACTURE PAYEE NON FINALISEE
+    # TEST 11. FACTURE PAYÉE NON FINALISÉE
     # ========================================================
 
     def test_facture_non_finalisee(self):
@@ -626,7 +782,7 @@ class FacturePDFAPITests(APITransactionTestCase):
         )
 
     # ========================================================
-    # TEST 12. STOCK NON CONSOMME
+    # TEST 12. STOCK NON CONSOMMÉ
     # ========================================================
 
     def test_stock_non_consomme(self):
@@ -636,11 +792,14 @@ class FacturePDFAPITests(APITransactionTestCase):
         )
 
         # Simulation d'une incohérence historique.
+
         Facture.objects.filter(
             pk=facture.pk,
         ).update(
             stock_consumed=False,
         )
+
+        facture.refresh_from_db()
 
         response = self.telecharger(
             facture,
@@ -654,7 +813,7 @@ class FacturePDFAPITests(APITransactionTestCase):
         )
 
     # ========================================================
-    # TEST 13. TELECHARGEMENTS REPETES
+    # TEST 13. TÉLÉCHARGEMENTS RÉPÉTÉS
     # ========================================================
 
     def test_telechargements_repetes(self):
@@ -707,7 +866,7 @@ class FacturePDFAPITests(APITransactionTestCase):
         )
 
     # ========================================================
-    # TEST 14. MANAGER AUTORISE
+    # TEST 14. MANAGER AUTORISÉ
     # ========================================================
 
     def test_manager_autorise(self):
@@ -724,7 +883,7 @@ class FacturePDFAPITests(APITransactionTestCase):
         )
 
     # ========================================================
-    # TEST 15. VENDEUR AUTRE BIJOUTERIE
+    # TEST 15. VENDEUR D'UNE AUTRE BIJOUTERIE
     # ========================================================
 
     def test_vendor_externe_refuse(self):
@@ -743,7 +902,7 @@ class FacturePDFAPITests(APITransactionTestCase):
         )
 
     # ========================================================
-    # TEST 16. VENDEUR DESACTIVE
+    # TEST 16. VENDEUR NON VÉRIFIÉ
     # ========================================================
 
     def test_vendor_desactive_refuse(self):
@@ -755,14 +914,12 @@ class FacturePDFAPITests(APITransactionTestCase):
             self.vendor_desactive.user,
         )
 
-        self.verifier_erreur(
-            response,
-            403,
-            "FACTURE_ACCESS_DENIED",
+        self.verifier_refus_permission(
+            response
         )
 
     # ========================================================
-    # TEST 17. PROPRIETAIRE DE LA VENTE
+    # TEST 17. VENDEUR PROPRIÉTAIRE DE LA VENTE
     # ========================================================
 
     def test_vendor_proprietaire_autorise(self):
@@ -799,10 +956,223 @@ class FacturePDFAPITests(APITransactionTestCase):
             user,
         )
 
+        self.verifier_refus_permission(
+            response
+        )
+
+    # ========================================================
+    # TEST 19. FACTURE DÉFINITIVE NON PAYÉE
+    # ========================================================
+
+    def test_facture_definitive_non_payee_refusee(self):
+
+        facture = self.creer_proforma()
+
+        # Simulation d'une incohérence documentaire.
+
+        Facture.objects.filter(
+            pk=facture.pk,
+        ).update(
+            type_facture=Facture.TYPE_FACTURE,
+        )
+
+        facture.refresh_from_db()
+
+        response = self.telecharger(
+            facture,
+            self.env["cashier_user"],
+        )
+
         self.verifier_erreur(
             response,
-            403,
-            "FACTURE_ACCESS_DENIED",
+            409,
+            "FACTURE_NOT_PAID",
         )
-        
-        
+
+    # ========================================================
+    # TEST 20. PDF ORIGINAL INVALIDE
+    # ========================================================
+
+    def test_pdf_original_invalide_refuse(self):
+
+        facture = self.creer_facture_payee()
+
+        nom_pdf = facture.facture_pdf.name
+
+        storage = facture.facture_pdf.storage
+
+        contenu_invalide = b"DOCUMENT PDF INVALIDE"
+
+        # Altération volontaire du fichier temporaire de test.
+
+        with storage.open(nom_pdf, "wb") as fichier:
+
+            fichier.write(
+                contenu_invalide
+            )
+
+        response = self.telecharger(
+            facture,
+            self.env["cashier_user"],
+        )
+
+        self.verifier_erreur(
+            response,
+            500,
+            "FACTURE_PDF_READ_FAILED",
+        )
+
+        # Vérifier qu'aucune régénération n'a été effectuée.
+
+        with storage.open(nom_pdf, "rb") as fichier:
+
+            self.assertEqual(
+                fichier.read(),
+                contenu_invalide,
+            )
+
+        facture.refresh_from_db()
+
+        self.assertTrue(
+            facture.is_locked
+        )
+
+        self.assertEqual(
+            facture.facture_pdf.name,
+            nom_pdf,
+        )
+
+    # ========================================================
+    # TEST 21. FACTURE SANS SIGNATURE HMAC
+    # ========================================================
+
+    def test_facture_sans_signature_refusee(self):
+
+        facture = self.creer_facture_payee()
+
+        Facture.objects.filter(
+            pk=facture.pk,
+        ).update(
+            integrity_hash="",
+        )
+
+        facture.refresh_from_db()
+
+        response = self.telecharger(
+            facture,
+            self.env["cashier_user"],
+        )
+
+        self.verifier_erreur(
+            response,
+            409,
+            "FACTURE_NOT_FINALIZED",
+        )
+
+    # ========================================================
+    # TEST 22. FACTURE SANS QR OFFICIEL
+    # ========================================================
+
+    def test_facture_sans_qr_refusee(self):
+
+        facture = self.creer_facture_payee()
+
+        Facture.objects.filter(
+            pk=facture.pk,
+        ).update(
+            qr_code_image="",
+        )
+
+        facture.refresh_from_db()
+
+        response = self.telecharger(
+            facture,
+            self.env["cashier_user"],
+        )
+
+        self.verifier_erreur(
+            response,
+            409,
+            "FACTURE_NOT_FINALIZED",
+        )
+
+    # ========================================================
+    # TEST 23. FACTURE NON VERROUILLÉE
+    # ========================================================
+
+    def test_facture_non_verrouillee_refusee(self):
+
+        facture = self.creer_facture_payee()
+
+        Facture.objects.filter(
+            pk=facture.pk,
+        ).update(
+            is_locked=False,
+        )
+
+        facture.refresh_from_db()
+
+        response = self.telecharger(
+            facture,
+            self.env["cashier_user"],
+        )
+
+        self.verifier_erreur(
+            response,
+            409,
+            "FACTURE_NOT_FINALIZED",
+        )
+
+    # ========================================================
+    # TEST 24. DATE DE SIGNATURE MANQUANTE
+    # ========================================================
+
+    def test_facture_sans_date_signature_refusee(self):
+
+        facture = self.creer_facture_payee()
+
+        Facture.objects.filter(
+            pk=facture.pk,
+        ).update(
+            signed_at=None,
+        )
+
+        facture.refresh_from_db()
+
+        response = self.telecharger(
+            facture,
+            self.env["cashier_user"],
+        )
+
+        self.verifier_erreur(
+            response,
+            409,
+            "FACTURE_NOT_FINALIZED",
+        )
+
+    # ========================================================
+    # TEST 25. DATE DE VERROUILLAGE MANQUANTE
+    # ========================================================
+
+    def test_facture_sans_date_verrouillage_refusee(self):
+
+        facture = self.creer_facture_payee()
+
+        Facture.objects.filter(
+            pk=facture.pk,
+        ).update(
+            locked_at=None,
+        )
+
+        facture.refresh_from_db()
+
+        response = self.telecharger(
+            facture,
+            self.env["cashier_user"],
+        )
+
+        self.verifier_erreur(
+            response,
+            409,
+            "FACTURE_NOT_FINALIZED",
+        )

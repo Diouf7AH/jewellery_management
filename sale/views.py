@@ -34,6 +34,7 @@ from backend.swagger_auto_schema import PDFSwaggerAutoSchema
 from sale.models import Facture, PaiementLigne, Vente, VenteAutre, VenteProduit
 from sale.serializers import (OperationAPayerSerializer,
                               VenteCreateResponseSerializer)
+from sale.services.client_service import recuperer_ou_creer_client
 from sale.services.paiement_service import effectuer_paiement_vente
 from staff.models import Manager
 from store.models import Bijouterie
@@ -60,26 +61,16 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from backend.permissions import (CanCreateSale, CanProcessInvoicePayment,
-                                 IsCashierOnly)
+from backend.permissions import CanCreateSale, CanProcessInvoicePayment
 from backend.query_scopes import scope_bijouterie_q
-from backend.renderers import UserRenderer
 from backend.roles import (ROLE_ADMIN, ROLE_CASHIER, ROLE_MANAGER, ROLE_VENDOR,
                            get_role_name)
-from backend.utils.helpers import user_can_access_bijouterie
-from compte_depot.models import (ClientDepot, CompteDepot,
-                                 CompteDepotTransaction)
-from compte_depot.notifications import send_compte_depot_facture_notification
-from compte_depot.services.depot_retrait_services import effectuer_retrait
 from inventory.models import Bucket, InventoryMovement, MovementType
 from inventory.services import log_move
 from purchase.models import ProduitLine
-from sale.models import (Client, Facture, ModePaiement, Paiement,
-                         PaiementLigne, Vente, VenteProduit)
+from sale.models import Facture, Paiement, PaiementLigne, Vente, VenteProduit
 from sale.pdf.escpos_ticket_58mm import build_escpos_ticket_proforma_58mm
 from sale.pdf.escpos_ticket_80mm import build_escpos_recu_paiement_80mm
-from sale.pdf.facture_A5_portrait import build_facture_a5_portrait_pdf
-from sale.pdf.facture_A5_portrait.builder import build_facture_a5_portrait_pdf
 from sale.serializers import (CancelProformaVenteSerializer,
                               FactureListSerializer,
                               PaiementFactureMultiModeResponseSerializer,
@@ -92,17 +83,10 @@ from sale.serializers import (CancelProformaVenteSerializer,
                               VenteCreateInSerializer, VenteDetailSerializer,
                               VenteListSerializer)
 from sale.services.comptable_export_service import export_comptable_factures
-from sale.services.confirm_service import confirm_sale_out_from_vendor
 from sale.services.export.export_facture_excel import export_factures_excel
-from sale.services.facture_hash_service import generate_facture_hash
-from sale.services.facture_pdf_data_service import build_facture_pdf_data
-from sale.services.facture_pdf_service import generate_facture_pdf
-from sale.services.facture_qr_service import generate_facture_qr
 from sale.services.paiement_prestation_service import \
     enregistrer_paiement_direct_prestation
-from sale.services.sale_service import (create_sale_one_vendor,
-                                        upsert_client_for_payment,
-                                        validate_facture_payable)
+from sale.services.sale_service import create_sale_one_vendor
 from sale.services.vendor_stock_service import ensure_vendor_stock_available
 from staff.models import Cashier
 from stock.models import Stock, VendorStock
@@ -7540,25 +7524,24 @@ class TicketPaiement80mmESCPosView(APIView):
         response["X-Content-Type-Options"] = "nosniff"
 
         return response
-    
+
 
 class FactureA5PortraitView(APIView):
     """
-    Téléchargement sécurisé des factures Rio-Gold.
+    Téléchargement sécurisé des factures définitives Rio-Gold.
 
     Format : A5 portrait (148 x 210 mm).
 
-    PROFORMA :
-        - Génération dynamique.
-        - Aucun archivage.
-        - Aucune modification en base.
-
-    FACTURE DÉFINITIVE :
+    Règles :
+        - Facture définitive uniquement.
         - Paiement intégral obligatoire.
         - Stock consommé.
         - Finalisation documentaire obligatoire.
         - Téléchargement du PDF original archivé.
         - Aucune régénération automatique.
+
+    Les proformas utilisent exclusivement
+    le ticket thermique 58 mm.
 
     Identification :
         - UUID unique de la facture.
@@ -7575,7 +7558,7 @@ class FactureA5PortraitView(APIView):
     ]
 
     # ========================================================
-    # 1. RÉPONSE PDF COMMUNE
+    # 1. RÉPONSE PDF
     # ========================================================
 
     def _pdf_response(
@@ -7595,123 +7578,12 @@ class FactureA5PortraitView(APIView):
             "private, no-store, max-age=0"
         )
 
-        response["X-Content-Type-Options"] = (
-            "nosniff"
-        )
+        response["X-Content-Type-Options"] = "nosniff"
 
         return response
 
     # ========================================================
-    # 2. GÉNÉRATION DYNAMIQUE DE LA PROFORMA
-    # ========================================================
-
-    def _generer_proforma(
-        self,
-        facture,
-        filename,
-    ):
-
-        if facture.status not in (
-            Facture.STAT_NON_PAYE,
-            Facture.STAT_PARTIEL,
-        ):
-            return error_response(
-                code="INVALID_PROFORMA_STATUS",
-                message=(
-                    "Le statut de cette proforma "
-                    "ne permet pas sa génération."
-                ),
-                status_code=status.HTTP_409_CONFLICT,
-            )
-
-        try:
-
-            data = build_facture_pdf_data(
-                facture
-            )
-
-        except ValueError as exc:
-
-            logger.warning(
-                "Données proforma invalides. Facture=%s : %s",
-                facture.pk,
-                exc,
-            )
-
-            return error_response(
-                code="FACTURE_PDF_DATA_INVALID",
-                message=(
-                    "Les données de la proforma "
-                    "sont invalides."
-                ),
-                status_code=status.HTTP_400_BAD_REQUEST,
-            )
-
-        except Exception:
-
-            logger.exception(
-                "Erreur de préparation de la proforma %s",
-                facture.pk,
-            )
-
-            return error_response(
-                code="FACTURE_PDF_DATA_FAILED",
-                message=(
-                    "Impossible de préparer "
-                    "les données de la proforma."
-                ),
-                status_code=(
-                    status.HTTP_500_INTERNAL_SERVER_ERROR
-                ),
-            )
-
-        buffer = BytesIO()
-
-        try:
-
-            build_facture_a5_portrait_pdf(
-                buffer,
-                data,
-            )
-
-            buffer.seek(0)
-
-            if buffer.read(5) != b"%PDF-":
-
-                raise ValueError(
-                    "Le document généré "
-                    "n'est pas un PDF valide."
-                )
-
-            buffer.seek(0)
-
-            return self._pdf_response(
-                document=buffer,
-                filename=filename,
-            )
-
-        except Exception:
-
-            buffer.close()
-
-            logger.exception(
-                "Erreur de génération proforma %s",
-                facture.pk,
-            )
-
-            return error_response(
-                code="FACTURE_PDF_GENERATION_FAILED",
-                message=(
-                    "Impossible de générer "
-                    "la proforma PDF."
-                ),
-                status_code=(
-                    status.HTTP_500_INTERNAL_SERVER_ERROR
-                ),
-            )
-
-    # ========================================================
-    # 3. TÉLÉCHARGEMENT DU PDF ORIGINAL
+    # 2. TÉLÉCHARGEMENT DU PDF ORIGINAL
     # ========================================================
 
     def _telecharger_facture_definitive(
@@ -7796,11 +7668,9 @@ class FactureA5PortraitView(APIView):
 
         try:
 
-            document = (
-                facture.facture_pdf.storage.open(
-                    facture.facture_pdf.name,
-                    "rb",
-                )
+            document = facture.facture_pdf.storage.open(
+                facture.facture_pdf.name,
+                "rb",
             )
 
             if document.read(5) != b"%PDF-":
@@ -7858,7 +7728,7 @@ class FactureA5PortraitView(APIView):
             )
 
     # ========================================================
-    # 4. DOCUMENTATION SWAGGER
+    # 3. DOCUMENTATION SWAGGER
     # ========================================================
 
     @swagger_auto_schema(
@@ -7867,26 +7737,28 @@ class FactureA5PortraitView(APIView):
         operation_id="telecharger_facture_a5_portrait",
 
         operation_summary=(
-            "Télécharger une facture PDF A5 portrait"
+            "Télécharger une facture définitive PDF A5"
         ),
 
         operation_description="""
-Téléchargement sécurisé d'une facture Rio-Gold.
+Téléchargement sécurisé d'une facture définitive Rio-Gold.
 
 **Identification :**
 - UUID unique de la facture.
 
-**Proforma :**
-- Génération dynamique.
-- Statut non payé ou partiellement payé.
-- Aucun archivage.
+**Format :**
+- PDF A5 portrait (148 x 210 mm).
 
-**Facture définitive :**
-- Paiement intégral obligatoire.
+**Conditions obligatoires :**
+- Facture définitive.
+- Paiement intégral.
 - Stock consommé.
 - Facture finalisée et verrouillée.
-- Téléchargement du PDF original archivé.
-- Aucune régénération automatique.
+- PDF original disponible.
+
+**Proforma :**
+- La génération PDF A5 est interdite.
+- Utiliser le ticket thermique 58 mm.
 
 **Autorisations :**
 - Admin : toutes les factures.
@@ -7897,11 +7769,15 @@ Téléchargement sécurisé d'une facture Rio-Gold.
 
 **Règles métier :**
 - Bijoux uniquement : autorisé.
-- Bijoux et prestations : autorisé.
+- Anciennes ventes mixtes : autorisé.
 - Prestations uniquement : interdit.
 
-Cette API ne modifie aucune donnée financière,
-documentaire ou de stock.
+**Garanties :**
+- Téléchargement du PDF original archivé.
+- Aucune régénération automatique.
+- Aucune modification financière.
+- Aucune modification documentaire.
+- Aucun mouvement de stock.
         """,
 
         manual_parameters=[
@@ -7917,7 +7793,7 @@ documentaire ou de stock.
 
         responses={
             200: openapi.Response(
-                description="Document PDF A5 portrait.",
+                description="Facture définitive PDF A5.",
                 schema=openapi.Schema(
                     type=openapi.TYPE_FILE,
                 ),
@@ -7927,7 +7803,7 @@ documentaire ou de stock.
             403: "Accès refusé.",
             404: "Facture ou PDF original introuvable.",
             409: "Facture non finalisée ou état incompatible.",
-            500: "Erreur de génération ou de lecture PDF.",
+            500: "Erreur de lecture du PDF original.",
         },
 
         tags=["Gestion des factures"],
@@ -7939,7 +7815,7 @@ documentaire ou de stock.
     ):
 
         # ====================================================
-        # 5. RECHERCHE PAR UUID
+        # 4. RECHERCHE PAR UUID
         # ====================================================
 
         facture = (
@@ -7964,7 +7840,7 @@ documentaire ou de stock.
             )
 
         # ====================================================
-        # 6. CONTRÔLE DES AUTORISATIONS
+        # 5. CONTRÔLE DES AUTORISATIONS
         # ====================================================
 
         if not _can_access_facture(
@@ -7978,7 +7854,7 @@ documentaire ou de stock.
             )
 
         # ====================================================
-        # 7. VALIDATION DE LA VENTE
+        # 6. VALIDATION DE LA VENTE
         # ====================================================
 
         if not facture.vente_id:
@@ -8020,7 +7896,38 @@ documentaire ou de stock.
             )
 
         # ====================================================
-        # 8. NOM DU DOCUMENT
+        # 7. REFUS DES PROFORMAS A5
+        # ====================================================
+
+        if facture.type_facture == Facture.TYPE_PROFORMA:
+
+            return error_response(
+                code="PROFORMA_A5_NOT_ALLOWED",
+                message=(
+                    "Une proforma ne peut pas être "
+                    "téléchargée au format A5. "
+                    "Utilisez le ticket thermique 58 mm."
+                ),
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # ====================================================
+        # 8. FACTURE DÉFINITIVE UNIQUEMENT
+        # ====================================================
+
+        if facture.type_facture != Facture.TYPE_FACTURE:
+
+            return error_response(
+                code="INVALID_INVOICE_TYPE",
+                message=(
+                    "Seules les factures définitives "
+                    "sont autorisées au format A5."
+                ),
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # ====================================================
+        # 9. NOM DU DOCUMENT
         # ====================================================
 
         try:
@@ -8034,43 +7941,14 @@ documentaire ou de stock.
             safe_numero = str(facture.uuid)
 
         # ====================================================
-        # 9. PROFORMA DYNAMIQUE
+        # 10. TÉLÉCHARGEMENT DU PDF ORIGINAL
         # ====================================================
 
-        if facture.type_facture == Facture.TYPE_PROFORMA:
-
-            return self._generer_proforma(
-                facture=facture,
-                filename=(
-                    f"proforma_{safe_numero}.pdf"
-                ),
-            )
-
-        # ====================================================
-        # 10. FACTURE DÉFINITIVE ARCHIVÉE
-        # ====================================================
-
-        if facture.type_facture == Facture.TYPE_FACTURE:
-
-            return self._telecharger_facture_definitive(
-                facture=facture,
-                filename=(
-                    f"facture_{safe_numero}.pdf"
-                ),
-            )
-
-        # ====================================================
-        # 11. AUTRES TYPES NON AUTORISÉS
-        # ====================================================
-
-        return error_response(
-            code="INVALID_INVOICE_TYPE",
-            message=(
-                "Seules les proformas et les "
-                "factures définitives sont autorisées."
-            ),
-            status_code=status.HTTP_400_BAD_REQUEST,
+        return self._telecharger_facture_definitive(
+            facture=facture,
+            filename=f"facture_{safe_numero}.pdf",
         )
+
 
 class ExportFacturesExcelView(APIView):
     """
@@ -8880,7 +8758,6 @@ def _resolve_vendor_for_update(
 
     return vendor, None
 
-
 # ============================================================
 # 4. METTRE À JOUR LE CLIENT
 # ============================================================
@@ -8890,78 +8767,104 @@ def _update_client_if_provided(
     vente,
 ):
     """
-    Associe un client à la vente.
+    Récupère ou crée le client d'une vente modifiable.
 
-    Si un téléphone est fourni :
-    - réutilise le client existant ;
-    - ou crée un nouveau client.
+    La fonction doit être appelée dans une transaction
+    atomique, après vérification des permissions,
+    verrouillage de la vente et contrôle des paiements.
 
-    Sans téléphone :
-    - crée un client distinct.
+    Le client peut être remplacé avant tout paiement.
 
-    Retourne None pour conserver le contrat existant.
+    Aucune modification automatique de la fiche
+    d'un client existant n'est autorisée.
+
+    Retourne None en cas de succès ou une Response
+    en cas d'erreur.
     """
 
+    # ========================================================
+    # 1. VÉRIFIER LA TRANSACTION
+    # ========================================================
+
+    if not transaction.get_connection().in_atomic_block:
+
+        raise RuntimeError(
+            "_update_client_if_provided doit être "
+            "appelé dans transaction.atomic()."
+        )
+
+    # ========================================================
+    # 2. VÉRIFIER LES DONNÉES CLIENT
+    # ========================================================
+
     if "client" not in data:
+
         return None
 
     client_data = data.get("client")
 
-    if not client_data:
+    if client_data is None or client_data == {}:
+
         return None
 
-    nom = str(
-        client_data.get("nom") or ""
-    ).strip()
+    if not isinstance(client_data, dict):
 
-    prenom = str(
-        client_data.get("prenom") or ""
-    ).strip()
-
-    telephone = str(
-        client_data.get("telephone") or ""
-    ).strip() or None
-
-    if telephone:
-
-        client, _ = Client.objects.get_or_create(
-            telephone=telephone,
-            defaults={
-                "nom": nom,
-                "prenom": prenom,
-            },
+        return error_response(
+            code="INVALID_CLIENT_DATA",
+            message=(
+                "Les informations du client "
+                "doivent être un objet JSON."
+            ),
+            status_code=status.HTTP_400_BAD_REQUEST,
         )
 
-        update_fields = []
+    # ========================================================
+    # 3. RÉCUPÉRER OU CRÉER LE CLIENT
+    # ========================================================
 
-        if client.nom != nom:
-            client.nom = nom
-            update_fields.append("nom")
+    try:
 
-        if client.prenom != prenom:
-            client.prenom = prenom
-            update_fields.append("prenom")
+        with transaction.atomic():
 
-        if update_fields:
-            client.save(
-                update_fields=update_fields
+            client, _ = recuperer_ou_creer_client(
+                client_data=client_data,
+                bijouterie=vente.bijouterie,
+                telephone_obligatoire=False,
             )
 
-    else:
+            # ================================================
+            # 4. ASSOCIATION À LA VENTE
+            # ================================================
 
-        client = Client.objects.create(
-            nom=nom,
-            prenom=prenom,
-            telephone=None,
+            if vente.client_id != client.pk:
+
+                vente.client = client
+
+                vente.full_clean()
+
+                vente.save(
+                    update_fields=["client"]
+                )
+
+    except DjangoValidationError as exc:
+
+        return error_response(
+            code="CLIENT_INVALID",
+            message=(
+                "Impossible d'associer "
+                "le client à la vente."
+            ),
+            status_code=status.HTTP_400_BAD_REQUEST,
+            details=(
+                getattr(exc, "message_dict", None)
+                or getattr(exc, "messages", None)
+                or str(exc)
+            ),
         )
 
-    if vente.client_id != client.id:
-
-        vente.client = client
-
-        vente.save(
-            update_fields=["client"]
-        )
+    # ========================================================
+    # 5. SUCCÈS
+    # ========================================================
 
     return None
 

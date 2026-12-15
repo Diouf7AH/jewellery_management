@@ -5,10 +5,12 @@
 
 from dateutil.relativedelta import relativedelta
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db.models import Q
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.http import content_disposition_header
 from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
 from rest_framework import generics, status
@@ -34,100 +36,35 @@ from reparation.serializers import (PaiementReparationCreateSerializer,
                                     ReparationDetailSerializer,
                                     ReparationListSerializer)
 from reparation.services.paiement_reparation_service import payer_reparation
+from reparation.services.recu_paiement import generer_recu_paiement_pdf
 from reparation.services.reparation_service import (
     ROLES_PAIEMENT, ROLES_RECU_PAIEMENT,
     verifier_permission_dossier_reparation, verifier_permission_reparation)
-from reparation.services.ticket_de_restitution import \
-    generer_recu_paiement_reparation_pdf
 from reparation.services.ticket_reparation_A5 import generer_ticket_depot_pdf
 from store.models import Bijouterie
 
 # ============================================================
-# DJANGO REST FRAMEWORK
-# ============================================================
-
-
-
-# ============================================================
-# SWAGGER
-# ============================================================
-
-
-
-
-# ============================================================
-# BACKEND — BIJOUTERIES ET PAGINATION
-# ============================================================
-
-
-
-# ============================================================
-# BACKEND — PERMISSIONS
-# ============================================================
-
-
-
-# ============================================================
-# BACKEND — RÔLES
-# ============================================================
-
-
-
-# ============================================================
-# MODÈLES
-# ============================================================
-
-
-
-# ============================================================
-# SERIALIZERS
-# ============================================================
-
-
-
-# ============================================================
-# SERVICES — RÉPARATIONS ET PERMISSIONS
-# ============================================================
-
-
-
-# ============================================================
-# SERVICES — PAIEMENT
-# ============================================================
-
-
-
-# ============================================================
-# SERVICES — TICKET DE DÉPÔT PDF A5
-# ============================================================
-
-
-
-# ============================================================
-# SERVICES — REÇU DE PAIEMENT PDF 80 MM
-# ============================================================
-
-
-# ============================================================
-# LISTE DES RÉPARATIONS
+# LISTE DES PRESTATIONS DE NETTOYAGE ET DE RÉPARATION
 # ============================================================
 
 class ReparationListAPIView(generics.ListAPIView):
     """
-    Liste paginée des réparations Rio-Gold.
+    Liste paginée des prestations de nettoyage
+    et de réparation Rio-Gold.
 
     Permissions :
-    - Admin : toutes les réparations.
-    - Manager : réparations de ses bijouteries.
-    - Vendeur : uniquement ses propres réparations.
-    - Caissier : toutes les réparations de sa bijouterie.
+    - Admin : toutes les bijouteries autorisées.
+    - Manager : uniquement ses bijouteries.
+    - Vendeur : uniquement ses propres dossiers
+                dans sa bijouterie.
+    - Caissier : tous les dossiers de sa bijouterie.
 
     Filtres :
-    - periode : 1_mois, 3_mois, 1_an, tout
-    - statut
-    - paiement_effectue : true, false
-    - bijouterie_id
-    - search : numéro de réparation
+    - periode : 1_mois, 3_mois, 1_an, tout.
+    - statut : en_cours, pret_paye, tout.
+    - type_prestation : nettoyage, reparation, tout.
+    - bijouterie_id.
+    - search : numéro du dossier.
 
     Pagination :
     - 20 résultats par défaut.
@@ -163,29 +100,42 @@ class ReparationListAPIView(generics.ListAPIView):
     @swagger_auto_schema(
         operation_id="reparationList",
 
-        operation_summary="Lister les réparations",
+        operation_summary=(
+            "Lister les nettoyages et réparations"
+        ),
 
         operation_description=(
-            "Retourne la liste paginée des réparations "
+            "Retourne la liste paginée des prestations "
             "accessibles à l'utilisateur connecté.\n\n"
 
             "### Rôles autorisés\n"
-            "- Administrateur : toutes les réparations.\n"
-            "- Manager : réparations de ses bijouteries.\n"
-            "- Vendeur : uniquement ses propres réparations "
+            "- Administrateur : toutes les bijouteries "
+            "autorisées.\n"
+            "- Manager : uniquement ses bijouteries.\n"
+            "- Vendeur : uniquement ses propres dossiers "
             "dans sa bijouterie.\n"
-            "- Caissier : toutes les réparations "
+            "- Caissier : tous les dossiers "
             "de sa bijouterie.\n"
             "- Acheteur : accès interdit.\n\n"
 
+            "### Types de prestations\n"
+            "- nettoyage : nettoyage de bijoux.\n"
+            "- reparation : réparation de bijoux.\n\n"
+
+            "### Statuts\n"
+            "- en_cours : prestation enregistrée "
+            "et non payée.\n"
+            "- pret_paye : prestation terminée "
+            "et intégralement payée.\n\n"
+
             "### Filtres disponibles\n"
             "- Période.\n"
-            "- Statut de la réparation.\n"
-            "- Paiement effectué ou non.\n"
+            "- Statut.\n"
+            "- Type de prestation.\n"
             "- Bijouterie.\n"
-            "- Numéro de réparation.\n\n"
+            "- Numéro du dossier.\n\n"
 
-            "Par défaut, seules les réparations "
+            "Par défaut, seules les prestations "
             "du dernier mois sont retournées."
         ),
 
@@ -209,28 +159,26 @@ class ReparationListAPIView(generics.ListAPIView):
             openapi.Parameter(
                 "statut",
                 openapi.IN_QUERY,
-                description="Statut de la réparation.",
+                description="Statut de la prestation.",
                 type=openapi.TYPE_STRING,
                 enum=[
                     "tout",
-                    *[
-                        valeur
-                        for valeur, _
-                        in Reparation.Statut.choices
-                    ],
+                    *Reparation.Statut.values,
                 ],
                 default="tout",
                 required=False,
             ),
 
             openapi.Parameter(
-                "paiement_effectue",
+                "type_prestation",
                 openapi.IN_QUERY,
-                description=(
-                    "Filtrer les réparations payées "
-                    "ou non payées."
-                ),
-                type=openapi.TYPE_BOOLEAN,
+                description="Type de prestation.",
+                type=openapi.TYPE_STRING,
+                enum=[
+                    "tout",
+                    *Reparation.TypePrestation.values,
+                ],
+                default="tout",
                 required=False,
             ),
 
@@ -245,7 +193,7 @@ class ReparationListAPIView(generics.ListAPIView):
             openapi.Parameter(
                 "search",
                 openapi.IN_QUERY,
-                description="Numéro de réparation.",
+                description="Numéro du dossier.",
                 type=openapi.TYPE_STRING,
                 required=False,
             ),
@@ -273,10 +221,15 @@ class ReparationListAPIView(generics.ListAPIView):
         ],
 
         responses={
+
             200: openapi.Response(
-                description="Liste paginée des réparations.",
+                description=(
+                    "Liste paginée des prestations."
+                ),
+
                 schema=openapi.Schema(
                     type=openapi.TYPE_OBJECT,
+
                     properties={
 
                         "count": openapi.Schema(
@@ -304,8 +257,11 @@ class ReparationListAPIView(generics.ListAPIView):
             ),
 
             400: "Paramètres invalides.",
+
             401: "Authentification obligatoire.",
+
             403: "Accès refusé.",
+
             404: "Page introuvable.",
         },
 
@@ -319,6 +275,10 @@ class ReparationListAPIView(generics.ListAPIView):
             **kwargs,
         )
 
+        # ====================================================
+        # PROTECTION DES DONNÉES
+        # ====================================================
+
         response["Cache-Control"] = (
             "private, no-store, max-age=0"
         )
@@ -331,11 +291,12 @@ class ReparationListAPIView(generics.ListAPIView):
 
     def get_queryset(self):
 
-        # ----------------------------------------------------
-        # SWAGGER
-        # ----------------------------------------------------
+        # ====================================================
+        # 1. SWAGGER
+        # ====================================================
 
         if getattr(self, "swagger_fake_view", False):
+
             return Reparation.objects.none()
 
         user = self.request.user
@@ -343,7 +304,7 @@ class ReparationListAPIView(generics.ListAPIView):
         params = self.request.query_params
 
         # ====================================================
-        # 1. VÉRIFICATION DU RÔLE
+        # 2. VÉRIFIER LE RÔLE
         # ====================================================
 
         role = (
@@ -357,17 +318,17 @@ class ReparationListAPIView(generics.ListAPIView):
 
             raise PermissionDenied(
                 "Vous n'êtes pas autorisé à consulter "
-                "les réparations."
+                "les prestations."
             )
 
         # ====================================================
-        # 2. BIJOUTERIES ET VENDEUR CONNECTÉ
+        # 3. DÉTERMINER LES BIJOUTERIES ACCESSIBLES
         # ====================================================
 
         vendor = None
 
         # ----------------------------------------------------
-        # ADMINISTRATEUR — TOUTES LES BIJOUTERIES
+        # 3.1 ADMINISTRATEUR
         # ----------------------------------------------------
 
         if role == ROLE_ADMIN:
@@ -375,7 +336,7 @@ class ReparationListAPIView(generics.ListAPIView):
             bijouteries = get_user_bijouteries(user)
 
         # ----------------------------------------------------
-        # MANAGER — SES BIJOUTERIES
+        # 3.2 MANAGER
         # ----------------------------------------------------
 
         elif role == ROLE_MANAGER:
@@ -399,7 +360,7 @@ class ReparationListAPIView(generics.ListAPIView):
             bijouteries = manager.bijouteries.all()
 
         # ----------------------------------------------------
-        # VENDEUR — SA BIJOUTERIE
+        # 3.3 VENDEUR
         # ----------------------------------------------------
 
         elif role == ROLE_VENDOR:
@@ -426,7 +387,7 @@ class ReparationListAPIView(generics.ListAPIView):
             )
 
         # ----------------------------------------------------
-        # CAISSIER — SA BIJOUTERIE
+        # 3.4 CAISSIER
         # ----------------------------------------------------
 
         elif role == ROLE_CASHIER:
@@ -453,7 +414,7 @@ class ReparationListAPIView(generics.ListAPIView):
             )
 
         # ----------------------------------------------------
-        # AUTRES RÔLES
+        # 3.5 AUTRES RÔLES
         # ----------------------------------------------------
 
         else:
@@ -462,9 +423,9 @@ class ReparationListAPIView(generics.ListAPIView):
                 "Accès refusé."
             )
 
-        # ----------------------------------------------------
-        # BIJOUTERIES ACCESSIBLES
-        # ----------------------------------------------------
+        # ====================================================
+        # 4. VÉRIFIER LES BIJOUTERIES ACCESSIBLES
+        # ====================================================
 
         if not bijouteries.exists():
 
@@ -473,7 +434,7 @@ class ReparationListAPIView(generics.ListAPIView):
             )
 
         # ====================================================
-        # 3. QUERYSET OPTIMISÉ
+        # 5. QUERYSET OPTIMISÉ
         # ====================================================
 
         queryset = (
@@ -484,18 +445,17 @@ class ReparationListAPIView(generics.ListAPIView):
                 "vendeur",
                 "paiement",
             )
+            .prefetch_related(
+                "bijoux",
+            )
             .filter(
                 bijouterie__in=bijouteries,
             )
         )
 
         # ====================================================
-        # 4. PÉRIMÈTRE VENDEUR
+        # 6. PÉRIMÈTRE VENDEUR
         # ====================================================
-
-        # Cette restriction concerne uniquement le vendeur.
-        # Le caissier consulte toutes les réparations
-        # de sa bijouterie, quel que soit le vendeur.
 
         if vendor is not None:
 
@@ -505,7 +465,7 @@ class ReparationListAPIView(generics.ListAPIView):
             )
 
         # ====================================================
-        # 5. FILTRE BIJOUTERIE
+        # 7. FILTRE BIJOUTERIE
         # ====================================================
 
         bijouterie_id = (
@@ -519,6 +479,7 @@ class ReparationListAPIView(generics.ListAPIView):
                 bijouterie_id = int(bijouterie_id)
 
                 if bijouterie_id <= 0:
+
                     raise ValueError
 
             except (TypeError, ValueError):
@@ -543,7 +504,7 @@ class ReparationListAPIView(generics.ListAPIView):
             )
 
         # ====================================================
-        # 6. FILTRE PÉRIODE
+        # 8. FILTRE PÉRIODE
         # ====================================================
 
         periode = (
@@ -580,7 +541,7 @@ class ReparationListAPIView(generics.ListAPIView):
             )
 
         # ====================================================
-        # 7. FILTRE STATUT
+        # 9. FILTRE STATUT
         # ====================================================
 
         statut = (
@@ -588,22 +549,14 @@ class ReparationListAPIView(generics.ListAPIView):
             or "tout"
         ).strip().lower()
 
-        statuts_valides = {
-            valeur
-            for valeur, _ in Reparation.Statut.choices
-        }
-
         if statut != "tout":
 
-            if statut not in statuts_valides:
+            if statut not in Reparation.Statut.values:
 
                 raise ValidationError({
                     "statut": (
-                        "Statut invalide. "
                         "Valeurs autorisées : "
-                        + ", ".join(
-                            sorted(statuts_valides)
-                        )
+                        "en_cours, pret_paye, tout."
                     )
                 })
 
@@ -612,34 +565,34 @@ class ReparationListAPIView(generics.ListAPIView):
             )
 
         # ====================================================
-        # 8. FILTRE PAIEMENT
+        # 10. FILTRE TYPE DE PRESTATION
         # ====================================================
 
-        paiement_effectue = (
-            params.get("paiement_effectue") or ""
+        type_prestation = (
+            params.get("type_prestation", "tout")
+            or "tout"
         ).strip().lower()
 
-        if paiement_effectue:
+        if type_prestation != "tout":
 
-            if paiement_effectue not in {
-                "true",
-                "false",
-            }:
+            if (
+                type_prestation
+                not in Reparation.TypePrestation.values
+            ):
 
                 raise ValidationError({
-                    "paiement_effectue": (
-                        "Valeurs autorisées : true, false."
+                    "type_prestation": (
+                        "Valeurs autorisées : "
+                        "nettoyage, reparation, tout."
                     )
                 })
 
             queryset = queryset.filter(
-                paiement__isnull=(
-                    paiement_effectue == "false"
-                ),
+                type_prestation=type_prestation,
             )
 
         # ====================================================
-        # 9. RECHERCHE PAR NUMÉRO DE RÉPARATION
+        # 11. RECHERCHE PAR NUMÉRO DE DOSSIER
         # ====================================================
 
         search = (
@@ -653,31 +606,39 @@ class ReparationListAPIView(generics.ListAPIView):
             )
 
         # ====================================================
-        # 10. TRI FINAL
+        # 12. TRI FINAL
         # ====================================================
 
         return queryset.order_by(
             "-date_depot",
             "-pk",
         )
-        
+
 
 # ============================================================
-# CRÉATION D'UNE RÉPARATION
+# CRÉATION D'UNE PRESTATION DE NETTOYAGE OU DE RÉPARATION
 # ============================================================
 
 class ReparationCreateAPIView(GenericAPIView):
     """
-    Enregistre une réparation contenant un ou plusieurs bijoux.
+    Enregistre une prestation de nettoyage
+    ou de réparation.
+
+    Composition :
+    - Nettoyage : une seule ligne descriptive globale.
+    - Réparation : une ligne par bijou.
 
     Rôles autorisés :
     - Administrateur.
     - Manager.
     - Vendeur.
 
-    Aucun paiement à la création.
-    Aucune Vente, VenteAutre ou Facture.
-    Retour du ticket de dépôt PDF A5.
+    Règles métier :
+    - Client identifié lors du dépôt.
+    - Statut initial EN_COURS.
+    - Aucun paiement à la création.
+    - Aucune Vente, VenteAutre ou Facture.
+    - Bon de dépôt PDF A5 disponible après création.
     """
 
     permission_classes = [
@@ -700,39 +661,61 @@ class ReparationCreateAPIView(GenericAPIView):
         operation_id="reparationCreate",
 
         operation_summary=(
-            "Enregistrer une réparation"
+            "Enregistrer un nettoyage ou une réparation"
         ),
 
         operation_description=(
-            "Enregistre un dossier de réparation "
-            "contenant un ou plusieurs bijoux.\n\n"
+            "Enregistre une prestation de nettoyage "
+            "ou de réparation.\n\n"
+
+            "### Types de prestations\n"
+            "- nettoyage : une seule ligne descriptive "
+            "avec un prix global.\n"
+            "- reparation : une ligne par bijou "
+            "avec un prix individuel.\n\n"
 
             "### Rôles autorisés\n"
-            "- Administrateur : toutes les bijouteries.\n"
-            "- Manager : ses bijouteries.\n"
-            "- Vendeur : sa bijouterie.\n"
+            "- Administrateur : toutes les bijouteries "
+            "autorisées.\n"
+            "- Manager : uniquement ses bijouteries.\n"
+            "- Vendeur : uniquement sa bijouterie.\n"
             "- Caissier : accès interdit.\n"
             "- Acheteur : accès interdit.\n\n"
 
             "### Fonctionnement\n"
             "- Vérification des données transmises.\n"
             "- Vérification des permissions utilisateur.\n"
-            "- Création du dossier de réparation.\n"
-            "- Enregistrement des bijoux à réparer.\n"
+            "- Vérification de la bijouterie.\n"
+            "- Identification du client.\n"
+            "- Création du dossier de prestation.\n"
+            "- Enregistrement des lignes.\n"
+            "- Calcul du montant total.\n"
+            "- Affectation automatique du statut en_cours.\n"
             "- Aucun paiement à la création.\n"
             "- Aucune facture ni proforma.\n"
-            "- Retour de l'URL du ticket de dépôt PDF A5.\n\n"
+            "- Retour de l'URL du bon de dépôt PDF A5.\n\n"
 
-            "Le ticket PDF est généré à la demande."
+            "### Statuts de la prestation\n"
+            "- en_cours : prestation enregistrée "
+            "et non payée.\n"
+            "- pret_paye : prestation terminée "
+            "et intégralement payée.\n\n"
+
+            "Le passage au statut pret_paye est effectué "
+            "exclusivement par le service de paiement.\n\n"
+
+            "Le bon de dépôt PDF est généré à la demande."
         ),
 
         request_body=ReparationCreateSerializer,
 
         responses={
+
             201: openapi.Response(
                 description=(
-                    "Réparation enregistrée avec succès."
+                    "Prestation enregistrée avec succès."
                 ),
+
                 schema=openapi.Schema(
                     type=openapi.TYPE_OBJECT,
 
@@ -740,16 +723,23 @@ class ReparationCreateAPIView(GenericAPIView):
 
                         "success": openapi.Schema(
                             type=openapi.TYPE_BOOLEAN,
+                            example=True,
                         ),
 
                         "message": openapi.Schema(
                             type=openapi.TYPE_STRING,
+                            example=(
+                                "Nettoyage enregistré "
+                                "avec succès."
+                            ),
                         ),
 
                         "reparation": openapi.Schema(
                             type=openapi.TYPE_OBJECT,
                             description=(
-                                "Dossier complet de réparation."
+                                "Dossier complet "
+                                "de la prestation "
+                                "au statut en_cours."
                             ),
                         ),
 
@@ -766,6 +756,18 @@ class ReparationCreateAPIView(GenericAPIView):
                                 "type": openapi.Schema(
                                     type=openapi.TYPE_STRING,
                                     example="application/pdf",
+                                ),
+
+                                "type_prestation": (
+                                    openapi.Schema(
+                                        type=openapi.TYPE_STRING,
+                                        enum=(
+                                            Reparation
+                                            .TypePrestation
+                                            .values
+                                        ),
+                                        example="nettoyage",
+                                    )
                                 ),
 
                                 "url": openapi.Schema(
@@ -808,7 +810,7 @@ class ReparationCreateAPIView(GenericAPIView):
         )
 
         # ====================================================
-        # 2. CRÉER LA RÉPARATION
+        # 2. CRÉER LA PRESTATION
         # ====================================================
 
         try:
@@ -828,7 +830,7 @@ class ReparationCreateAPIView(GenericAPIView):
             ) from exc
 
         # ====================================================
-        # 3. CONSTRUIRE L'URL DU TICKET PDF A5
+        # 3. CONSTRUIRE L'URL DU BON DE DÉPÔT PDF A5
         # ====================================================
 
         ticket_url = request.build_absolute_uri(
@@ -850,24 +852,47 @@ class ReparationCreateAPIView(GenericAPIView):
         )
 
         # ====================================================
-        # 5. RÉPONSE ANGULAR
+        # 5. MESSAGE DE CONFIRMATION
         # ====================================================
 
-        return Response(
+        if (
+            reparation.type_prestation
+            == Reparation.TypePrestation.NETTOYAGE
+        ):
+
+            message = (
+                "Nettoyage enregistré avec succès. "
+                "Le bon de nettoyage PDF A5 est disponible."
+            )
+
+        else:
+
+            message = (
+                "Réparation enregistrée avec succès. "
+                "Le bon de réparation PDF A5 est disponible."
+            )
+
+        # ====================================================
+        # 6. PRÉPARER LA RÉPONSE ANGULAR
+        # ====================================================
+
+        response = Response(
             {
                 "success": True,
 
-                "message": (
-                    "Réparation enregistrée avec succès. "
-                    "Le ticket de dépôt PDF A5 est disponible."
-                ),
+                "message": message,
 
                 "reparation": resultat.data,
 
                 "ticket": {
+
                     "format": "A5",
 
                     "type": "application/pdf",
+
+                    "type_prestation": (
+                        reparation.type_prestation
+                    ),
 
                     "url": ticket_url,
 
@@ -879,30 +904,52 @@ class ReparationCreateAPIView(GenericAPIView):
 
             status=status.HTTP_201_CREATED,
         )
-        
+
+        # ====================================================
+        # 7. PROTECTION DES DONNÉES DU CLIENT
+        # ====================================================
+
+        response["Cache-Control"] = (
+            "private, no-store, max-age=0"
+        )
+
+        # ====================================================
+        # 8. RETOURNER LA RÉPONSE
+        # ====================================================
+
+        return response
+
 
 # ============================================================
-# TICKET DE DÉPÔT DE RÉPARATION — PDF A5
+# DÉTAIL D'UNE PRESTATION DE NETTOYAGE OU DE RÉPARATION
 # ============================================================
 
-class TicketDepotReparationAPIView(APIView):
+class ReparationDetailAPIView(generics.RetrieveAPIView):
     """
-    Génère le ticket de dépôt PDF A5.
+    Retourne les informations détaillées d'un dossier
+    de nettoyage ou de réparation.
 
     Permissions :
-    - Admin : toutes les réparations.
-    - Manager : réparations de ses bijouteries.
-    - Vendeur : uniquement ses propres réparations
+    - Administrateur : toutes les bijouteries autorisées.
+    - Manager : uniquement ses bijouteries.
+    - Vendeur : uniquement ses propres dossiers
                 dans sa bijouterie.
+    - Caissier : tous les dossiers de sa bijouterie.
 
-    Le caissier et l'acheteur ne sont pas autorisés.
+    Cette opération est exclusivement en lecture seule.
 
-    Le PDF est généré à la demande.
+    Elle ne modifie :
+    - ni le dossier ;
+    - ni le statut ;
+    - ni le paiement ;
+    - ni la restitution.
     """
+
+    serializer_class = ReparationDetailSerializer
 
     permission_classes = [
         IsStaffAuthenticated,
-        CanViewReparationDepositTicket,
+        CanViewReparation,
     ]
 
     http_method_names = [
@@ -911,10 +958,13 @@ class TicketDepotReparationAPIView(APIView):
         "options",
     ]
 
+    lookup_field = "pk"
+
     ALLOWED_ROLES = {
         ROLE_ADMIN,
         ROLE_MANAGER,
         ROLE_VENDOR,
+        ROLE_CASHIER,
     }
 
     # ========================================================
@@ -922,77 +972,114 @@ class TicketDepotReparationAPIView(APIView):
     # ========================================================
 
     @swagger_auto_schema(
-        operation_id="reparationTicketDepot",
+        operation_id="reparationDetail",
 
         operation_summary=(
-            "Consulter le ticket de dépôt PDF A5"
+            "Consulter le détail d'un nettoyage "
+            "ou d'une réparation"
         ),
 
         operation_description=(
-            "Génère le ticket de dépôt d'une réparation "
-            "au format PDF A5.\n\n"
+            "Retourne les informations complètes "
+            "d'un dossier de prestation.\n\n"
 
             "### Rôles autorisés\n"
-            "- Administrateur : toutes les réparations.\n"
-            "- Manager : réparations de ses bijouteries.\n"
-            "- Vendeur : uniquement ses propres réparations "
+            "- Administrateur : toutes les bijouteries "
+            "autorisées.\n"
+            "- Manager : uniquement ses bijouteries.\n"
+            "- Vendeur : uniquement ses propres dossiers "
             "dans sa bijouterie.\n"
-            "- Caissier : accès interdit.\n"
+            "- Caissier : tous les dossiers "
+            "de sa bijouterie.\n"
             "- Acheteur : accès interdit.\n\n"
 
-            "### Fonctionnement\n"
-            "- Vérification des permissions.\n"
-            "- Vérification de la bijouterie.\n"
-            "- Récupération du dossier et de ses bijoux.\n"
-            "- Génération du ticket PDF A5 à la demande.\n"
-            "- Affichage du PDF dans le navigateur.\n"
-            "- Possibilité d'impression et de réimpression.\n\n"
+            "### Informations retournées\n"
+            "- Numéro et UUID du dossier.\n"
+            "- Type de prestation.\n"
+            "- Bijouterie.\n"
+            "- Client.\n"
+            "- Vendeur.\n"
+            "- Lignes de la prestation.\n"
+            "- Nombre de lignes.\n"
+            "- Nombre de bijoux pour une réparation.\n"
+            "- Montant total convenu.\n"
+            "- Date de dépôt et date prévue.\n"
+            "- Statut technique.\n"
+            "- Statut simplifié pour Angular.\n"
+            "- État d'avancement des travaux.\n"
+            "- Informations de paiement.\n"
+            "- Informations de restitution.\n"
+            "- Disponibilité du bon de dépôt PDF A5.\n"
+            "- Disponibilité du reçu de paiement PDF 80 mm.\n\n"
 
-            "Cette opération ne modifie ni le statut "
-            "ni le paiement de la réparation."
+            "Cette opération est exclusivement "
+            "en lecture seule."
         ),
 
         manual_parameters=[
-
             openapi.Parameter(
                 "pk",
                 openapi.IN_PATH,
                 description=(
-                    "Identifiant de la réparation."
+                    "Identifiant du dossier "
+                    "de nettoyage ou de réparation."
                 ),
                 type=openapi.TYPE_INTEGER,
                 required=True,
             ),
         ],
 
-        produces=["application/pdf"],
-
         responses={
-            200: openapi.Response(
-                description="Ticket de dépôt PDF A5.",
-                schema=openapi.Schema(
-                    type=openapi.TYPE_FILE,
-                ),
-            ),
-
-            400: "Données de réparation invalides.",
+            200: ReparationDetailSerializer,
 
             401: "Authentification obligatoire.",
 
             403: "Accès refusé.",
 
-            404: "Réparation introuvable ou inaccessible.",
+            404: (
+                "Dossier introuvable ou inaccessible."
+            ),
         },
 
         tags=["Gestion des Réparations"],
     )
-    def get(self, request, pk):
+    def get(self, request, *args, **kwargs):
+
+        response = super().get(
+            request,
+            *args,
+            **kwargs,
+        )
 
         # ====================================================
-        # 1. UTILISATEUR CONNECTÉ
+        # PROTECTION DES DONNÉES DU CLIENT
         # ====================================================
 
-        user = request.user
+        response["Cache-Control"] = (
+            "private, no-store, max-age=0"
+        )
+
+        return response
+
+    # ========================================================
+    # QUERYSET
+    # ========================================================
+
+    def get_queryset(self):
+
+        # ====================================================
+        # 1. SWAGGER
+        # ====================================================
+
+        if getattr(self, "swagger_fake_view", False):
+
+            return Reparation.objects.none()
+
+        user = self.request.user
+
+        # ====================================================
+        # 2. VÉRIFIER LE RÔLE
+        # ====================================================
 
         role = (
             get_role_name(user) or ""
@@ -1005,11 +1092,11 @@ class TicketDepotReparationAPIView(APIView):
 
             raise PermissionDenied(
                 "Vous n'êtes pas autorisé à consulter "
-                "ce ticket de dépôt."
+                "ce dossier."
             )
 
         # ====================================================
-        # 2. QUERYSET OPTIMISÉ
+        # 3. QUERYSET OPTIMISÉ
         # ====================================================
 
         queryset = (
@@ -1018,6 +1105,10 @@ class TicketDepotReparationAPIView(APIView):
                 "bijouterie",
                 "client",
                 "vendeur",
+                "restitue_par",
+                "paiement__mode_paiement",
+                "paiement__compte_depot",
+                "paiement__created_by",
             )
             .prefetch_related(
                 "bijoux",
@@ -1025,11 +1116,11 @@ class TicketDepotReparationAPIView(APIView):
         )
 
         # ====================================================
-        # 3. PÉRIMÈTRE D'ACCÈS
+        # 4. PÉRIMÈTRE D'ACCÈS
         # ====================================================
 
         # ----------------------------------------------------
-        # ADMINISTRATEUR — TOUTES LES RÉPARATIONS
+        # 4.1 ADMINISTRATEUR
         # ----------------------------------------------------
 
         if role == ROLE_ADMIN:
@@ -1041,7 +1132,7 @@ class TicketDepotReparationAPIView(APIView):
             )
 
         # ----------------------------------------------------
-        # MANAGER — SES BIJOUTERIES
+        # 4.2 MANAGER — SES BIJOUTERIES
         # ----------------------------------------------------
 
         elif role == ROLE_MANAGER:
@@ -1069,7 +1160,7 @@ class TicketDepotReparationAPIView(APIView):
             )
 
         # ----------------------------------------------------
-        # VENDEUR — UNIQUEMENT SES PROPRES RÉPARATIONS
+        # 4.3 VENDEUR — SES PROPRES DOSSIERS
         # ----------------------------------------------------
 
         elif role == ROLE_VENDOR:
@@ -1096,24 +1187,70 @@ class TicketDepotReparationAPIView(APIView):
                 bijouterie_id=vendor.bijouterie_id,
             )
 
+        # ----------------------------------------------------
+        # 4.4 CAISSIER — SA BIJOUTERIE
+        # ----------------------------------------------------
+
+        elif role == ROLE_CASHIER:
+
+            cashier = getattr(
+                user,
+                "staff_cashier_profile",
+                None,
+            )
+
+            if not (
+                cashier
+                and cashier.verifie
+                and cashier.bijouterie_id
+            ):
+
+                raise PermissionDenied(
+                    "Profil caissier introuvable, "
+                    "désactivé ou sans bijouterie."
+                )
+
+            queryset = queryset.filter(
+                bijouterie_id=cashier.bijouterie_id,
+            )
+
+        # ----------------------------------------------------
+        # 4.5 AUTRES RÔLES
+        # ----------------------------------------------------
+
+        else:
+
+            raise PermissionDenied(
+                "Accès refusé."
+            )
+
         # ====================================================
-        # 4. RÉCUPÉRATION DE LA RÉPARATION
+        # 5. RETOURNER LE QUERYSET AUTORISÉ
         # ====================================================
 
-        reparation = get_object_or_404(
-            queryset,
-            pk=pk,
-        )
+        return queryset
+
+    # ========================================================
+    # RÉCUPÉRATION ET VÉRIFICATION DU DOSSIER
+    # ========================================================
+
+    def get_object(self):
 
         # ====================================================
-        # 5. VÉRIFICATION DES PERMISSIONS MÉTIER
+        # 1. RÉCUPÉRER LE DOSSIER AUTORISÉ
+        # ====================================================
+
+        reparation = super().get_object()
+
+        # ====================================================
+        # 2. VÉRIFIER LES PERMISSIONS MÉTIER
         # ====================================================
 
         try:
 
-            verifier_permission_reparation(
-                user=user,
-                bijouterie=reparation.bijouterie,
+            verifier_permission_dossier_reparation(
+                user=self.request.user,
+                reparation=reparation,
                 roles_autorises=self.ALLOWED_ROLES,
             )
 
@@ -1130,7 +1267,334 @@ class TicketDepotReparationAPIView(APIView):
             ) from exc
 
         # ====================================================
-        # 6. GÉNÉRATION DU TICKET PDF A5
+        # 3. RETOURNER LE DOSSIER
+        # ====================================================
+
+        return reparation
+
+
+# ============================================================
+# BON DE DÉPÔT — NETTOYAGE OU RÉPARATION — PDF A5
+# ============================================================
+
+class TicketDepotReparationAPIView(APIView):
+    """
+    Génère le bon de dépôt PDF A5 d'une prestation
+    de nettoyage ou de réparation.
+
+    Documents :
+    - Nettoyage : BON DE NETTOYAGE.
+    - Réparation : BON DE RÉPARATION.
+
+    Permissions :
+    - Administrateur : toutes les bijouteries autorisées.
+    - Manager : uniquement ses bijouteries.
+    - Vendeur : uniquement ses propres dossiers
+                dans sa bijouterie.
+
+    Le caissier et l'acheteur ne sont pas autorisés.
+
+    Le PDF est généré à la demande.
+
+    Cette opération ne crée aucun paiement et ne modifie
+    ni le statut ni la restitution de la prestation.
+    """
+
+    permission_classes = [
+        IsStaffAuthenticated,
+        CanViewReparationDepositTicket,
+    ]
+
+    http_method_names = [
+        "get",
+        "head",
+        "options",
+    ]
+
+    ALLOWED_ROLES = {
+        ROLE_ADMIN,
+        ROLE_MANAGER,
+        ROLE_VENDOR,
+    }
+
+    # ========================================================
+    # SWAGGER
+    # ========================================================
+
+    @swagger_auto_schema(
+        operation_id="reparationTicketDepot",
+
+        operation_summary=(
+            "Consulter le bon de nettoyage "
+            "ou de réparation — PDF A5"
+        ),
+
+        operation_description=(
+            "Génère le bon de dépôt d'une prestation "
+            "de nettoyage ou de réparation "
+            "au format PDF A5.\n\n"
+
+            "### Documents disponibles\n"
+            "- Nettoyage : bon de nettoyage PDF A5.\n"
+            "- Réparation : bon de réparation PDF A5.\n\n"
+
+            "### Rôles autorisés\n"
+            "- Administrateur : toutes les bijouteries "
+            "autorisées.\n"
+            "- Manager : uniquement ses bijouteries.\n"
+            "- Vendeur : uniquement ses propres dossiers "
+            "dans sa bijouterie.\n"
+            "- Caissier : accès interdit.\n"
+            "- Acheteur : accès interdit.\n\n"
+
+            "### Fonctionnement\n"
+            "- Vérification des permissions utilisateur.\n"
+            "- Vérification de la bijouterie.\n"
+            "- Vérification de l'accès au dossier.\n"
+            "- Récupération du client et des lignes.\n"
+            "- Identification du type de prestation.\n"
+            "- Génération du bon PDF A5 à la demande.\n"
+            "- Affichage du PDF dans le navigateur.\n"
+            "- Possibilité d'impression et de réimpression.\n\n"
+
+            "### Règles métier\n"
+            "- Aucun paiement obligatoire pour obtenir "
+            "le bon de dépôt.\n"
+            "- Aucun nouvel encaissement.\n"
+            "- Aucune modification du statut.\n"
+            "- Aucune restitution physique.\n"
+            "- Aucune création de facture.\n\n"
+
+            "Le bon de dépôt ne constitue pas "
+            "une preuve de paiement."
+        ),
+
+        manual_parameters=[
+            openapi.Parameter(
+                "pk",
+                openapi.IN_PATH,
+                description=(
+                    "Identifiant du dossier de nettoyage "
+                    "ou de réparation."
+                ),
+                type=openapi.TYPE_INTEGER,
+                required=True,
+            ),
+        ],
+
+        produces=["application/pdf"],
+
+        responses={
+            200: openapi.Response(
+                description=(
+                    "Bon de nettoyage ou de réparation "
+                    "au format PDF A5."
+                ),
+                schema=openapi.Schema(
+                    type=openapi.TYPE_FILE,
+                ),
+            ),
+
+            400: (
+                "Données de la prestation invalides "
+                "ou document indisponible."
+            ),
+
+            401: "Authentification obligatoire.",
+
+            403: "Accès refusé.",
+
+            404: "Dossier introuvable ou inaccessible.",
+        },
+
+        tags=["Gestion des Réparations"],
+    )
+    def get(self, request, pk):
+
+        # ====================================================
+        # 1. VÉRIFIER L'UTILISATEUR CONNECTÉ
+        # ====================================================
+
+        user = request.user
+
+        role = (
+            get_role_name(user) or ""
+        ).strip().lower()
+
+        if (
+            not user.is_active
+            or role not in self.ALLOWED_ROLES
+        ):
+
+            raise PermissionDenied(
+                "Vous n'êtes pas autorisé à consulter "
+                "ce bon de dépôt."
+            )
+
+        # ====================================================
+        # 2. QUERYSET OPTIMISÉ
+        # ====================================================
+
+        queryset = (
+            Reparation.objects
+            .select_related(
+                "bijouterie",
+                "client",
+                "vendeur",
+            )
+            .prefetch_related(
+                "bijoux",
+            )
+        )
+
+        # ====================================================
+        # 3. PÉRIMÈTRE D'ACCÈS
+        # ====================================================
+
+        # ----------------------------------------------------
+        # 3.1 ADMINISTRATEUR
+        # ----------------------------------------------------
+
+        if role == ROLE_ADMIN:
+
+            bijouteries = get_user_bijouteries(user)
+
+            queryset = queryset.filter(
+                bijouterie__in=bijouteries,
+            )
+
+        # ----------------------------------------------------
+        # 3.2 MANAGER — UNIQUEMENT SES BIJOUTERIES
+        # ----------------------------------------------------
+
+        elif role == ROLE_MANAGER:
+
+            manager = getattr(
+                user,
+                "staff_manager_profile",
+                None,
+            )
+
+            if not (
+                manager
+                and manager.verifie
+            ):
+
+                raise PermissionDenied(
+                    "Profil manager introuvable "
+                    "ou désactivé."
+                )
+
+            queryset = queryset.filter(
+                bijouterie__in=(
+                    manager.bijouteries.all()
+                ),
+            )
+
+        # ----------------------------------------------------
+        # 3.3 VENDEUR — UNIQUEMENT SES PROPRES DOSSIERS
+        # ----------------------------------------------------
+
+        elif role == ROLE_VENDOR:
+
+            vendor = getattr(
+                user,
+                "staff_vendor_profile",
+                None,
+            )
+
+            if not (
+                vendor
+                and vendor.verifie
+                and vendor.bijouterie_id
+            ):
+
+                raise PermissionDenied(
+                    "Profil vendeur introuvable, "
+                    "désactivé ou sans bijouterie."
+                )
+
+            queryset = queryset.filter(
+                vendeur_id=vendor.pk,
+                bijouterie_id=vendor.bijouterie_id,
+            )
+
+        # ----------------------------------------------------
+        # 3.4 AUTRES RÔLES
+        # ----------------------------------------------------
+
+        else:
+
+            raise PermissionDenied(
+                "Accès refusé."
+            )
+
+        # ====================================================
+        # 4. RÉCUPÉRER LE DOSSIER AUTORISÉ
+        # ====================================================
+
+        reparation = get_object_or_404(
+            queryset,
+            pk=pk,
+        )
+
+        self.check_object_permissions(
+            request,
+            reparation,
+        )
+
+        # ====================================================
+        # 5. VÉRIFIER LES PERMISSIONS MÉTIER
+        # ====================================================
+
+        try:
+
+            verifier_permission_dossier_reparation(
+                user=user,
+                reparation=reparation,
+                roles_autorises=self.ALLOWED_ROLES,
+            )
+
+        except DjangoValidationError as exc:
+
+            if hasattr(exc, "message_dict"):
+
+                raise PermissionDenied(
+                    exc.message_dict,
+                ) from exc
+
+            raise PermissionDenied(
+                exc.messages,
+            ) from exc
+
+        # ====================================================
+        # 6. IDENTIFIER LE TYPE DE DOCUMENT
+        # ====================================================
+
+        if (
+            reparation.type_prestation
+            == Reparation.TypePrestation.NETTOYAGE
+        ):
+
+            prefixe_document = "bon-nettoyage"
+
+        elif (
+            reparation.type_prestation
+            == Reparation.TypePrestation.REPARATION
+        ):
+
+            prefixe_document = "bon-reparation"
+
+        else:
+
+            raise ValidationError({
+                "type_prestation": (
+                    "Type de prestation invalide."
+                )
+            })
+
+        # ====================================================
+        # 7. GÉNÉRER LE BON DE DÉPÔT PDF A5
         # ====================================================
 
         try:
@@ -1152,7 +1616,16 @@ class TicketDepotReparationAPIView(APIView):
             ) from exc
 
         # ====================================================
-        # 7. RÉPONSE PDF
+        # 8. PRÉPARER LE NOM DU DOCUMENT
+        # ====================================================
+
+        nom_document = (
+            f"{prefixe_document}-"
+            f"{reparation.numero_reparation}.pdf"
+        )
+
+        # ====================================================
+        # 9. PRÉPARER LA RÉPONSE PDF
         # ====================================================
 
         response = HttpResponse(
@@ -1161,12 +1634,14 @@ class TicketDepotReparationAPIView(APIView):
         )
 
         response["Content-Disposition"] = (
-            'inline; filename="ticket-depot-'
-            f'{reparation.numero_reparation}.pdf"'
+            content_disposition_header(
+                as_attachment=False,
+                filename=nom_document,
+            )
         )
 
         # ====================================================
-        # 8. PROTECTION DU DOCUMENT
+        # 10. PROTECTION DU DOCUMENT
         # ====================================================
 
         response["Cache-Control"] = (
@@ -1176,6 +1651,10 @@ class TicketDepotReparationAPIView(APIView):
         response["X-Content-Type-Options"] = (
             "nosniff"
         )
+
+        # ====================================================
+        # 11. RETOURNER LE DOCUMENT PDF
+        # ====================================================
 
         return response
 
@@ -1330,7 +1809,7 @@ class PaiementReparationAPIView(APIView):
 
                         "statut_reparation": openapi.Schema(
                             type=openapi.TYPE_STRING,
-                            example=Reparation.Statut.PRET,
+                            example=Reparation.Statut.PRET_PAYE,
                         ),
 
                         "restitution_effectuee": openapi.Schema(
@@ -1801,7 +2280,7 @@ class RecuPaiementReparationAPIView(APIView):
 
         try:
 
-            pdf = generer_recu_paiement_reparation_pdf(
+            pdf = generer_recu_paiement_pdf(
                 reparation
             )
 

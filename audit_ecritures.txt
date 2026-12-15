@@ -1,0 +1,85 @@
+administration/management/commands/init_admin_principal.py:543:            .get_or_create(
+administration/services/session_service.py:383:    ).update(
+administration/services/session_service.py:462:    ).update(
+compte_depot/services/idempotence_services.py:135:            .get_or_create(
+compte_depot/views.py:871:                ClientBijouterie.objects.get_or_create(
+e_commerce/serializers/administration/home.py:376:            data.update(attrs)
+e_commerce/serializers/administration/home.py:446:            return super().update(
+e_commerce/services/confirmation_paiement.py:228:    LivraisonEcommerce.objects.get_or_create(
+e_commerce/services/disponibilite_service.py:572:        ).update(
+e_commerce/services/erp_sale.py:108:    mode, _ = ModePaiement.objects.get_or_create(
+e_commerce/services/stock.py:60:            .update(
+inventory/services/idempotence_service.py:156:        .get_or_create(
+inventory/services/inventory_adjustment_service.py:293:        .update(
+inventory/tests/test_inventory_audit_service.py:76:        params.update(overrides)
+inventory/tests/test_return_in_service.py:71:        params.update(overrides)
+order/services/commande_matiere_service.py:56:    stock, _ = MatierePremiereStock.objects.select_for_update().get_or_create(
+purchase/views.py:1298:        fournisseur, _ = Fournisseur.objects.update_or_create(
+purchase/views.py:3540:#                 Fournisseur.objects.update_or_create(
+purchase/views.py:3978:            Fournisseur.objects.update_or_create(
+reparation/services/reparation_service.py:803:    compteur, _ = ReparationCounter.objects.get_or_create(
+sale/counters.py:33:                        .get_or_create(bijouterie=bijouterie, day=today, defaults={"last_value": 0}))
+sale/models.py:1118:            update_fields.update({
+sale/models.py:1873:            ).update(
+sale/models.py:2277:    mode, _ = ModePaiement.objects.get_or_create(
+sale/services/client_bijouterie_service.py:263:        ClientBijouterie.objects.get_or_create(
+sale/services/return_service.py:456:        Stock.objects.filter(pk=stock.pk).update(
+sale/services/sale_service.py:379:        ClientBijouterie.objects.get_or_create(
+sale/services/vendor_stock_service.py:417:        .update(
+sale/signals.py:72:        ModePaiement.objects.update_or_create(
+sale/tests/factories.py:47:    defaults.update(overrides)
+sale/tests/factories.py:65:    defaults.update(overrides)
+sale/tests/factories.py:93:    defaults.update(overrides)
+sale/tests/factories.py:121:    defaults.update(overrides)
+sale/tests/factories.py:149:    defaults.update(overrides)
+sale/tests/factories.py:168:    defaults.update(overrides)
+sale/tests/factories.py:188:    defaults.update(overrides)
+sale/tests/factories.py:203:    defaults.update(overrides)
+sale/tests/factories.py:214:    instance, _ = Purete.objects.get_or_create(
+sale/tests/factories.py:232:    tarif, _ = MarquePurete.objects.update_or_create(
+sale/tests/factories.py:285:    defaults.update(overrides)
+sale/tests/factories.py:304:    defaults.update(overrides)
+sale/tests/factories.py:331:    defaults.update(overrides)
+sale/tests/factories.py:357:    defaults.update(overrides)
+sale/tests/factories.py:388:    defaults.update(overrides)
+sale/tests/factories.py:459:    defaults.update(overrides)
+sale/tests/factories.py:465:        ClientBijouterie.objects.get_or_create(
+sale/tests/factories.py:493:    defaults.update(overrides)
+sale/tests/factories.py:497:    ClientBijouterie.objects.get_or_create(
+sale/tests/factories.py:523:    defaults.update(overrides)
+sale/tests/factories.py:563:    defaults.update(overrides)
+sale/tests/factories.py:565:    mode, _ = ModePaiement.objects.update_or_create(
+sale/tests/test_facture_pdf_api.py:641:        ).update(
+sale/tests/test_finalisation_facture.py:616:        ).update(
+sale/tests/test_paiement_depot_integration.py:756:        ClientBijouterie.objects.get_or_create(
+sale/tests/test_paiement_depot_integration.py:1253:        ClientBijouterie.objects.get_or_create(
+sale/tests/test_paiement_idempotence.py:144:        donnees.update(kwargs)
+sale/tests/test_paiement_idempotence.py:663:        donnees.update(kwargs)
+sale/tests/test_paiement_service.py:328:        donnees.update(kwargs)
+sale/views.py:8927:        client, _ = Client.objects.get_or_create(
+sale/views.py:11023:                .get_or_create(
+sale/views.py:11045:                .update(
+staff/services/staff_service.py:249:    role_obj, _ = Role.objects.get_or_create(
+staff/tests/test_staff_api.py:23:        admin_role, _ = Role.objects.get_or_create(role=ROLE_ADMIN)
+staff/tests/test_staff_service_integration.py:21:        cls.admin_role, _ = Role.objects.get_or_create(role=ROLE_ADMIN)
+stock/services/magasin_to_vendor_service.py:351:            .update(
+stock/services/magasin_to_vendor_service.py:429:            .update(
+stock_matiere_premiere/views.py:476:            stock, _ = MatierePremiereStock.objects.select_for_update().get_or_create(
+stock_matiere_premiere/views.py:871:#             stock, _ = MatierePremiereStock.objects.select_for_update().get_or_create(
+stock_matiere_premiere/views.py:1016:            stock, _ = MatierePremiereStock.objects.select_for_update().get_or_create(
+stock_matiere_premiere/views.py:1742:        stock_raffine, _ = StockRaffine.objects.select_for_update().get_or_create(
+store/models.py:24:    Purete.objects.get_or_create(id=1, defaults={'purete': 21})
+store/models.py:25:    Purete.objects.get_or_create(id=2, defaults={'purete': 18})
+store/models.py:28:    # return Purete.objects.get_or_create(id=1, defaults={'purete': 21})[0].id
+store/models.py:29:    return Purete.objects.get_or_create(id=2, defaults={'purete': 18})[0].id
+store/serializers.py:332:            return super().update(
+store/serializers.py:857:            return super().update(
+store/views.py:1245:            Modele.objects.get_or_create(modele=modele_nom.strip().title())
+store/views.py:1247:        marque, _ = Marque.objects.get_or_create(marque=marque_nom)
+userauths/models.py:65:        admin_role, _ = Role.objects.get_or_create(role="admin")
+userauths/models.py:336:            admin_role, _ = Role.objects.get_or_create(
+userauths/signals.py:196:    Profile.objects.using(database).get_or_create(
+userauths/signals.py:258:        RoleModel.objects.using(using).get_or_create(
+userauths/views.py:248:    User.objects.filter(pk=user.pk).update(
+userauths/views.py:333:            User.objects.filter(pk=user.pk).update(
+userauths/views.py:2540:        profile, _ = Profile.objects.get_or_create(

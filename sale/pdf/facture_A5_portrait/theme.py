@@ -2,18 +2,94 @@
 
 from __future__ import annotations
 
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Optional
 
 from django.conf import settings
 from reportlab.lib import colors
+from reportlab.lib.pagesizes import A5
+from reportlab.lib.units import mm
 
-from sale.services.facture_pdf_data_service import validate_pdf_amount
 from sale.services.pdf_amount_validation import validate_pdf_amount
 
 # ============================================================
-# 1. COULEURS RIO-GOLD
+# 1. DIMENSIONS DE LA FACTURE A5 PORTRAIT
+# ============================================================
+
+PAGE_SIZE = A5
+
+PAGE_WIDTH, PAGE_HEIGHT = PAGE_SIZE
+
+
+# ============================================================
+# 2. MARGES DE SÉCURITÉ
+# ============================================================
+
+MARGIN_LEFT = 10 * mm
+MARGIN_RIGHT = 10 * mm
+MARGIN_TOP = 10 * mm
+MARGIN_BOTTOM = 10 * mm
+
+
+# ============================================================
+# 3. ZONE UTILE D'IMPRESSION
+# ============================================================
+
+CONTENT_WIDTH = (
+    PAGE_WIDTH
+    - MARGIN_LEFT
+    - MARGIN_RIGHT
+)
+
+CONTENT_HEIGHT = (
+    PAGE_HEIGHT
+    - MARGIN_TOP
+    - MARGIN_BOTTOM
+)
+
+CONTENT_LEFT = MARGIN_LEFT
+
+CONTENT_RIGHT = (
+    PAGE_WIDTH - MARGIN_RIGHT
+)
+
+CONTENT_TOP = (
+    PAGE_HEIGHT - MARGIN_TOP
+)
+
+CONTENT_BOTTOM = MARGIN_BOTTOM
+
+
+# ============================================================
+# 4. DIMENSIONS GRAPHIQUES
+# ============================================================
+
+SECTION_GAP = 4 * mm
+
+COLUMN_PADDING = 2 * mm
+
+TABLE_HEADER_HEIGHT = 8 * mm
+
+TABLE_ROW_HEIGHT = 7 * mm
+
+TABLE_ROW_DETAIL_HEIGHT = 9 * mm
+
+QR_SIZE = 25 * mm
+
+LOGO_WIDTH = 29 * mm
+
+LOGO_HEIGHT = 27 * mm
+
+RECAP_TITLE_OFFSET = 43 * mm
+
+# Seuil provisoire de sécurité.
+# Sera ajusté après la correction de bottom.py.
+BOTTOM_RESERVED_HEIGHT = 90 * mm
+
+
+# ============================================================
+# 5. COULEURS RIO-GOLD
 # ============================================================
 
 BLACK = colors.black
@@ -26,19 +102,23 @@ MUTED = colors.HexColor("#6B6B6B")
 
 GOLD = colors.HexColor("#D4AF37")
 
+# Couleurs complémentaires pour les prochains
+# composants de la facture.
+
+BRAND_BLACK = colors.HexColor("#141414")
+
+GOLD_DARK = colors.HexColor("#806020")
+
+IVORY = colors.HexColor("#F8F5EE")
+
 
 # ============================================================
-# 2. UTILITAIRES TEXTE
+# 6. UTILITAIRES TEXTE
 # ============================================================
 
 def safe(value) -> str:
     """
     Convertit une valeur en chaîne de caractères.
-
-    Exemples :
-        None       -> ""
-        150000     -> "150000"
-        "Rio-Gold" -> "Rio-Gold"
     """
 
     if value is None:
@@ -48,9 +128,20 @@ def safe(value) -> str:
 
 
 # ============================================================
-# 3. FORMATAGE DES MONTANTS FCFA
+# 7. FORMATAGE DES MONTANTS FCFA
 # ============================================================
+
 def money_fcfa(value) -> str:
+    """
+    Formate un montant financier en FCFA.
+
+    Aucun montant invalide ne doit être
+    remplacé silencieusement par zéro.
+
+    L'arrondi à l'unité concerne uniquement
+    l'affichage du montant dans le PDF.
+    """
+
     montant = validate_pdf_amount(
         value,
         "montant_affichage",
@@ -61,10 +152,14 @@ def money_fcfa(value) -> str:
         rounding=ROUND_HALF_UP,
     )
 
-    return f"{montant:,.0f}".replace(",", " ") + " FCFA"
+    return (
+        f"{montant:,.0f}".replace(",", " ")
+        + " FCFA"
+    )
+
 
 # ============================================================
-# 4. OUTILS GRAPHIQUES REPORTLAB
+# 8. OUTILS GRAPHIQUES REPORTLAB
 # ============================================================
 
 def pill(
@@ -78,13 +173,6 @@ def pill(
 ):
     """
     Dessine un rectangle arrondi rempli.
-
-    Paramètres :
-        c      : Canvas ReportLab
-        x, y   : Position
-        w, h   : Dimensions
-        fill   : Couleur de remplissage
-        radius : Rayon des coins
 
     L'état graphique du canvas est restauré
     après le dessin.
@@ -122,7 +210,7 @@ def pill(
 
 
 # ============================================================
-# 5. GESTION DES LOGOS
+# 9. GESTION SÉCURISÉE DES LOGOS
 # ============================================================
 
 def _logo_path(
@@ -134,15 +222,10 @@ def _logo_path(
         MEDIA_ROOT/logo/
 
     Sécurité :
-        - Nom de fichier simple uniquement.
-        - Aucun chemin absolu.
-        - Aucun chemin parent.
-        - Le fichier doit exister.
-        - Le fichier doit être régulier.
-
-    Retour :
-        Chemin absolu du logo si trouvé.
-        None sinon.
+        - nom de fichier simple uniquement ;
+        - aucun chemin absolu ;
+        - aucun chemin parent ;
+        - fichier existant et régulier.
     """
 
     media_root = getattr(
@@ -159,8 +242,6 @@ def _logo_path(
 
     filename = str(filename)
 
-    # Refuser les chemins comportant des séparateurs
-    # ou des références au dossier parent.
     if (
         filename in {".", ".."}
         or "/" in filename
@@ -198,15 +279,12 @@ def _logo_path(
 
 
 # ============================================================
-# 6. LOGO DORÉ
+# 10. LOGO DORÉ
 # ============================================================
 
 def get_logo_gold() -> Optional[str]:
     """
-    Retourne le chemin du logo doré.
-
-    Fichier :
-        MEDIA_ROOT/logo/gold_logo.png
+    MEDIA_ROOT/logo/gold_logo.png
     """
 
     return _logo_path(
@@ -215,15 +293,12 @@ def get_logo_gold() -> Optional[str]:
 
 
 # ============================================================
-# 7. LOGO NOIR
+# 11. LOGO NOIR
 # ============================================================
 
 def get_logo_noir() -> Optional[str]:
     """
-    Retourne le chemin du logo noir.
-
-    Fichier :
-        MEDIA_ROOT/logo/logo_noir.png
+    MEDIA_ROOT/logo/logo_noir.png
     """
 
     return _logo_path(
@@ -232,15 +307,12 @@ def get_logo_noir() -> Optional[str]:
 
 
 # ============================================================
-# 8. LOGO BLANC
+# 12. LOGO BLANC
 # ============================================================
 
 def get_logo_blanc() -> Optional[str]:
     """
-    Retourne le chemin du logo blanc.
-
-    Fichier :
-        MEDIA_ROOT/logo/logo_blanc.png
+    MEDIA_ROOT/logo/logo_blanc.png
     """
 
     return _logo_path(
@@ -249,10 +321,41 @@ def get_logo_blanc() -> Optional[str]:
 
 
 # ============================================================
-# 9. EXPORTS
+# 13. EXPORTS PUBLICS
 # ============================================================
 
 __all__ = [
+
+    # Dimensions de la page
+    "PAGE_SIZE",
+    "PAGE_WIDTH",
+    "PAGE_HEIGHT",
+
+    # Marges
+    "MARGIN_LEFT",
+    "MARGIN_RIGHT",
+    "MARGIN_TOP",
+    "MARGIN_BOTTOM",
+
+    # Zone utile
+    "CONTENT_WIDTH",
+    "CONTENT_HEIGHT",
+    "CONTENT_LEFT",
+    "CONTENT_RIGHT",
+    "CONTENT_TOP",
+    "CONTENT_BOTTOM",
+
+    # Dimensions graphiques
+    "SECTION_GAP",
+    "COLUMN_PADDING",
+    "TABLE_HEADER_HEIGHT",
+    "TABLE_ROW_HEIGHT",
+    "TABLE_ROW_DETAIL_HEIGHT",
+    "QR_SIZE",
+    "LOGO_WIDTH",
+    "LOGO_HEIGHT",
+
+    # Couleurs
     "BLACK",
     "WHITE",
     "DARK",
@@ -260,11 +363,20 @@ __all__ = [
     "LINE",
     "MUTED",
     "GOLD",
+    "BRAND_BLACK",
+    "GOLD_DARK",
+    "IVORY",
+
+    # Utilitaires
     "safe",
     "money_fcfa",
     "pill",
+
+    # Logos
     "get_logo_gold",
     "get_logo_noir",
     "get_logo_blanc",
-]
 
+    "RECAP_TITLE_OFFSET",
+    "BOTTOM_RESERVED_HEIGHT",
+]

@@ -1,4 +1,4 @@
-# reparation/services/ticket_de_restitution.py
+# reparation/services/recu_paiement.py
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
-from reportlab.platypus import (HRFlowable, KeepTogether, Paragraph,
-                                SimpleDocTemplate, Spacer, Table, TableStyle)
+from reportlab.platypus import (HRFlowable, Paragraph, SimpleDocTemplate,
+                                Spacer, Table, TableStyle)
 
 from reparation.models import PaiementReparation, Reparation
 
@@ -83,13 +83,6 @@ def _montant(valeur):
         .replace(",", " ")
         + " FCFA"
     )
-
-
-def _poids(valeur):
-    if valeur is None:
-        return "-"
-
-    return f"{_decimal(valeur):.3f} g"
 
 
 def _date(valeur):
@@ -278,143 +271,62 @@ def _ligne_info(libelle, valeur, styles):
         ]),
     )
 
-
-# ============================================================
-# DÉTAIL D'UN BIJOU
-# ============================================================
-
-def _bloc_bijou(bijou, numero, styles):
-
-    elements = []
-
-    elements.append(
-        Paragraph(
-            f"<b>BIJOU N° {numero}</b>",
-            styles["normal"],
-        )
-    )
-
-    elements.append(
-        Paragraph(
-            "Type : "
-            + _html(
-                getattr(bijou, "type_bijou", None)
-            ),
-            styles["petit"],
-        )
-    )
-
-    elements.append(
-        Paragraph(
-            "Description : "
-            + _html(
-                getattr(
-                    bijou,
-                    "description_bijou",
-                    None,
-                )
-            ),
-            styles["petit"],
-        )
-    )
-
-    elements.append(
-        Paragraph(
-            "Poids : "
-            + _html(
-                _poids(
-                    getattr(bijou, "poids", None)
-                )
-            )
-            + " | Pureté : "
-            + _html(
-                getattr(bijou, "purete", None)
-            ),
-            styles["petit"],
-        )
-    )
-
-    travail = (
-        getattr(
-            bijou,
-            "travail_effectue",
-            None,
-        )
-        or getattr(
-            bijou,
-            "travail_demande",
-            None,
-        )
-    )
-
-    elements.append(
-        Paragraph(
-            "Travail : " + _html(travail),
-            styles["petit"],
-        )
-    )
-
-    elements.append(
-        Paragraph(
-            "<b>Prix : "
-            + _html(
-                _montant(
-                    getattr(
-                        bijou,
-                        "prix_reparation",
-                        ZERO,
-                    )
-                )
-            )
-            + "</b>",
-            styles["normal"],
-        )
-    )
-
-    elements.append(Spacer(1, 2 * mm))
-
-    return elements
-
-
 # ============================================================
 # VÉRIFICATION DU PAIEMENT
 # ============================================================
-# ============================================================
-# VÉRIFICATION DU PAIEMENT ET DE LA RESTITUTION
-# ============================================================
 
 def _verifier_paiement(reparation):
+    """
+    Vérifie que le dossier permet la génération
+    du reçu de paiement thermique.
+
+    Conditions :
+    - Dossier enregistré.
+    - Type de prestation valide.
+    - Statut PRET_PAYE.
+    - Paiement intégral enregistré.
+
+    Aucun changement de statut.
+    Aucune modification en base de données.
+    """
+
+    # ========================================================
+    # 1. VÉRIFIER LE DOSSIER
+    # ========================================================
 
     if reparation is None or reparation.pk is None:
-
         raise ValidationError(
-            "La réparation est introuvable."
+            "Le dossier de prestation est introuvable."
         )
 
-    # --------------------------------------------------------
-    # 1. Vérifier la restitution
-    # --------------------------------------------------------
-
-    if reparation.statut != Reparation.Statut.RESTITUE:
-
-        raise ValidationError(
-            "Le ticket final est disponible uniquement "
-            "après la restitution des bijoux."
-        )
+    # ========================================================
+    # 2. VÉRIFIER LE TYPE DE PRESTATION
+    # ========================================================
 
     if (
-        reparation.date_restitution is None
-        or reparation.restitue_par_id is None
+        reparation.type_prestation
+        not in Reparation.TypePrestation.values
     ):
-
         raise ValidationError(
-            "La restitution physique des bijoux "
-            "n'est pas confirmée."
+            "Le type de prestation est invalide."
         )
 
-    # --------------------------------------------------------
-    # 2. Récupérer le paiement
-    # --------------------------------------------------------
+    # ========================================================
+    # 3. VÉRIFIER LE STATUT
+    # ========================================================
+
+    if reparation.statut != Reparation.Statut.PRET_PAYE:
+
+        raise ValidationError({
+            "statut": (
+                "Le reçu de paiement est disponible "
+                "uniquement après le paiement intégral."
+            )
+        })
+
+    # ========================================================
+    # 4. RÉCUPÉRER LE PAIEMENT
+    # ========================================================
 
     try:
 
@@ -422,14 +334,16 @@ def _verifier_paiement(reparation):
 
     except PaiementReparation.DoesNotExist as exc:
 
-        raise ValidationError(
-            "Aucun paiement n'est enregistré "
-            "pour cette réparation."
-        ) from exc
+        raise ValidationError({
+            "paiement": (
+                "Aucun paiement n'est enregistré "
+                "pour cette prestation."
+            )
+        }) from exc
 
-    # --------------------------------------------------------
-    # 3. Vérifier le montant
-    # --------------------------------------------------------
+    # ========================================================
+    # 5. VÉRIFIER LE MONTANT
+    # ========================================================
 
     total = _decimal(
         reparation.prix_convenu
@@ -441,30 +355,35 @@ def _verifier_paiement(reparation):
 
     if total <= ZERO:
 
-        raise ValidationError(
-            "Le montant total de la réparation "
-            "doit être supérieur à zéro."
-        )
+        raise ValidationError({
+            "prix_convenu": (
+                "Le montant total de la prestation "
+                "doit être supérieur à zéro."
+            )
+        })
 
     if montant_paye != total:
 
-        raise ValidationError(
-            "Le ticket est indisponible : "
-            "le paiement n'est pas intégral."
-        )
+        raise ValidationError({
+            "paiement": (
+                "Le reçu est indisponible : "
+                "le paiement n'est pas intégral."
+            )
+        })
+
+    # ========================================================
+    # 6. RETOURNER LE PAIEMENT
+    # ========================================================
 
     return paiement
 
-
-
 # ============================================================
-# CONSTRUCTION DU CONTENU
+# CONSTRUCTION DU CONTENU DU REÇU
 # ============================================================
 
 def _construire_elements(
     reparation,
     paiement,
-    bijoux,
     styles,
 ):
 
@@ -480,11 +399,7 @@ def _construire_elements(
     elements.append(
         Paragraph(
             _html(
-                getattr(
-                    bijouterie,
-                    "nom",
-                    "RIO-GOLD",
-                )
+                getattr(bijouterie, "nom", "RIO-GOLD")
             ),
             styles["enseigne"],
         )
@@ -492,14 +407,7 @@ def _construire_elements(
 
     elements.append(
         Paragraph(
-            "REÇU DE PAIEMENT ET DE RESTITUTION",
-            styles["titre"],
-        )
-    )
-
-    elements.append(
-        Paragraph(
-            "RÉPARATION DE BIJOUX",
+            "Depuis 1973",
             styles["centre"],
         )
     )
@@ -508,10 +416,33 @@ def _construire_elements(
         Paragraph(
             "Tél : "
             + _html(
-                _telephone_bijouterie(
-                    bijouterie
-                )
+                _telephone_bijouterie(bijouterie)
             ),
+            styles["centre"],
+        )
+    )
+
+    elements.append(Spacer(1, 3 * mm))
+
+    elements.append(
+        Paragraph(
+            "REÇU DE PAIEMENT",
+            styles["titre"],
+        )
+    )
+
+    if (
+        reparation.type_prestation
+        == Reparation.TypePrestation.NETTOYAGE
+    ):
+        titre_prestation = "NETTOYAGE DE BIJOUX"
+
+    else:
+        titre_prestation = "RÉPARATION DE BIJOUX"
+
+    elements.append(
+        Paragraph(
+            titre_prestation,
             styles["centre"],
         )
     )
@@ -534,7 +465,7 @@ def _construire_elements(
 
     informations = [
         (
-            "N° réparation",
+            "N° dossier",
             reparation.numero_reparation,
         ),
         (
@@ -547,19 +478,16 @@ def _construire_elements(
         ),
         (
             "Téléphone",
-            getattr(
-                client,
-                "telephone",
-                None,
-            ),
+            getattr(client, "telephone", None),
         ),
         (
-            "Nombre bijoux",
-            len(bijoux),
+            "Encaissé par",
+            _nom_utilisateur(paiement.created_by),
         ),
     ]
 
     for libelle, valeur in informations:
+
         elements.append(
             _ligne_info(
                 libelle,
@@ -579,59 +507,24 @@ def _construire_elements(
     )
 
     # --------------------------------------------------------
-    # 3. DÉTAILS DES BIJOUX
+    # 3. INFORMATIONS DU PAIEMENT
     # --------------------------------------------------------
+
+    elements.append(Spacer(1, 2 * mm))
 
     elements.append(
-        Paragraph(
-            "DÉTAILS DES RÉPARATIONS",
-            styles["section"],
+        _ligne_info(
+            "Montant convenu",
+            _montant(reparation.prix_convenu),
+            styles,
         )
     )
-
-    for index, bijou in enumerate(
-        bijoux,
-        start=1,
-    ):
-
-        numero = (
-            getattr(
-                bijou,
-                "numero_ligne",
-                None,
-            )
-            or index
-        )
-
-        elements.extend(
-            _bloc_bijou(
-                bijou,
-                numero,
-                styles,
-            )
-        )
-
-    elements.append(
-        HRFlowable(
-            width="100%",
-            thickness=0.7,
-            color=NOIR,
-        )
-    )
-
-    elements.append(Spacer(1, 3 * mm))
-
-    # --------------------------------------------------------
-    # 4. PAIEMENT
-    # --------------------------------------------------------
 
     elements.append(
         Paragraph(
             "TOTAL PAYÉ : "
             + _html(
-                _montant(
-                    paiement.montant_paye
-                )
+                _montant(paiement.montant_paye)
             ),
             styles["total"],
         )
@@ -641,14 +534,10 @@ def _construire_elements(
 
     paiement_infos = [
         (
-            "Mode",
+            "Mode de paiement",
             _libelle_mode_paiement(
                 paiement.mode_paiement
             ),
-        ),
-        (
-            "Référence",
-            paiement.reference,
         ),
         (
             "Reste à payer",
@@ -656,15 +545,20 @@ def _construire_elements(
         ),
     ]
 
-    if paiement.compte_depot_id:
+    if (
+        paiement.reference
+        and paiement.mode_paiement.code != "depot"
+    ):
+
         paiement_infos.append(
             (
-                "Compte dépôt",
-                paiement.compte_depot.numero_compte,
+                "Référence",
+                paiement.reference,
             )
         )
 
     for libelle, valeur in paiement_infos:
+
         elements.append(
             _ligne_info(
                 libelle,
@@ -683,79 +577,10 @@ def _construire_elements(
     )
 
     # --------------------------------------------------------
-    # 5. RESTITUTION PHYSIQUE
+    # 4. PIED DE PAGE
     # --------------------------------------------------------
-
-    est_restituee = (
-        reparation.statut
-        == reparation.Statut.RESTITUE
-    )
 
     elements.append(Spacer(1, 3 * mm))
-
-    elements.append(
-        HRFlowable(
-            width="100%",
-            thickness=0.5,
-            color=BORDURE,
-        )
-    )
-
-    elements.append(Spacer(1, 2 * mm))
-
-    if est_restituee:
-
-        elements.append(
-            Paragraph(
-                "BIJOUX RESTITUÉS AU CLIENT",
-                styles["statut"],
-            )
-        )
-
-        elements.append(
-            _ligne_info(
-                "Date restitution",
-                _date(
-                    reparation.date_restitution
-                ),
-                styles,
-            )
-        )
-
-        elements.append(
-            _ligne_info(
-                "Remis par",
-                _nom_utilisateur(
-                    reparation.restitue_par
-                ),
-                styles,
-            )
-        )
-
-    else:
-
-        elements.append(
-            Paragraph(
-                "BIJOUX NON ENCORE RESTITUÉS",
-                styles["statut"],
-            )
-        )
-
-        elements.append(
-            Paragraph(
-                "Ce document confirme le paiement "
-                "intégral de la réparation. "
-                "Il ne constitue pas une preuve "
-                "de remise physique des bijoux.",
-                styles["petit"],
-            )
-        )
-
-    # --------------------------------------------------------
-    # 6. PIED DE PAGE
-    # --------------------------------------------------------
-
-    elements.append(Spacer(1, 4 * mm))
 
     elements.append(
         HRFlowable(
@@ -774,33 +599,48 @@ def _construire_elements(
         )
     )
 
+    elements.append(
+        Paragraph(
+            "L'élégance à l'état pur",
+            styles["centre"],
+        )
+    )
+
     return elements
 
 
 # ============================================================
-# GÉNÉRATION DU REÇU THERMIQUE 80 MM
+# GÉNÉRATION DU REÇU DE PAIEMENT THERMIQUE 80 MM
 # ============================================================
-# ============================================================
-# GÉNÉRATION DU TICKET THERMIQUE 80 MM
-# ============================================================
-
-def generer_recu_paiement_reparation_pdf(
+def generer_recu_paiement_pdf(
     reparation,
 ) -> bytes:
     """
-    Génère le ticket thermique PDF 80 mm.
+    Génère le reçu de paiement PDF au format
+    thermique 80 mm.
+
+    Prestations prises en charge :
+        - Réparation.
+        - Nettoyage.
 
     Conditions :
-    - Paiement intégral obligatoire.
-    - Réparation au statut RESTITUE.
-    - Remise physique confirmée.
-    - Tous les bijoux associés au dossier.
+        - Dossier valide.
+        - Paiement intégral enregistré.
+        - Statut PRET_PAYE.
+
+    Le reçu est disponible immédiatement après
+    l'encaissement intégral.
 
     Aucune modification en base de données.
+    Aucun changement de statut.
+    Aucun nouvel encaissement.
+
+    Retour :
+        bytes : contenu du PDF.
     """
 
     # ========================================================
-    # 1. VÉRIFIER LE PAIEMENT ET LA RESTITUTION
+    # 1. VÉRIFIER LE PAIEMENT
     # ========================================================
 
     paiement = _verifier_paiement(
@@ -808,63 +648,23 @@ def generer_recu_paiement_reparation_pdf(
     )
 
     # ========================================================
-    # 2. CHARGER LES BIJOUX
-    # ========================================================
-
-    bijoux = list(
-        reparation.bijoux.all().order_by(
-            "numero_ligne",
-            "pk",
-        )
-    )
-
-    if not bijoux:
-
-        raise ValidationError(
-            "Aucun bijou n'est associé "
-            "à cette réparation."
-        )
-
-    reparation.verifier_total_bijoux()
-
-    # ========================================================
-    # 3. VÉRIFIER LES TRAVAUX EFFECTUÉS
-    # ========================================================
-
-    bijoux_incomplets = [
-        bijou.numero_ligne
-        for bijou in bijoux
-        if not (bijou.travail_effectue or "").strip()
-    ]
-
-    if bijoux_incomplets:
-
-        raise ValidationError({
-            "bijoux": (
-                "Le travail effectué est manquant "
-                f"pour les bijoux : {bijoux_incomplets}."
-            )
-        })
-
-    # ========================================================
-    # 4. PRÉPARER LES STYLES
+    # 2. PRÉPARER LES STYLES
     # ========================================================
 
     styles = _creer_styles()
 
     # ========================================================
-    # 5. CONSTRUIRE LE CONTENU
+    # 3. CONSTRUIRE LE CONTENU
     # ========================================================
 
     elements = _construire_elements(
         reparation,
         paiement,
-        bijoux,
         styles,
     )
 
     # ========================================================
-    # 6. CALCULER LA HAUTEUR DU TICKET
+    # 4. CALCULER LA HAUTEUR DU REÇU
     # ========================================================
 
     hauteur_contenu = 0
@@ -892,7 +692,7 @@ def generer_recu_paiement_reparation_pdf(
     )
 
     # ========================================================
-    # 7. GÉNÉRER LE DOCUMENT PDF
+    # 5. GÉNÉRER LE PDF
     # ========================================================
 
     with BytesIO() as buffer:
@@ -906,15 +706,12 @@ def generer_recu_paiement_reparation_pdf(
             ),
 
             rightMargin=MARGE_DROITE,
-
             leftMargin=MARGE_GAUCHE,
-
             topMargin=MARGE_HAUT,
-
             bottomMargin=MARGE_BAS,
 
             title=(
-                "Ticket de restitution - "
+                "Reçu de paiement - "
                 f"{reparation.numero_reparation}"
             ),
 
@@ -924,5 +721,3 @@ def generer_recu_paiement_reparation_pdf(
         document.build(elements)
 
         return buffer.getvalue()
-    
-

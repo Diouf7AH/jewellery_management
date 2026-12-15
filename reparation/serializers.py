@@ -1,3 +1,5 @@
+# reparation/serializers.py
+
 from __future__ import annotations
 
 from decimal import Decimal
@@ -9,7 +11,7 @@ from reparation.models import PaiementReparation, Reparation, ReparationBijou
 from reparation.services.reparation_service import creer_reparation
 
 # ============================================================
-# BIJOU D'UNE RÉPARATION — LECTURE
+# 1. BIJOU D'UNE RÉPARATION — LECTURE
 # ============================================================
 
 class ReparationBijouSerializer(serializers.ModelSerializer):
@@ -26,7 +28,6 @@ class ReparationBijouSerializer(serializers.ModelSerializer):
             "purete",
             "etat_reception",
             "travail_demande",
-            "travail_effectue",
             "prix_reparation",
         ]
 
@@ -34,16 +35,22 @@ class ReparationBijouSerializer(serializers.ModelSerializer):
 
 
 # ============================================================
-# BIJOU D'UNE RÉPARATION — CRÉATION
+# 2. LIGNE DE RÉPARATION OU DE NETTOYAGE — CRÉATION
 # ============================================================
 
 class ReparationBijouCreateSerializer(serializers.Serializer):
 
     type_bijou = serializers.CharField(
         max_length=100,
+        required=False,
+        allow_blank=True,
+        default="",
     )
 
-    description_bijou = serializers.CharField()
+    description_bijou = serializers.CharField(
+        allow_blank=False,
+        trim_whitespace=True,
+    )
 
     poids = serializers.DecimalField(
         max_digits=12,
@@ -59,9 +66,17 @@ class ReparationBijouCreateSerializer(serializers.Serializer):
         default="",
     )
 
-    etat_reception = serializers.CharField()
+    etat_reception = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        default="",
+    )
 
-    travail_demande = serializers.CharField()
+    travail_demande = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        default="",
+    )
 
     prix_reparation = serializers.DecimalField(
         max_digits=14,
@@ -69,8 +84,14 @@ class ReparationBijouCreateSerializer(serializers.Serializer):
         min_value=Decimal("0.01"),
     )
 
+    # ========================================================
+    # VALIDATION DU POIDS
+    # ========================================================
+
     def validate_poids(self, value):
+
         if value is not None and value <= 0:
+
             raise serializers.ValidationError(
                 "Le poids doit être supérieur à zéro."
             )
@@ -79,7 +100,7 @@ class ReparationBijouCreateSerializer(serializers.Serializer):
 
 
 # ============================================================
-# PAIEMENT — LECTURE
+# 3. PAIEMENT — LECTURE
 # ============================================================
 
 class PaiementReparationSerializer(serializers.ModelSerializer):
@@ -89,11 +110,7 @@ class PaiementReparationSerializer(serializers.ModelSerializer):
         read_only=True,
     )
 
-    numero_compte_depot = serializers.CharField(
-        source="compte_depot.numero_compte",
-        read_only=True,
-        default=None,
-    )
+    reference = serializers.SerializerMethodField()
 
     class Meta:
         model = PaiementReparation
@@ -102,16 +119,26 @@ class PaiementReparationSerializer(serializers.ModelSerializer):
             "id",
             "mode_paiement",
             "montant_paye",
-            "numero_compte_depot",
             "reference",
             "date_paiement",
         ]
 
         read_only_fields = fields
 
+    # ========================================================
+    # PROTECTION DES INFORMATIONS DU COMPTE DÉPÔT
+    # ========================================================
+
+    def get_reference(self, obj):
+
+        if obj.mode_paiement.code == "depot":
+            return None
+
+        return obj.reference
+
 
 # ============================================================
-# RÉPARATION — LISTE
+# 4. RÉPARATION ET NETTOYAGE — LISTE DES DOSSIERS
 # ============================================================
 
 class ReparationListSerializer(serializers.ModelSerializer):
@@ -121,17 +148,9 @@ class ReparationListSerializer(serializers.ModelSerializer):
         read_only=True,
     )
 
-    nombre_bijoux = serializers.IntegerField(
-        read_only=True,
-    )
+    nombre_bijoux = serializers.SerializerMethodField()
 
-    paiement_effectue = serializers.BooleanField(
-        read_only=True,
-    )
-
-    est_restituee = serializers.BooleanField(
-        read_only=True,
-    )
+    recu_paiement_disponible = serializers.SerializerMethodField()
 
     class Meta:
         model = Reparation
@@ -140,6 +159,7 @@ class ReparationListSerializer(serializers.ModelSerializer):
             "id",
             "uuid",
             "numero_reparation",
+            "type_prestation",
             "bijouterie",
             "bijouterie_nom",
             "client",
@@ -149,23 +169,69 @@ class ReparationListSerializer(serializers.ModelSerializer):
             "date_depot",
             "date_prevue",
             "statut",
-            "paiement_effectue",
-            "est_restituee",
+            "recu_paiement_disponible",
         ]
 
         read_only_fields = fields
 
+    # ========================================================
+    # NOMBRE DE BIJOUX
+    # ========================================================
+
+    def get_nombre_bijoux(self, obj):
+        """
+        Retourne le nombre de bijoux pour une réparation.
+
+        Pour un nettoyage, une seule ligne descriptive
+        peut représenter plusieurs bijoux.
+        """
+
+        if (
+            obj.type_prestation
+            == Reparation.TypePrestation.NETTOYAGE
+        ):
+            return None
+
+        return obj.bijoux.count()
+
+    # ========================================================
+    # DISPONIBILITÉ DU REÇU DE PAIEMENT
+    # ========================================================
+
+    def get_recu_paiement_disponible(self, obj):
+        """
+        Le reçu est disponible uniquement lorsque :
+
+        - Le dossier possède le statut PRET_PAYE.
+        - Un paiement est enregistré.
+        - Le montant payé correspond au prix convenu.
+
+        Les permissions d'accès au reçu sont contrôlées
+        dans les vues API.
+        """
+
+        if obj.statut != Reparation.Statut.PRET_PAYE:
+            return False
+
+        try:
+
+            paiement = obj.paiement
+
+        except PaiementReparation.DoesNotExist:
+
+            return False
+
+        return (
+            obj.prix_convenu > Decimal("0.00")
+            and paiement.montant_paye == obj.prix_convenu
+        )
+
 
 # ============================================================
-# RÉPARATION — DÉTAIL COMPLET
+# 5. RÉPARATION ET NETTOYAGE — DÉTAIL COMPLET
 # ============================================================
 
-class ReparationDetailSerializer(serializers.ModelSerializer):
-
-    bijouterie_nom = serializers.CharField(
-        source="bijouterie.nom",
-        read_only=True,
-    )
+class ReparationDetailSerializer(ReparationListSerializer):
 
     bijoux = ReparationBijouSerializer(
         many=True,
@@ -177,57 +243,32 @@ class ReparationDetailSerializer(serializers.ModelSerializer):
         default=None,
     )
 
-    nombre_bijoux = serializers.IntegerField(
-        read_only=True,
-    )
-
     montant_total_bijoux = serializers.DecimalField(
         max_digits=14,
         decimal_places=2,
         read_only=True,
     )
 
-    paiement_effectue = serializers.BooleanField(
-        read_only=True,
-    )
+    class Meta(ReparationListSerializer.Meta):
 
-    est_restituee = serializers.BooleanField(
-        read_only=True,
-    )
-
-    class Meta:
-        model = Reparation
-
-        fields = [
-            "id",
-            "uuid",
-            "numero_reparation",
-            "bijouterie",
-            "bijouterie_nom",
-            "client",
-            "vendeur",
+        fields = ReparationListSerializer.Meta.fields + [
             "bijoux",
-            "nombre_bijoux",
-            "prix_convenu",
             "montant_total_bijoux",
-            "date_depot",
-            "date_prevue",
-            "statut",
-            "paiement_effectue",
             "paiement",
-            "date_restitution",
-            "restitue_par",
-            "est_restituee",
         ]
 
         read_only_fields = fields
 
 
 # ============================================================
-# RÉPARATION — CRÉATION AVEC PLUSIEURS BIJOUX
+# 6. CRÉATION D'UN DOSSIER DE RÉPARATION OU DE NETTOYAGE
 # ============================================================
 
 class ReparationCreateSerializer(serializers.Serializer):
+
+    type_prestation = serializers.ChoiceField(
+        choices=Reparation.TypePrestation.choices,
+    )
 
     bijouterie_id = serializers.IntegerField(
         min_value=1,
@@ -251,16 +292,155 @@ class ReparationCreateSerializer(serializers.Serializer):
         allow_empty=False,
     )
 
-    def validate_bijoux(self, value):
-        if not value:
-            raise serializers.ValidationError(
-                "Ajoutez au moins un bijou."
-            )
-
-        return value
+    # ========================================================
+    # VALIDATION DES DONNÉES
+    # ========================================================
 
     def validate(self, attrs):
+
+        type_prestation = attrs["type_prestation"]
         bijoux = attrs["bijoux"]
+
+        # ====================================================
+        # 1. NETTOYAGE
+        # ====================================================
+
+        if (
+            type_prestation
+            == Reparation.TypePrestation.NETTOYAGE
+        ):
+
+            if len(bijoux) != 1:
+
+                raise serializers.ValidationError({
+                    "bijoux": (
+                        "Un nettoyage doit contenir "
+                        "une seule ligne descriptive."
+                    )
+                })
+
+            ligne = bijoux[0]
+
+            erreurs = {}
+
+            # ------------------------------------------------
+            # Champs interdits pour un nettoyage
+            # ------------------------------------------------
+
+            for champ in (
+                "type_bijou",
+                "purete",
+                "etat_reception",
+            ):
+
+                if ligne.get(champ):
+
+                    erreurs[champ] = (
+                        "Ce champ ne doit pas être "
+                        "renseigné pour un nettoyage."
+                    )
+
+            # ------------------------------------------------
+            # Le poids ne doit pas être renseigné
+            # ------------------------------------------------
+
+            if ligne.get("poids") is not None:
+
+                erreurs["poids"] = (
+                    "Le poids ne doit pas être "
+                    "renseigné pour un nettoyage."
+                )
+
+            # ------------------------------------------------
+            # Travail demandé
+            # ------------------------------------------------
+
+            if ligne.get("travail_demande") not in (
+                "",
+                "Nettoyage",
+            ):
+
+                erreurs["travail_demande"] = (
+                    "Le travail demandé doit être Nettoyage."
+                )
+
+            # ------------------------------------------------
+            # Retourner les erreurs
+            # ------------------------------------------------
+
+            if erreurs:
+
+                raise serializers.ValidationError({
+                    "bijoux": [erreurs]
+                })
+
+            # ------------------------------------------------
+            # Affectation automatique du travail demandé
+            # ------------------------------------------------
+
+            ligne["travail_demande"] = "Nettoyage"
+
+        # ====================================================
+        # 2. RÉPARATION
+        # ====================================================
+
+        elif (
+            type_prestation
+            == Reparation.TypePrestation.REPARATION
+        ):
+
+            erreurs_bijoux = []
+
+            for bijou in bijoux:
+
+                erreurs = {}
+
+                champs_obligatoires = (
+                    "type_bijou",
+                    "purete",
+                    "etat_reception",
+                    "travail_demande",
+                )
+
+                # --------------------------------------------
+                # Vérifier les champs obligatoires
+                # --------------------------------------------
+
+                for champ in champs_obligatoires:
+
+                    if not bijou.get(champ):
+
+                        erreurs[champ] = (
+                            "Ce champ est obligatoire "
+                            "pour une réparation."
+                        )
+
+                # --------------------------------------------
+                # Vérifier le poids
+                # --------------------------------------------
+
+                if bijou.get("poids") is None:
+
+                    erreurs["poids"] = (
+                        "Le poids est obligatoire "
+                        "pour une réparation."
+                    )
+
+                erreurs_bijoux.append(erreurs)
+
+            # ------------------------------------------------
+            # Retourner les erreurs de chaque bijou
+            # ------------------------------------------------
+
+            if any(erreurs_bijoux):
+
+                raise serializers.ValidationError({
+                    "bijoux": erreurs_bijoux
+                })
+
+        # ====================================================
+        # 3. VÉRIFICATION DU MONTANT TOTAL
+        # ====================================================
 
         total = sum(
             (
@@ -270,50 +450,56 @@ class ReparationCreateSerializer(serializers.Serializer):
             Decimal("0.00"),
         )
 
-        if total <= 0:
+        if total <= Decimal("0.00"):
+
             raise serializers.ValidationError({
                 "bijoux": (
                     "Le montant total doit être positif."
                 )
             })
 
-        # Le montant total est uniquement indicatif ici.
-        # Le service doit le recalculer lui-même.
         return attrs
 
-    def create(self, validated_data):
-        """
-        Délègue la création au service métier.
+    # ========================================================
+    # CRÉATION DU DOSSIER
+    # ========================================================
 
-        Le service doit :
-        - vérifier les permissions ;
-        - vérifier le client et le vendeur ;
-        - calculer le total ;
-        - créer le dossier ;
-        - créer les bijoux ;
-        - vérifier la cohérence du total ;
-        - effectuer toutes les écritures atomiquement.
-        """
+    def create(self, validated_data):
 
         request = self.context.get("request")
 
         if request is None:
+
             raise serializers.ValidationError(
                 "Le contexte de la requête est obligatoire."
             )
 
         try:
+
             return creer_reparation(
-                bijouterie_id=validated_data["bijouterie_id"],
-                client_id=validated_data["client_id"],
-                vendeur_id=validated_data["vendeur_id"],
-                date_prevue=validated_data.get("date_prevue"),
+                type_prestation=validated_data[
+                    "type_prestation"
+                ],
+                bijouterie_id=validated_data[
+                    "bijouterie_id"
+                ],
+                client_id=validated_data[
+                    "client_id"
+                ],
+                vendeur_id=validated_data[
+                    "vendeur_id"
+                ],
+                date_prevue=validated_data.get(
+                    "date_prevue"
+                ),
                 bijoux_data=validated_data["bijoux"],
                 user=request.user,
             )
 
         except DjangoValidationError as exc:
+
             if hasattr(exc, "message_dict"):
+
                 raise serializers.ValidationError(
                     exc.message_dict
                 ) from exc
@@ -324,60 +510,7 @@ class ReparationCreateSerializer(serializers.Serializer):
 
 
 # ============================================================
-# SUIVI — MODIFICATION DU STATUT
-# ============================================================
-
-class ReparationStatutSerializer(serializers.Serializer):
-
-    nouveau_statut = serializers.ChoiceField(
-        choices=[
-            Reparation.Statut.EN_COURS,
-            Reparation.Statut.PRET,
-            Reparation.Statut.ANNULE,
-        ]
-    )
-
-
-# ============================================================
-# TRAVAUX EFFECTUÉS SUR CHAQUE BIJOU
-# ============================================================
-
-class ReparationBijouTravailSerializer(serializers.Serializer):
-
-    bijou_id = serializers.IntegerField(
-        min_value=1,
-    )
-
-    travail_effectue = serializers.CharField(
-        allow_blank=False,
-        trim_whitespace=True,
-    )
-
-
-class ReparationTravauxSerializer(serializers.Serializer):
-
-    bijoux = ReparationBijouTravailSerializer(
-        many=True,
-        allow_empty=False,
-    )
-
-    def validate_bijoux(self, value):
-        ids = [
-            ligne["bijou_id"]
-            for ligne in value
-        ]
-
-        if len(ids) != len(set(ids)):
-            raise serializers.ValidationError(
-                "Un bijou ne peut apparaître "
-                "qu'une seule fois."
-            )
-
-        return value
-
-
-# ============================================================
-# PAIEMENT — UNE SEULE LIGNE
+# 7. PAIEMENT — UNE SEULE LIGNE
 # ============================================================
 
 class PaiementReparationLigneSerializer(serializers.Serializer):
@@ -406,6 +539,10 @@ class PaiementReparationLigneSerializer(serializers.Serializer):
     )
 
 
+# ============================================================
+# 8. PAIEMENT INTÉGRAL — NETTOYAGE ET RÉPARATION
+# ============================================================
+
 class PaiementReparationCreateSerializer(serializers.Serializer):
 
     lignes = PaiementReparationLigneSerializer(
@@ -415,43 +552,56 @@ class PaiementReparationCreateSerializer(serializers.Serializer):
 
     idempotency_key = serializers.UUIDField()
 
+    # ========================================================
+    # VALIDATION DES LIGNES DE PAIEMENT
+    # ========================================================
+
     def validate_lignes(self, value):
+
+        # ====================================================
+        # 1. UN SEUL MODE DE PAIEMENT
+        # ====================================================
+
         if len(value) != 1:
+
             raise serializers.ValidationError(
-                "Le paiement d'une réparation "
-                "doit utiliser exactement "
-                "un seul mode de paiement."
+                "Le paiement d'une prestation de "
+                "nettoyage ou de réparation doit utiliser "
+                "exactement un seul mode de paiement."
             )
 
         ligne = value[0]
 
-        if (
-            ligne["mode_paiement"] == "depot"
-            and not ligne.get("numero_compte_depot")
-        ):
+        mode_paiement = ligne["mode_paiement"]
+
+        numero_compte = ligne.get(
+            "numero_compte_depot",
+            "",
+        )
+
+        # ====================================================
+        # 2. PAIEMENT PAR COMPTE DÉPÔT
+        # ====================================================
+
+        if mode_paiement == "depot":
+
+            if not numero_compte:
+
+                raise serializers.ValidationError(
+                    "Le numéro de compte dépôt "
+                    "est obligatoire."
+                )
+
+        # ====================================================
+        # 3. AUTRES MODES DE PAIEMENT
+        # ====================================================
+
+        elif numero_compte:
+
             raise serializers.ValidationError(
-                "Le numéro de compte dépôt est obligatoire."
+                "Le numéro de compte dépôt ne doit "
+                "être renseigné que pour un paiement "
+                "par compte dépôt."
             )
 
         return value
-
-
-# ============================================================
-# RESTITUTION
-# ============================================================
-class ReparationRestitutionSerializer(serializers.Serializer):
-
-    remise_confirmee = serializers.BooleanField(
-        required=True,
-    )
-
-    def validate_remise_confirmee(self, value):
-        if value is not True:
-            raise serializers.ValidationError(
-                "La remise physique de tous les bijoux "
-                "doit être confirmée."
-            )
-
-        return value
-    
-    

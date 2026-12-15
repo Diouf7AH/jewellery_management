@@ -1,0 +1,1599 @@
+]633;E;{     echo "===== SERVICE DONNEES PDF ====="\x3b     cat sale/services/facture_pdf_data_service.py\x3b      echo "===== VALIDATION DES MONTANTS ====="\x3b     cat sale/services/pdf_amount_validation.py\x3b      echo "===== SERVICE GENERATION PDF ====="\x3b     cat sale/services/facture_pdf_service.py\x3b      echo "===== UTILISATION DU SERVICE ====="\x3b     git grep --untracked -n 'build_facture_pdf_data' -- "*.py"\x3b      echo "===== CHAMPS FINANCIERS ====="\x3b     git grep -nE 'montant_ht|montant_reduction|montant_tva|frais_transaction|montant_total' -- sale/models.py\x3b  } > analyse_facture_pdf_data.txt;bcb32031-47ee-4482-8a7e-1de8e420f661]633;C===== SERVICE DONNEES PDF =====
+# sale/services/facture_pdf_data_service.py
+
+from __future__ import annotations
+
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+
+from django.core.exceptions import ValidationError
+from django.utils import timezone
+
+from sale.models import Paiement, PaiementLigne, VenteAutre, VenteProduit
+
+ZERO = Decimal("0.00")
+TWOPLACES = Decimal("0.01")
+HUNDRED = Decimal("100")
+
+
+# ============================================================
+# 1. VALIDATION FINANCIÈRE
+# ============================================================
+
+def validate_pdf_amount(
+    value,
+    field_name: str,
+    *,
+    allow_negative: bool = False,
+) -> Decimal:
+    """
+    Valide un montant sans l'arrondir.
+
+    Refuse :
+        - None ;
+        - chaînes vides ;
+        - booléens ;
+        - NaN et Infinity ;
+        - valeurs négatives par défaut.
+
+    Retourne un Decimal.
+    """
+
+    if value is None or (
+        isinstance(value, str)
+        and not value.strip()
+    ):
+        raise ValueError(
+            f"La valeur '{field_name}' est manquante."
+        )
+
+    if isinstance(value, bool):
+        raise ValueError(
+            f"La valeur '{field_name}' est invalide."
+        )
+
+    try:
+        montant = Decimal(str(value))
+
+    except (
+        InvalidOperation,
+        ValueError,
+        TypeError,
+    ) as exc:
+        raise ValueError(
+            f"La valeur '{field_name}' est invalide."
+        ) from exc
+
+    if not montant.is_finite():
+        raise ValueError(
+            f"La valeur '{field_name}' doit être finie."
+        )
+
+    if not allow_negative and montant < ZERO:
+        raise ValueError(
+            f"La valeur '{field_name}' "
+            "ne peut pas être négative."
+        )
+
+    return montant
+
+
+def validate_pdf_quantity(
+    value,
+    field_name: str,
+) -> Decimal:
+    """
+    Vérifie une quantité strictement positive.
+    """
+
+    quantite = validate_pdf_amount(
+        value,
+        field_name,
+    )
+
+    if quantite <= ZERO:
+        raise ValueError(
+            f"La quantité '{field_name}' "
+            "doit être strictement positive."
+        )
+
+    return quantite
+
+
+def validate_pdf_percentage(
+    value,
+    field_name: str,
+) -> Decimal:
+    """
+    Vérifie un pourcentage entre 0 et 100.
+    """
+
+    pourcentage = validate_pdf_amount(
+        value,
+        field_name,
+    )
+
+    if pourcentage > HUNDRED:
+        raise ValueError(
+            f"Le pourcentage '{field_name}' "
+            "dépasse 100 %."
+        )
+
+    return pourcentage
+
+
+def round_pdf_money(
+    value: Decimal,
+) -> Decimal:
+    """
+    Arrondit un montant à deux décimales.
+    """
+
+    try:
+        return value.quantize(
+            TWOPLACES,
+            rounding=ROUND_HALF_UP,
+        )
+
+    except InvalidOperation as exc:
+        raise ValueError(
+            "Montant financier hors limites."
+        ) from exc
+
+
+# ============================================================
+# 2. HELPERS D'AFFICHAGE
+# ============================================================
+
+def _texte(value) -> str:
+    """
+    Convertit une valeur facultative en texte.
+    """
+
+    if value is None:
+        return ""
+
+    return str(value).strip()
+
+
+def _date_locale(value):
+    """
+    Convertit une date Django dans le fuseau local.
+    """
+
+    if value is None:
+        return None
+
+    if timezone.is_aware(value):
+        return timezone.localtime(value)
+
+    return value
+
+
+def _nom_client(client) -> str:
+    """
+    Retourne le nom du client.
+    """
+
+    if client is None:
+        return ""
+
+    prenom = _texte(
+        getattr(client, "prenom", "")
+    )
+
+    nom = _texte(
+        getattr(client, "nom", "")
+    )
+
+    return f"{prenom} {nom}".strip()
+
+
+def _nom_vendeur(vendor) -> str:
+    """
+    Retourne le nom du vendeur.
+    """
+
+    if vendor is None:
+        return ""
+
+    vendor_user = getattr(
+        vendor,
+        "user",
+        None,
+    )
+
+    if vendor_user is None:
+        return _texte(vendor)
+
+    full_name = ""
+
+    if hasattr(vendor_user, "get_full_name"):
+        full_name = _texte(
+            vendor_user.get_full_name()
+        )
+
+    return (
+        full_name
+        or _texte(
+            getattr(vendor_user, "email", "")
+        )
+        or _texte(vendor)
+    )
+
+
+def _chemin_qr(facture):
+    """
+    Retourne le chemin local du QR code
+    lorsque le stockage le permet.
+
+    Un stockage distant peut ne pas
+    fournir de chemin local.
+    """
+
+    qr_field = getattr(
+        facture,
+        "qr_code_image",
+        None,
+    )
+
+    if not qr_field:
+        return None
+
+    try:
+        return qr_field.path
+
+    except (
+        AttributeError,
+        ValueError,
+        NotImplementedError,
+        OSError,
+    ):
+        return None
+
+
+# ============================================================
+# 3. DONNÉES HISTORIQUES DES BIJOUX
+# ============================================================
+
+def _build_bijoux_lines(vente) -> list[dict]:
+    """
+    Prépare les lignes de bijoux pour le PDF.
+
+    Utilise les données historiques enregistrées
+    au moment de la vente :
+
+        - poids unitaire ;
+        - état neuf ou occasion ;
+        - prix de vente par gramme ;
+        - pourcentage occasion ;
+        - montant de réduction ;
+        - montant total.
+
+    Aucun recalcul financier.
+    Aucune modification de la base de données.
+    """
+
+    lines = []
+
+    lignes_bijoux = (
+        VenteProduit.objects
+        .filter(vente_id=vente.pk)
+        .select_related(
+            "produit_line__produit",
+            "produit_line__produit__purete",
+        )
+        .order_by("pk")
+    )
+
+    for vp in lignes_bijoux:
+
+        # ====================================================
+        # 1. PRODUIT
+        # ====================================================
+
+        produit_line = vp.produit_line
+
+        if produit_line is None:
+            raise ValueError(
+                f"Ligne bijou {vp.pk} : "
+                "ProduitLine manquante."
+            )
+
+        produit = produit_line.produit
+
+        if produit is None:
+            raise ValueError(
+                f"Ligne bijou {vp.pk} : "
+                "produit manquant."
+            )
+
+        produit_nom = (
+            getattr(produit, "nom", None)
+            or "Produit non renseigné"
+        )
+
+        # ====================================================
+        # 2. POIDS HISTORIQUE
+        # ====================================================
+
+        poids = validate_pdf_quantity(
+            vp.poids_unitaire_vente,
+            f"bijou {vp.pk}.poids_unitaire_vente",
+        )
+
+        # ====================================================
+        # 3. PURETÉ
+        # ====================================================
+
+        purete_obj = getattr(
+            produit,
+            "purete",
+            None,
+        )
+
+        purete = ""
+
+        if purete_obj is not None:
+            purete = _texte(
+                getattr(
+                    purete_obj,
+                    "purete",
+                    None,
+                )
+                or getattr(
+                    purete_obj,
+                    "nom",
+                    None,
+                )
+                or purete_obj
+            )
+
+        # ====================================================
+        # 4. ÉTAT HISTORIQUE
+        # ====================================================
+
+        etat_code = vp.etat_vente
+
+        if etat_code not in ("N", "O"):
+            raise ValueError(
+                f"Ligne bijou {vp.pk} : "
+                "état historique invalide."
+            )
+
+        etat = vp.get_etat_vente_display()
+
+        # ====================================================
+        # 5. QUANTITÉ
+        # ====================================================
+
+        quantite = validate_pdf_quantity(
+            vp.quantite,
+            f"bijou {vp.pk}.quantite",
+        )
+
+        # ====================================================
+        # 6. PRIX DE VENTE HISTORIQUE
+        # ====================================================
+
+        prix_gramme = validate_pdf_amount(
+            vp.prix_vente_grammes,
+            f"bijou {vp.pk}.prix_vente_grammes",
+        )
+
+        # ====================================================
+        # 7. MONTANTS ENREGISTRÉS
+        # ====================================================
+
+        montant_ht_ligne = validate_pdf_amount(
+            vp.montant_ht,
+            f"bijou {vp.pk}.montant_ht",
+        )
+
+        montant_total_ligne = validate_pdf_amount(
+            vp.montant_total,
+            f"bijou {vp.pk}.montant_total",
+        )
+
+        montant_reduction = validate_pdf_amount(
+            vp.montant_reduction,
+            f"bijou {vp.pk}.montant_reduction",
+        )
+
+        # ====================================================
+        # 8. POURCENTAGE OCCASION
+        # ====================================================
+
+        pourcentage_occasion = (
+            validate_pdf_percentage(
+                vp.pourcentage_occasion,
+                f"bijou {vp.pk}.pourcentage_occasion",
+            )
+            if vp.pourcentage_occasion is not None
+            else ZERO
+        )
+
+        # ====================================================
+        # 9. RÉDUCTION OCCASION HISTORIQUE
+        # ====================================================
+
+        reduction_occasion = ZERO
+
+        if etat_code == "O":
+            reduction_occasion = montant_reduction
+
+        # ====================================================
+        # 10. LIGNE PDF
+        # ====================================================
+
+        lines.append({
+            "type_ligne": "bijou",
+            "label": _texte(produit_nom),
+            "poids": str(poids),
+            "qty": quantite,
+            "prix_gramme": prix_gramme,
+            "prix_unitaire": ZERO,
+            "total": montant_total_ligne,
+            "purete": purete,
+            "etat": etat,
+            "pourcentage_occasion": (
+                pourcentage_occasion
+            ),
+            "reduction_occasion": (
+                reduction_occasion
+            ),
+        })
+
+    return lines
+
+
+# ============================================================
+# 4. DONNÉES DES PRESTATIONS
+# ============================================================
+
+def _build_prestations_lines(
+    vente,
+) -> list[dict]:
+    """
+    Prépare les prestations d'une vente mixte.
+
+    Les ventes contenant uniquement
+    des prestations sont exclues
+    par build_facture_pdf_data().
+    """
+
+    lines = []
+
+    prestations = (
+        VenteAutre.objects
+        .filter(vente_id=vente.pk)
+        .order_by("pk")
+    )
+
+    for autre in prestations:
+
+        designation = _texte(
+            autre.get_type_autre_display()
+        )
+
+        quantite = validate_pdf_quantity(
+            autre.quantite,
+            f"prestation {autre.pk}.quantite",
+        )
+
+        prix_unitaire = validate_pdf_amount(
+            autre.prix_unitaire,
+            f"prestation {autre.pk}.prix_unitaire",
+        )
+
+        montant_total = validate_pdf_amount(
+            autre.montant_total,
+            f"prestation {autre.pk}.montant_total",
+        )
+
+        lines.append({
+            "type_ligne": "prestation",
+            "label": designation,
+            "poids": "",
+            "qty": quantite,
+            "prix_gramme": ZERO,
+            "prix_unitaire": prix_unitaire,
+            "total": montant_total,
+            "purete": "",
+            "etat": "",
+            "pourcentage_occasion": ZERO,
+            "reduction_occasion": ZERO,
+        })
+
+    return lines
+
+
+# ============================================================
+# 5. MODES DE PAIEMENT
+# ============================================================
+
+def _modes_paiement_facture(
+    facture,
+) -> str:
+    """
+    Retourne les modes de paiement utilisés
+    pour cette facture, sans doublons.
+    """
+
+    modes = []
+    modes_ids = set()
+
+    lignes_paiement = (
+        PaiementLigne.objects
+        .filter(
+            paiement__facture_id=facture.pk
+        )
+        .select_related("mode_paiement")
+        .order_by("pk")
+    )
+
+    for ligne in lignes_paiement:
+
+        mode = ligne.mode_paiement
+
+        if mode is None:
+            continue
+
+        if mode.pk in modes_ids:
+            continue
+
+        modes_ids.add(mode.pk)
+
+        nom = (
+            getattr(mode, "nom", None)
+            or getattr(mode, "code", None)
+            or str(mode)
+        )
+
+        modes.append(_texte(nom))
+
+    return ", ".join(modes)
+
+
+# ============================================================
+# 6. SERVICE PRINCIPAL
+# ============================================================
+
+def build_facture_pdf_data(
+    facture,
+) -> dict:
+    """
+    Prépare les données PDF d'une facture Rio-Gold.
+
+    Ventes autorisées :
+        - bijoux uniquement ;
+        - bijoux + prestations.
+
+    Ventes interdites :
+        - prestations uniquement.
+
+    Types autorisés :
+        - proforma ;
+        - facture définitive.
+
+    Aucune modification de la base de données.
+    """
+
+    # ========================================================
+    # 1. VALIDATION FACTURE / VENTE
+    # ========================================================
+
+    if facture is None:
+        raise ValueError(
+            "Aucune facture fournie."
+        )
+
+    vente = getattr(
+        facture,
+        "vente",
+        None,
+    )
+
+    if vente is None:
+        raise ValueError(
+            "Impossible de générer la facture : "
+            "aucune vente associée."
+        )
+
+    if not VenteProduit.objects.filter(
+        vente_id=vente.pk
+    ).exists():
+        raise ValueError(
+            "Impossible de générer une facture "
+            "pour une vente contenant uniquement "
+            "des prestations."
+        )
+
+    if (
+        facture.bijouterie_id
+        != vente.bijouterie_id
+    ):
+        raise ValueError(
+            "La facture et la vente appartiennent "
+            "à des bijouteries différentes."
+        )
+
+    if facture.type_facture not in (
+        facture.TYPE_PROFORMA,
+        facture.TYPE_FACTURE,
+    ):
+        raise ValueError(
+            "Type de facture non autorisé "
+            "pour ce générateur PDF."
+        )
+
+    bijouterie = facture.bijouterie
+
+    client = getattr(
+        vente,
+        "client",
+        None,
+    )
+
+    # ========================================================
+    # 2. MONTANTS
+    # ========================================================
+
+    total_ht = validate_pdf_amount(
+        facture.montant_ht,
+        "facture.montant_ht",
+    )
+
+    frais_transaction = validate_pdf_amount(
+        facture.frais_transaction,
+        "facture.frais_transaction",
+    )
+
+    appliquer_tva = bool(
+        facture.appliquer_tva
+    )
+
+    if appliquer_tva:
+
+        taux_tva = validate_pdf_percentage(
+            facture.taux_tva,
+            "facture.taux_tva",
+        )
+
+        montant_tva = validate_pdf_amount(
+            facture.montant_tva,
+            "facture.montant_tva",
+        )
+
+        tva_attendue = round_pdf_money(
+            total_ht
+            * taux_tva
+            / HUNDRED
+        )
+
+        if montant_tva != tva_attendue:
+            raise ValueError(
+                "Incohérence financière : "
+                "le montant TVA est incorrect."
+            )
+
+    else:
+
+        taux_enregistre = validate_pdf_amount(
+            (
+                facture.taux_tva
+                if facture.taux_tva is not None
+                else ZERO
+            ),
+            "facture.taux_tva",
+        )
+
+        montant_enregistre = validate_pdf_amount(
+            (
+                facture.montant_tva
+                if facture.montant_tva is not None
+                else ZERO
+            ),
+            "facture.montant_tva",
+        )
+
+        if (
+            taux_enregistre != ZERO
+            or montant_enregistre != ZERO
+        ):
+            raise ValueError(
+                "La TVA est désactivée mais "
+                "un taux ou montant TVA non nul "
+                "est enregistré."
+            )
+
+        taux_tva = ZERO
+        montant_tva = ZERO
+
+    total_ttc = validate_pdf_amount(
+        facture.montant_total,
+        "facture.montant_total",
+    )
+
+    total_attendu = round_pdf_money(
+        total_ht
+        + montant_tva
+        + frais_transaction
+    )
+
+    if total_ttc != total_attendu:
+        raise ValueError(
+            "Incohérence financière : "
+            "HT + TVA + frais de transaction "
+            "ne correspond pas au TTC."
+        )
+
+    # ========================================================
+    # 3. PAIEMENTS
+    # ========================================================
+
+    amount_paid = validate_pdf_amount(
+        facture.total_paye,
+        "facture.total_paye",
+    )
+
+    if amount_paid > total_ttc:
+        raise ValueError(
+            "Le total payé dépasse "
+            "le montant de la facture."
+        )
+
+    remaining_amount = round_pdf_money(
+        total_ttc - amount_paid
+    )
+
+    # ========================================================
+    # 4. LIGNES DE VENTE
+    # ========================================================
+
+    bijoux_lines = _build_bijoux_lines(
+        vente
+    )
+
+    prestations_lines = _build_prestations_lines(
+        vente
+    )
+
+    lines = (
+        bijoux_lines
+        + prestations_lines
+    )
+
+    # ========================================================
+    # 5. BIJOUTERIE
+    # ========================================================
+
+    shop_name = _texte(
+        getattr(
+            bijouterie,
+            "nom",
+            "",
+        )
+    ) or "RIO GOLD"
+
+    shop_phone = _texte(
+        getattr(
+            bijouterie,
+            "telephone_portable_1",
+            None,
+        )
+        or getattr(
+            bijouterie,
+            "telephone_portable_2",
+            None,
+        )
+        or getattr(
+            bijouterie,
+            "telephone_fix",
+            None,
+        )
+    )
+
+    shop_ninea = _texte(
+        getattr(
+            bijouterie,
+            "ninea",
+            None,
+        )
+        or getattr(
+            bijouterie,
+            "ninenea",
+            None,
+        )
+    )
+
+    shop_address = _texte(
+        getattr(
+            bijouterie,
+            "adresse",
+            "",
+        )
+    )
+
+    # ========================================================
+    # 6. CLIENT
+    # ========================================================
+
+    client_name = _nom_client(
+        client
+    )
+
+    client_phone = _texte(
+        getattr(
+            client,
+            "telephone",
+            "",
+        )
+    ) if client is not None else ""
+
+    client_address = _texte(
+        getattr(
+            client,
+            "address",
+            "",
+        )
+    ) if client is not None else ""
+
+    # ========================================================
+    # 7. VENDEUR
+    # ========================================================
+
+    vendor_name = _nom_vendeur(
+        getattr(
+            vente,
+            "vendor",
+            None,
+        )
+    )
+
+    # ========================================================
+    # 8. PAIEMENTS
+    # ========================================================
+
+    payment_mode = _modes_paiement_facture(
+        facture
+    )
+
+    # ========================================================
+    # 9. DATE
+    # ========================================================
+
+    date_creation = _date_locale(
+        facture.date_creation
+    )
+
+    date_txt = (
+        date_creation.strftime(
+            "%d/%m/%Y %H:%M"
+        )
+        if date_creation is not None
+        else ""
+    )
+
+    # ========================================================
+    # 10. QR CODE
+    # ========================================================
+
+    qr_code_path = _chemin_qr(
+        facture
+    )
+
+    # ========================================================
+    # 11. RÉSULTAT
+    # ========================================================
+
+    return {
+        "shop_name": shop_name,
+        "shop_phone": shop_phone,
+        "shop_ninea": shop_ninea,
+        "shop_address": shop_address,
+
+        "title": (
+            "FACTURE PROFORMA"
+            if facture.type_facture
+            == facture.TYPE_PROFORMA
+            else "FACTURE"
+        ),
+
+        "invoice_no": facture.numero_facture,
+        "invoice_type": facture.type_facture,
+        "status": facture.status,
+        "date": date_txt,
+        "qr_code_path": qr_code_path,
+
+        "client_name": client_name,
+        "client_phone": client_phone,
+        "client_address": client_address,
+
+        "vendor": vendor_name,
+        "cashier": "",
+        "sale_no": vente.numero_vente,
+
+        "payment_mode": payment_mode,
+        "lines": lines,
+
+        "total_ht": total_ht,
+        "appliquer_tva": appliquer_tva,
+        "taux_tva": taux_tva,
+        "montant_tva": montant_tva,
+        "frais_transaction": frais_transaction,
+        "total_ttc": total_ttc,
+        "amount_paid": amount_paid,
+        "remaining_amount": remaining_amount,
+        "deposit_amount": ZERO,
+
+        "thanks": "Merci pour votre confiance.",
+        "footer_note": (
+            "Bijouterie Rio-Gold - "
+            "L'excellence en or."
+        ),
+    }
+
+
+===== VALIDATION DES MONTANTS =====
+# sale/services/pdf_amount_validation.py
+
+from __future__ import annotations
+
+from decimal import Decimal, InvalidOperation
+
+# ============================================================
+# CONSTANTES
+# ============================================================
+
+CENTIME = Decimal("0.01")
+ZERO = Decimal("0.00")
+
+
+# ============================================================
+# VALIDATION DES MONTANTS POUR PDF
+# ============================================================
+
+def validate_pdf_amount(
+    value,
+    field_name: str,
+    *,
+    allow_negative: bool = False,
+) -> Decimal:
+    """
+    Valide un montant destiné à la génération PDF.
+
+    Règles :
+        - valeur obligatoire ;
+        - booléens interdits ;
+        - conversion Decimal ;
+        - NaN et Infinity interdits ;
+        - deux décimales maximum ;
+        - aucun arrondi silencieux ;
+        - montant négatif interdit par défaut ;
+        - montant négatif autorisé si allow_negative=True.
+
+    Exemples valides :
+        15000
+        "15000"
+        "15000.5"
+        "15000.50"
+        Decimal("15000.50")
+
+    Exemples invalides :
+        None
+        ""
+        True
+        "abc"
+        "NaN"
+        "Infinity"
+        "15000.555"
+
+    Retour :
+        Decimal normalisé à deux décimales.
+
+    Exception :
+        ValueError.
+    """
+
+    # ========================================================
+    # 1. VALIDATION DU NOM DU CHAMP
+    # ========================================================
+
+    if (
+        not isinstance(field_name, str)
+        or not field_name.strip()
+    ):
+        raise ValueError(
+            "Le nom du champ est obligatoire."
+        )
+
+    field_name = field_name.strip()
+
+    # ========================================================
+    # 2. VALIDATION DE LA PRÉSENCE
+    # ========================================================
+
+    if (
+        value is None
+        or isinstance(value, bool)
+        or (
+            isinstance(value, str)
+            and not value.strip()
+        )
+    ):
+        raise ValueError(
+            f"Le montant '{field_name}' "
+            "est manquant ou invalide."
+        )
+
+    # ========================================================
+    # 3. CONVERSION EN DECIMAL
+    # ========================================================
+
+    try:
+        montant = Decimal(str(value))
+
+    except (
+        InvalidOperation,
+        ValueError,
+        TypeError,
+    ) as exc:
+        raise ValueError(
+            f"Le montant '{field_name}' est invalide."
+        ) from exc
+
+    # ========================================================
+    # 4. VÉRIFICATION DU NOMBRE FINI
+    # ========================================================
+
+    if not montant.is_finite():
+        raise ValueError(
+            f"Le montant '{field_name}' doit être fini."
+        )
+
+    # ========================================================
+    # 5. VALIDATION DES MONTANTS NÉGATIFS
+    # ========================================================
+
+    if not allow_negative and montant < ZERO:
+        raise ValueError(
+            f"Le montant '{field_name}' "
+            "ne peut pas être négatif."
+        )
+
+    # ========================================================
+    # 6. VALIDATION DES DÉCIMALES
+    # ========================================================
+
+    try:
+        montant_normalise = montant.quantize(
+            CENTIME
+        )
+
+    except InvalidOperation as exc:
+        raise ValueError(
+            f"Le montant '{field_name}' "
+            "est hors limites."
+        ) from exc
+
+    if montant != montant_normalise:
+        raise ValueError(
+            f"Le montant '{field_name}' "
+            "ne peut pas dépasser deux décimales."
+        )
+
+    # ========================================================
+    # 7. RETOUR
+    # ========================================================
+
+    return montant_normalise
+
+
+===== SERVICE GENERATION PDF =====
+# sale/services/facture_pdf_service.py
+
+from __future__ import annotations
+
+import re
+from io import BytesIO
+
+from django.core.exceptions import ValidationError
+from django.core.files.base import ContentFile
+from django.db import transaction
+
+from sale.models import Facture, VenteProduit
+from sale.pdf.facture_A5_portrait import build_facture_a5_portrait_pdf
+from sale.services.facture_hash_service import verify_facture_hash
+from sale.services.facture_pdf_data_service import build_facture_pdf_data
+
+# ============================================================
+# 1. URL DU PDF
+# ============================================================
+
+def _facture_pdf_url(facture) -> str | None:
+    """
+    Retourne l'URL du PDF enregistré.
+
+    Compatible avec les stockages Django
+    locaux et distants.
+
+    Retourne None lorsque le stockage
+    ne fournit pas d'URL.
+    """
+
+    if not facture.facture_pdf:
+        return None
+
+    try:
+        return facture.facture_pdf.url
+
+    except (
+        ValueError,
+        NotImplementedError,
+        OSError,
+    ):
+        return None
+
+# ============================================================
+# 2. VALIDATION DE LA FACTURE
+# ============================================================
+
+def _valider_facture_pdf(
+    facture: Facture,
+) -> None:
+    """
+    Vérifie les conditions de génération
+    du PDF définitif Rio-Gold.
+
+    Les proformas sont générées à la demande
+    et ne sont pas enregistrées dans facture_pdf.
+
+    Aucune modification de la base de données.
+    """
+
+    # ========================================================
+    # 1. TYPE DE FACTURE
+    # ========================================================
+
+    if facture.type_facture != Facture.TYPE_FACTURE:
+        raise ValidationError({
+            "type_facture": (
+                "Seule une facture définitive peut "
+                "être enregistrée en PDF."
+            )
+        })
+
+    # ========================================================
+    # 2. VENTE ASSOCIÉE
+    # ========================================================
+
+    if not facture.vente_id:
+        raise ValidationError({
+            "vente": (
+                "La facture doit être associée "
+                "à une vente."
+            )
+        })
+
+    # ========================================================
+    # 3. BIJOUTERIE
+    # ========================================================
+
+    if not facture.bijouterie_id:
+        raise ValidationError({
+            "bijouterie": (
+                "La bijouterie est obligatoire."
+            )
+        })
+
+    if (
+        facture.bijouterie_id
+        != facture.vente.bijouterie_id
+    ):
+        raise ValidationError({
+            "bijouterie": (
+                "La facture et la vente appartiennent "
+                "à des bijouteries différentes."
+            )
+        })
+
+    # ========================================================
+    # 4. PRÉSENCE DE BIJOUX
+    # ========================================================
+
+    if not VenteProduit.objects.filter(
+        vente_id=facture.vente_id
+    ).exists():
+        raise ValidationError({
+            "vente": (
+                "Impossible de générer une facture "
+                "pour une vente contenant uniquement "
+                "des prestations."
+            )
+        })
+
+    # ========================================================
+    # 5. PAIEMENT INTÉGRAL
+    # ========================================================
+
+    if (
+        facture.status != Facture.STAT_PAYE
+        or not facture.est_reglee()
+    ):
+        raise ValidationError({
+            "facture": (
+                "La facture définitive nécessite "
+                "un paiement intégral."
+            )
+        })
+
+    # ========================================================
+    # 6. CONSOMMATION DU STOCK
+    # ========================================================
+
+    if not facture.stock_consumed:
+        raise ValidationError({
+            "stock": (
+                "Le stock doit être consommé avant "
+                "la génération du PDF définitif."
+            )
+        })
+
+    # ========================================================
+    # 7. SIGNATURE HMAC-SHA256
+    # ========================================================
+
+    if not facture.integrity_hash:
+        raise ValidationError({
+            "integrity_hash": (
+                "La signature HMAC-SHA256 "
+                "est obligatoire."
+            )
+        })
+
+    if not facture.signed_at:
+        raise ValidationError({
+            "signed_at": (
+                "La date de signature est obligatoire."
+            )
+        })
+
+    if not verify_facture_hash(facture):
+        raise ValidationError({
+            "integrity_hash": (
+                "La signature de la facture "
+                "est invalide."
+            )
+        })
+
+    # ========================================================
+    # 8. QR CODE OFFICIEL
+    # ========================================================
+
+    if not facture.qr_code_image:
+        raise ValidationError({
+            "qr_code_image": (
+                "Le QR code officiel doit être "
+                "généré avant le PDF définitif."
+            )
+        })
+
+    if not facture.qr_code_image.storage.exists(
+        facture.qr_code_image.name
+    ):
+        raise ValidationError({
+            "qr_code_image": (
+                "Le fichier physique du QR code "
+                "est introuvable."
+            )
+        })
+
+# ============================================================
+# 3. NOM DU FICHIER
+# ============================================================
+
+def _nom_fichier_pdf(
+    facture: Facture,
+) -> str:
+    """
+    Produit un nom de fichier sécurisé
+    pour une facture définitive.
+    """
+
+    numero = str(
+        facture.numero_facture
+        or facture.pk
+    )
+
+    numero_securise = re.sub(
+        r"[^A-Za-z0-9_-]",
+        "_",
+        numero,
+    )
+
+    numero_securise = (
+        numero_securise[:100]
+        or str(facture.pk)
+    )
+
+    return (
+        f"facture_{numero_securise}_"
+        f"{facture.pk}.pdf"
+    )
+
+# ============================================================
+# 4. GÉNÉRATION DU PDF
+# ============================================================
+
+def _generer_pdf_a5(data: dict) -> bytes:
+    """
+    Génère le PDF A5 portrait en mémoire.
+
+    Ne modifie aucune donnée Django.
+    """
+
+    buffer = BytesIO()
+
+    try:
+        build_facture_a5_portrait_pdf(
+            buffer,
+            data,
+        )
+
+        pdf_content = buffer.getvalue()
+
+    finally:
+        buffer.close()
+
+    if not pdf_content:
+        raise ValidationError({
+            "facture_pdf": (
+                "La génération du PDF a produit "
+                "un document vide."
+            )
+        })
+
+    if not pdf_content.startswith(b"%PDF-"):
+        raise ValidationError({
+            "facture_pdf": (
+                "Le document généré n'est pas "
+                "un fichier PDF valide."
+            )
+        })
+
+    return pdf_content
+
+# ============================================================
+# 5. SERVICE PRINCIPAL
+# ============================================================
+
+@transaction.atomic
+def generate_facture_pdf(
+    facture: Facture,
+) -> str | None:
+    """
+    Génère et enregistre le PDF A5 portrait
+    d'une facture définitive Rio-Gold.
+
+    Conditions :
+        - facture enregistrée ;
+        - vente contenant au moins un bijou ;
+        - paiement intégral ;
+        - stock consommé ;
+        - signature HMAC-SHA256 valide ;
+        - QR code officiel disponible.
+
+    Règles :
+        - aucune proforma enregistrée ;
+        - aucun remplacement automatique ;
+        - aucune modification du stock ;
+        - aucune modification des paiements ;
+        - aucune nouvelle génération sur une
+          facture verrouillée.
+
+    Retour :
+        URL du PDF ou None.
+    """
+
+    # ========================================================
+    # 1. IDENTIFIANT
+    # ========================================================
+
+    if (
+        facture is None
+        or getattr(facture, "pk", None) is None
+    ):
+        raise ValidationError({
+            "facture": (
+                "Une facture enregistrée "
+                "est obligatoire."
+            )
+        })
+
+    # ========================================================
+    # 2. VERROUILLAGE SQL
+    # ========================================================
+
+    try:
+        facture = (
+            Facture.objects
+            .select_for_update()
+            .get(pk=facture.pk)
+        )
+
+    except Facture.DoesNotExist as exc:
+        raise ValidationError({
+            "facture": "Facture introuvable."
+        }) from exc
+
+    # ========================================================
+    # 3. VALIDATION
+    # ========================================================
+
+    _valider_facture_pdf(facture)
+
+    # ========================================================
+    # 4. PDF DÉJÀ EXISTANT
+    # ========================================================
+
+    if facture.facture_pdf:
+
+        nom_pdf = facture.facture_pdf.name
+
+        # Détection des anciennes proformas enregistrées.
+        nom_fichier = nom_pdf.rsplit("/", 1)[-1]
+
+        if nom_fichier.lower().startswith("proforma_"):
+            raise ValidationError({
+                "facture_pdf": (
+                    "Une ancienne proforma est enregistrée "
+                    "dans le champ facture_pdf. "
+                    "Une régularisation est nécessaire."
+                )
+            })
+
+        # Vérification du fichier physique.
+        if not facture.facture_pdf.storage.exists(
+            nom_pdf
+        ):
+            raise ValidationError({
+                "facture_pdf": (
+                    "Le PDF original est introuvable "
+                    "dans le stockage."
+                )
+            })
+
+        # Ne jamais remplacer le document existant.
+        return _facture_pdf_url(facture)
+
+    # ========================================================
+    # 5. PROTECTION DU VERROUILLAGE
+    # ========================================================
+
+    if facture.is_locked:
+        raise ValidationError({
+            "facture": (
+                "Une facture verrouillée ne peut pas "
+                "recevoir un nouveau PDF."
+            )
+        })
+
+    # ========================================================
+    # 6. DONNÉES CENTRALISÉES
+    # ========================================================
+
+    try:
+        data = build_facture_pdf_data(
+            facture
+        )
+
+    except ValueError as exc:
+        raise ValidationError({
+            "facture_pdf": str(exc)
+        }) from exc
+
+    # ========================================================
+    # 7. GÉNÉRATION A5 PORTRAIT
+    # ========================================================
+
+    pdf_content = _generer_pdf_a5(
+        data
+    )
+
+    # ========================================================
+    # 8. NOM DU FICHIER
+    # ========================================================
+
+    filename = _nom_fichier_pdf(
+        facture
+    )
+
+    # ========================================================
+    # 9. ENREGISTREMENT DU PDF
+    # ========================================================
+
+    facture.facture_pdf.save(
+        filename,
+        ContentFile(pdf_content),
+        save=False,
+    )
+
+    facture.save(
+        update_fields=[
+            "facture_pdf",
+        ]
+    )
+
+    # ========================================================
+    # 10. RETOUR
+    # ========================================================
+
+    return _facture_pdf_url(
+        facture
+    )
+    
+
+===== UTILISATION DU SERVICE =====
+sale/services/facture_pdf_data_service.py:460:    par build_facture_pdf_data().
+sale/services/facture_pdf_data_service.py:560:def build_facture_pdf_data(
+sale/services/facture_pdf_service.py:15:from sale.services.facture_pdf_data_service import build_facture_pdf_data
+sale/services/facture_pdf_service.py:394:        data = build_facture_pdf_data(
+===== CHAMPS FINANCIERS =====
+sale/models.py:271:    montant_total = models.DecimalField(
+sale/models.py:328:                condition=Q(montant_total__gte=0),
+sale/models.py:329:                name="vente_montant_total_gte_0",
+sale/models.py:460:    def mettre_a_jour_montant_total(
+sale/models.py:467:                total=Sum("montant_total")
+sale/models.py:474:                total=Sum("montant_total")
+sale/models.py:486:        self.montant_total = total
+sale/models.py:490:                update_fields=["montant_total"]
+sale/models.py:608:    montant_reduction = models.DecimalField(
+sale/models.py:615:    montant_ht = models.DecimalField(
+sale/models.py:622:    montant_total = models.DecimalField(
+sale/models.py:661:                condition=Q(montant_ht__gte=0),
+sale/models.py:662:                name="ck_venteproduit_montant_ht_gte_0",
+sale/models.py:665:                condition=Q(montant_reduction__gte=0),
+sale/models.py:670:                    montant_reduction__lte=F("montant_brut_ht")
+sale/models.py:675:                condition=Q(montant_total__gte=0),
+sale/models.py:676:                name="ck_venteproduit_montant_total_gte_0",
+sale/models.py:744:            f"{self.montant_total} FCFA"
+sale/models.py:1073:                field="montant_reduction",
+sale/models.py:1096:            montant_reduction=reduction,
+sale/models.py:1101:        self.montant_reduction = montants["montant_reduction"]
+sale/models.py:1102:        self.montant_ht = montants["montant_ht"]
+sale/models.py:1103:        self.montant_total = montants["montant_total"]
+sale/models.py:1121:                "montant_reduction",
+sale/models.py:1122:                "montant_ht",
+sale/models.py:1123:                "montant_total",
+sale/models.py:1139:            self.vente.mettre_a_jour_montant_total()
+sale/models.py:1201:    montant_total = models.DecimalField(
+sale/models.py:1221:        self.montant_total = (
+sale/models.py:1230:                set(kwargs["update_fields"]) | {"montant_total"}
+sale/models.py:1236:            self.vente.mettre_a_jour_montant_total()
+sale/models.py:1331:    montant_ht = models.DecimalField(
+sale/models.py:1349:    montant_tva = models.DecimalField(
+sale/models.py:1357:    frais_transaction = models.DecimalField(
+sale/models.py:1363:    montant_total = models.DecimalField(
+sale/models.py:1480:                condition=Q(montant_ht__gte=0),
+sale/models.py:1481:                name="facture_montant_ht_gte_0",
+sale/models.py:1484:                condition=Q(frais_transaction__gte=0),
+sale/models.py:1485:                name="facture_frais_transaction_gte_0",
+sale/models.py:1499:                    Q(montant_tva__isnull=True)
+sale/models.py:1500:                    | Q(montant_tva__gte=0)
+sale/models.py:1502:                name="facture_montant_tva_gte_0",
+sale/models.py:1505:                condition=Q(montant_total__gte=0),
+sale/models.py:1506:                name="facture_montant_total_gte_0",
+sale/models.py:1618:    def calculer_montant_ht_vente(self) -> Decimal:
+sale/models.py:1633:                total=Sum("montant_total")
+sale/models.py:1640:                total=Sum("montant_total")
+sale/models.py:1666:        ht = Decimal(str(self.montant_ht or ZERO))
+sale/models.py:1667:        frais = Decimal(str(self.frais_transaction or ZERO))
+sale/models.py:1695:        self.montant_tva = (
+sale/models.py:1702:        self.montant_total = (
+sale/models.py:1703:            ht + self.montant_tva + frais
+sale/models.py:1735:            "montant_ht",
+sale/models.py:1738:            "montant_tva",
+sale/models.py:1739:            "frais_transaction",
+sale/models.py:1740:            "montant_total",
+sale/models.py:1841:            montant_total=self.montant_total,
+sale/models.py:2190:    def montant_total_paye(self) -> Decimal:

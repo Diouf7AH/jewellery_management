@@ -120,17 +120,17 @@ def factures_client_accessibles(
             bijouterie__in=bijouteries_autorisees,
             vente__bijouterie__in=bijouteries_autorisees,
         )
+        
+        #     bijouterie_id=(
+        #         # Vérification de cohérence :
+        #         # la facture doit appartenir
+        #         # à la même bijouterie que la vente.
         .filter(
-            bijouterie_id=(
-                # Vérification de cohérence :
-                # la facture doit appartenir
-                # à la même bijouterie que la vente.
-                __import__(
-                    "django.db.models",
-                    fromlist=["F"],
-                ).F("vente__bijouterie_id")
+            bijouterie_id=F(
+                "vente__bijouterie_id"
             )
         )
+        
         .select_related(
             "vente",
             "vente__client",

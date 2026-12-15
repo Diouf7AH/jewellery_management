@@ -1,7 +1,6 @@
 import logging
 import os
 import random
-import re
 import string
 import uuid
 
@@ -14,6 +13,7 @@ from django.utils import timezone
 from django.utils.html import mark_safe
 from django_rest_passwordreset.signals import reset_password_token_created
 
+from backend.utils.telephone import normaliser_telephone
 from store.models import Bijouterie
 
 logger = logging.getLogger(__name__)
@@ -280,27 +280,10 @@ class User(AbstractUser):
         if self.email:
             self.email = self.email.strip().lower()
 
-        if self.telephone:
-            telephone = (
-                self.telephone
-                .strip()
-                .replace(" ", "")
-            )
-
-            if telephone.startswith("+"):
-                telephone = telephone[1:]
-
-            if not re.fullmatch(r"\d{9,15}", telephone):
-                raise ValidationError({
-                    "telephone": (
-                        "Le numéro doit contenir "
-                        "entre 9 et 15 chiffres."
-                    )
-                })
-
-            self.telephone = telephone
-        else:
-            self.telephone = None
+        self.telephone = normaliser_telephone(
+            self.telephone,
+            obligatoire=False,
+        )
 
         if self.username:
             self.username = self.username.strip()
@@ -332,19 +315,16 @@ class User(AbstractUser):
         if self.username:
             self.username = self.username.strip()
 
-        if self.telephone:
-            telephone = (
-                self.telephone
-                .strip()
-                .replace(" ", "")
+        update_fields = kwargs.get("update_fields")
+
+        if (
+            update_fields is None
+            or "telephone" in update_fields
+        ):
+            self.telephone = normaliser_telephone(
+                self.telephone,
+                obligatoire=False,
             )
-
-            if telephone.startswith("+"):
-                telephone = telephone[1:]
-
-            self.telephone = telephone
-        else:
-            self.telephone = None
 
         if not self.password:
             self.set_unusable_password()

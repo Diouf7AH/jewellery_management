@@ -1,0 +1,3887 @@
+diff --git a/sale/pdf/facture_A5_portrait/bottom.py b/sale/pdf/facture_A5_portrait/bottom.py
+index d7fc437f..38921a22 100644
+--- a/sale/pdf/facture_A5_portrait/bottom.py
++++ b/sale/pdf/facture_A5_portrait/bottom.py
+@@ -1,91 +1,119 @@
+ # sale/pdf/facture_A5_portrait/bottom.py
+-
+ from __future__ import annotations
+ 
+ from reportlab.lib.units import mm
+ 
+-from .helpers import dec, discount_total, truncate
++from .helpers import dec, discount_total
+ from .qr_utils import make_invoice_qr_reader
+-from .theme import DARK, GOLD, LINE, MUTED, WHITE, money_fcfa, safe
++from .theme import CONTENT_LEFT, DARK, GOLD, LINE, MUTED, WHITE, money_fcfa
+ 
+ 
+ def draw_qr_verification(
+     c,
+     data,
+-):
+-    x = 7 * mm
+-    y = 47 * mm
++) -> None:
++    """
++    Insère le QR officiel de la facture.
+ 
+-    numero = safe(
+-        data.get("invoice_no")
+-    )
++    Aucun QR n'est généré dans le PDF.
++    L'absence du QR officiel provoque une erreur.
++    """
+ 
+-    if not numero:
+-        return
++    # ========================================================
++    # 1. RÉCUPÉRATION DU QR OFFICIEL
++    # ========================================================
+ 
+-    qr_size = 25 * mm
++    qr_code_bytes = data.get(
++        "qr_code_bytes"
++    )
+ 
+     qr = make_invoice_qr_reader(
+-        numero
++        qr_code_bytes
+     )
+ 
+-    c.drawImage(
+-        qr,
+-        x,
+-        y,
+-        width=qr_size,
+-        height=qr_size,
+-        preserveAspectRatio=True,
+-        mask="auto",
+-    )
++    # ========================================================
++    # 2. POSITION ET DIMENSIONS
++    # ========================================================
+ 
+-    text_x = (
+-        x
+-        + qr_size
+-        + 4 * mm
+-    )
++    x = CONTENT_LEFT
+ 
+-    c.setFillColor(
+-        DARK
+-    )
++    y = 47 * mm
+ 
+-    c.setFont(
+-        "Helvetica",
+-        6.8,
+-    )
++    qr_size = 32 * mm
+ 
+-    c.drawString(
+-        text_x,
+-        y + 19 * mm,
+-        "Scannez ce QR code",
+-    )
++    # ========================================================
++    # 3. DESSIN DU QR OFFICIEL
++    # ========================================================
+ 
+-    c.drawString(
+-        text_x,
+-        y + 15 * mm,
+-        "pour vérifier l'authenticité",
+-    )
++    c.saveState()
+ 
+-    c.drawString(
+-        text_x,
+-        y + 11 * mm,
+-        "de cette facture.",
+-    )
++    try:
+ 
+-    c.setFont(
+-        "Helvetica-Bold",
+-        6.8,
+-    )
++        c.drawImage(
++            qr,
++            x,
++            y,
++            width=qr_size,
++            height=qr_size,
++            preserveAspectRatio=True,
++            mask="auto",
++        )
+ 
+-    c.drawString(
+-        text_x,
+-        y + 5 * mm,
+-        truncate(
+-            f"N° {numero}",
+-            25,
+-        ),
+-    )
++        # ====================================================
++        # 4. TEXTE D'ACCOMPAGNEMENT
++        # ====================================================
++
++        text_x = (
++            x
++            + qr_size
++            + 3 * mm
++        )
++
++        c.setFillColor(DARK)
++
++        c.setFont(
++            "Helvetica-Bold",
++            7,
++        )
++
++        c.drawString(
++            text_x,
++            y + 25 * mm,
++            "QR OFFICIEL",
++        )
++
++        c.setFont(
++            "Helvetica",
++            6.5,
++        )
++
++        c.drawString(
++            text_x,
++            y + 19 * mm,
++            "Scannez ce code",
++        )
++
++        c.drawString(
++            text_x,
++            y + 15 * mm,
++            "pour consulter",
++        )
++
++        c.drawString(
++            text_x,
++            y + 11 * mm,
++            "les données de",
++        )
++
++        c.drawString(
++            text_x,
++            y + 7 * mm,
++            "la facture.",
++        )
++
++    finally:
+ 
++        c.restoreState()
+ 
+ def draw_totals(
+     c,
+diff --git a/sale/pdf/facture_A5_portrait/builder.py b/sale/pdf/facture_A5_portrait/builder.py
+index 90074ad3..278710b4 100644
+--- a/sale/pdf/facture_A5_portrait/builder.py
++++ b/sale/pdf/facture_A5_portrait/builder.py
+@@ -2,45 +2,38 @@
+ 
+ from __future__ import annotations
+ 
+-from reportlab.lib.pagesizes import A5
+-from reportlab.lib.units import mm
++from reportlab.pdfbase.pdfmetrics import stringWidth
+ from reportlab.pdfgen import canvas
+ 
+ from .bottom import draw_invoice_bottom
+ from .header import draw_client_vendor, draw_header, draw_invoice_info
+ from .table import draw_lines_paginated
+-from .theme import DARK, safe
++from .theme import (BOTTOM_RESERVED_HEIGHT, CONTENT_LEFT, CONTENT_RIGHT, DARK,
++                    PAGE_HEIGHT, PAGE_SIZE, PAGE_WIDTH, RECAP_TITLE_OFFSET,
++                    SECTION_GAP, safe)
+ 
+-PAGE = A5
++# ============================================================
++# 1. FORMAT DE LA FACTURE
++# ============================================================
+ 
++# Alias conservé pour la compatibilité.
++PAGE = PAGE_SIZE
+ 
+-def build_facture_a5_portrait_pdf(
+-    path,
+-    data: dict,
+-):
+-    """
+-    Facture officielle Rio-Gold.
+ 
+-    Format :
+-    A5 portrait = 148 x 210 mm.
++# ============================================================
++# 2. EN-TÊTE DE LA PREMIÈRE PAGE
++# ============================================================
+ 
+-    Gestion :
+-    - N produits
+-    - pagination automatique
+-    - pages de continuation
+-    - page récapitulative si nécessaire
++def _draw_first_page_header(
++    c,
++    w,
++    h,
++    data: dict,
++) -> None:
++    """
++    Dessine les informations principales
++    de la première page.
+     """
+-
+-    w, h = PAGE
+-
+-    c = canvas.Canvas(
+-        path,
+-        pagesize=PAGE,
+-    )
+-
+-    # ========================================================
+-    # PREMIÈRE PAGE
+-    # ========================================================
+ 
+     draw_header(
+         c,
+@@ -63,52 +56,159 @@ def build_facture_a5_portrait_pdf(
+         data,
+     )
+ 
+-    # ========================================================
+-    # PRODUITS
+-    # ========================================================
+ 
+-    yrow, page_number = draw_lines_paginated(
++# ============================================================
++# 3. EN-TÊTE DE LA PAGE RÉCAPITULATIVE
++# ============================================================
++
++def _draw_recap_header(
++    c,
++    w,
++    h,
++    data: dict,
++    page_number: int,
++) -> None:
++    """
++    Dessine l'en-tête d'une page
++    récapitulative.
++
++    Compatible avec :
++        - facture proforma ;
++        - facture définitive.
++    """
++
++    draw_header(
+         c,
+         w,
+         h,
+         data,
+     )
+ 
+-    # ========================================================
+-    # RÉCAPITULATIF SI PLUS DE PLACE
+-    # ========================================================
++    title = (
++        safe(data.get("title")).strip()
++        or "FACTURE"
++    )
+ 
+-    if yrow < 86 * mm:
++    invoice_no = safe(
++        data.get("invoice_no")
++    ).strip()
+ 
+-        c.showPage()
++    recap_title = (
++        f"{title} {invoice_no}"
++        f" - RÉCAPITULATIF"
++    ).strip()
+ 
+-        page_number += 1
++    page_label = f"Page {page_number}"
+ 
+-        draw_header(
+-            c,
+-            w,
+-            h,
+-            data,
++    y = h - RECAP_TITLE_OFFSET
++
++    c.saveState()
++
++    try:
++
++        c.setFillColor(DARK)
++
++        # ====================================================
++        # LARGEUR DISPONIBLE POUR LE TITRE
++        # ====================================================
++
++        page_label_width = stringWidth(
++            page_label,
++            "Helvetica",
++            7.5,
+         )
+ 
+-        c.setFillColor(
+-            DARK
++        available_width = (
++            CONTENT_RIGHT
++            - CONTENT_LEFT
++            - page_label_width
++            - SECTION_GAP
+         )
+ 
++        font_size = 10
++
++        # Réduire la taille du titre si nécessaire.
++        while (
++            font_size > 7
++            and stringWidth(
++                recap_title,
++                "Helvetica-Bold",
++                font_size,
++            ) > available_width
++        ):
++            font_size -= 0.5
++
+         c.setFont(
+             "Helvetica-Bold",
+-            10,
++            font_size,
+         )
+ 
+-        c.drawString(
+-            7 * mm,
+-            h - 43 * mm,
+-            (
+-                f"FACTURE "
+-                f"{safe(data.get('invoice_no'))}"
+-                f" - RÉCAPITULATIF"
+-            ),
+-        )
++        # Si le titre reste trop long, placer
++        # le numéro de page sur une ligne séparée.
++        if stringWidth(
++            recap_title,
++            "Helvetica-Bold",
++            font_size,
++        ) > available_width:
++
++            full_width = (
++                CONTENT_RIGHT
++                - CONTENT_LEFT
++            )
++
++            # Découpage selon la largeur réelle.
++            current_line = ""
++            title_lines = []
++
++            for character in recap_title:
++
++                candidate = (
++                    current_line + character
++                )
++
++                if stringWidth(
++                    candidate,
++                    "Helvetica-Bold",
++                    font_size,
++                ) <= full_width:
++
++                    current_line = candidate
++
++                else:
++
++                    if current_line:
++                        title_lines.append(
++                            current_line
++                        )
++
++                    current_line = character
++
++            if current_line:
++                title_lines.append(
++                    current_line
++                )
++
++            for line in title_lines:
++
++                c.drawString(
++                    CONTENT_LEFT,
++                    y,
++                    line,
++                )
++
++                y -= font_size + 3
++
++        else:
++
++            c.drawString(
++                CONTENT_LEFT,
++                y,
++                recap_title,
++            )
++
++        # ====================================================
++        # NUMÉRO DE PAGE
++        # ====================================================
+ 
+         c.setFont(
+             "Helvetica",
+@@ -116,13 +216,119 @@ def build_facture_a5_portrait_pdf(
+         )
+ 
+         c.drawRightString(
+-            w - 7 * mm,
+-            h - 43 * mm,
+-            f"Page {page_number}",
++            CONTENT_RIGHT,
++            y,
++            page_label,
++        )
++
++    finally:
++
++        c.restoreState()
++
++
++# ============================================================
++# 4. GÉNÉRATEUR PRINCIPAL
++# ============================================================
++
++def build_facture_a5_portrait_pdf(
++    path,
++    data: dict,
++):
++    """
++    Génère une facture Rio-Gold.
++
++    Format :
++        A5 portrait : 148 x 210 mm.
++
++    Compatible avec :
++        - facture proforma ;
++        - facture définitive ;
++        - anciennes factures mixtes ;
++        - plusieurs lignes de bijoux ;
++        - pagination automatique ;
++        - page récapitulative.
++
++    Aucune modification :
++        - des paiements ;
++        - des montants financiers ;
++        - du stock ;
++        - de la base de données.
++    """
++
++    # ========================================================
++    # 1. VALIDATION DES DONNÉES
++    # ========================================================
++
++    if not isinstance(data, dict):
++
++        raise ValueError(
++            "Les données de la facture "
++            "doivent être un dictionnaire."
+         )
+ 
+     # ========================================================
+-    # BAS DE FACTURE
++    # 2. DIMENSIONS CENTRALISÉES
++    # ========================================================
++
++    w = PAGE_WIDTH
++    h = PAGE_HEIGHT
++
++    # ========================================================
++    # 3. CRÉATION DU DOCUMENT
++    # ========================================================
++
++    c = canvas.Canvas(
++        path,
++        pagesize=PAGE_SIZE,
++    )
++
++    # ========================================================
++    # 4. PREMIÈRE PAGE
++    # ========================================================
++
++    _draw_first_page_header(
++        c,
++        w,
++        h,
++        data,
++    )
++
++    # ========================================================
++    # 5. TABLEAU DES LIGNES
++    # ========================================================
++
++    yrow, page_number = draw_lines_paginated(
++        c,
++        w,
++        h,
++        data,
++    )
++
++    # ========================================================
++    # 6. VÉRIFICATION DE L'ESPACE DISPONIBLE
++    # ========================================================
++
++    minimum_y = (
++        BOTTOM_RESERVED_HEIGHT
++        + SECTION_GAP
++    )
++
++    if yrow < minimum_y:
++
++        c.showPage()
++
++        page_number += 1
++
++        _draw_recap_header(
++            c,
++            w,
++            h,
++            data,
++            page_number,
++        )
++
++    # ========================================================
++    # 7. BAS DE FACTURE
+     # ========================================================
+ 
+     draw_invoice_bottom(
+@@ -132,10 +338,11 @@ def build_facture_a5_portrait_pdf(
+     )
+ 
+     # ========================================================
+-    # FIN
++    # 8. FINALISATION DU PDF
+     # ========================================================
+ 
+     c.showPage()
++
+     c.save()
+ 
+-    return path
++    return path
+\ No newline at end of file
+diff --git a/sale/pdf/facture_A5_portrait/header.py b/sale/pdf/facture_A5_portrait/header.py
+index 3d5ee8e3..7428cbdb 100644
+--- a/sale/pdf/facture_A5_portrait/header.py
++++ b/sale/pdf/facture_A5_portrait/header.py
+@@ -5,469 +5,860 @@ from __future__ import annotations
+ from reportlab.lib.units import mm
+ from reportlab.pdfbase.pdfmetrics import stringWidth
+ 
+-from .helpers import truncate
+-from .theme import DARK, GOLD, LINE, WHITE, get_logo_gold, safe
++from .theme import (BRAND_BLACK, CONTENT_LEFT, CONTENT_RIGHT, CONTENT_TOP,
++                    CONTENT_WIDTH, DARK, GOLD, GOLD_DARK, LINE, LOGO_HEIGHT,
++                    LOGO_WIDTH, RECAP_TITLE_OFFSET, SECTION_GAP, WHITE,
++                    get_logo_gold, safe)
+ 
+ # ============================================================
+-# HELPERS D'AFFICHAGE
++# 1. CONSTANTES DE POSITIONNEMENT
+ # ============================================================
+ 
+-def _fit_text(text, font_name, font_size, max_width):
++INVOICE_TITLE_OFFSET = RECAP_TITLE_OFFSET
++
++INVOICE_DATE_OFFSET = 7 * mm
++
++INVOICE_SEPARATOR_OFFSET = 10 * mm
++
++CLIENT_VENDOR_OFFSET = 63 * mm
++
++CLIENT_VENDOR_GAP = 6 * mm
++
++CONTACT_LINE_HEIGHT = 4.3 * mm
++
++
++# ============================================================
++# 2. HELPERS D'AFFICHAGE
++# ============================================================
++
++def _fit_text(
++    text,
++    font_name,
++    font_size,
++    max_width,
++):
+     """
+-    Réduit un texte à la largeur disponible dans le PDF.
++    Limite un texte à la largeur disponible.
++
++    La largeur est calculée en points ReportLab
++    et non en nombre de caractères.
+     """
+-    text = safe(text).strip()
+ 
+-    if not text:
+-        return ""
++    text = " ".join(
++        safe(text).split()
++    )
+ 
+-    if max_width <= 0:
++    if not text or max_width <= 0:
+         return ""
+ 
+-    if stringWidth(text, font_name, font_size) <= max_width:
++    if stringWidth(
++        text,
++        font_name,
++        font_size,
++    ) <= max_width:
++
+         return text
+ 
+     suffix = "..."
+ 
++    if stringWidth(
++        suffix,
++        font_name,
++        font_size,
++    ) > max_width:
++
++        return ""
++
+     while text and stringWidth(
+         text + suffix,
+         font_name,
+         font_size,
+     ) > max_width:
++
+         text = text[:-1]
+ 
+-    return text + suffix if text else ""
++    return (
++        text.rstrip() + suffix
++        if text
++        else ""
++    )
++
++
++def _draw_fitted_text(
++    c,
++    text,
++    x,
++    y,
++    max_width,
++    *,
++    font_name="Helvetica",
++    font_size=9,
++    min_font_size=7,
++    color=DARK,
++    align="left",
++):
++    """
++    Dessine un texte dans une largeur maximale.
+ 
++    Ordre :
++        1. Taille normale.
++        2. Réduction progressive de la police.
++        3. Troncature si nécessaire.
++    """
++
++    text = " ".join(
++        safe(text).split()
++    )
++
++    if not text or max_width <= 0:
++        return
++
++    size = font_size
++
++    while (
++        size > min_font_size
++        and stringWidth(
++            text,
++            font_name,
++            size,
++        ) > max_width
++    ):
++
++        size = max(
++            min_font_size,
++            size - 0.5,
++        )
++
++    display_text = _fit_text(
++        text,
++        font_name,
++        size,
++        max_width,
++    )
++
++    c.setFillColor(color)
++
++    c.setFont(
++        font_name,
++        size,
++    )
++
++    if align == "right":
++
++        c.drawRightString(
++            x,
++            y,
++            display_text,
++        )
++
++    else:
++
++        c.drawString(
++            x,
++            y,
++            display_text,
++        )
++
++
++# ============================================================
++# 3. FORMATAGE DU TÉLÉPHONE
++# ============================================================
+ 
+ def _phone_display(value):
+     """
+-    Affiche le numéro sans répéter l'indicatif +221.
++    Formate un téléphone pour son affichage.
++
++    Ne modifie pas la valeur enregistrée
++    dans la base de données.
++
++    Préserve les indicatifs internationaux.
+     """
++
+     phone = safe(value).strip()
+ 
+     if not phone:
+         return ""
+ 
+-    normalized = phone.replace(" ", "")
++    normalized = "".join(
++        character
++        for character in phone
++        if character not in " ()-."
++    )
+ 
+-    if normalized.startswith(("+221", "00221")):
++    # Numéro international déjà renseigné.
++    if normalized.startswith("+"):
+         return phone
+ 
+-    if normalized.startswith("221") and len(normalized) == 12:
++    # Indicatif international commençant par 00.
++    if normalized.startswith("00"):
++        return f"+{normalized[2:]}"
++
++    # Numéro sénégalais avec indicatif sans +.
++    if (
++        normalized.startswith("221")
++        and len(normalized) == 12
++        and normalized.isascii()
++        and normalized.isdigit()
++    ):
++
+         return f"+{normalized}"
+ 
+-    return f"(+221) {phone}"
++    # Numéro sénégalais local.
++    if (
++        len(normalized) == 9
++        and normalized.isascii()
++        and normalized.isdigit()
++    ):
++
++        return f"(+221) {phone}"
++
++    # Préserver les anciennes valeurs
++    # sans inventer un indicatif.
++    return phone
+ 
+ 
+ # ============================================================
+-# HEADER BIJOUTERIE
++# 4. TITRE DE LA FACTURE
+ # ============================================================
+ 
+-def draw_header(c, w, h, data):
++def _invoice_title(data):
+     """
+-    Dessine :
+-    - fond blanc ;
+-    - logo Rio-Gold ;
+-    - nom de la bijouterie ;
+-    - téléphone ;
+-    - adresse ;
+-    - NINEA.
++    Détermine le titre affiché dans le PDF.
++
++    Le champ title est prioritaire car il contient
++    le libellé destiné à l'affichage.
+     """
+ 
+-    # --------------------------------------------------------
+-    # FOND
+-    # --------------------------------------------------------
++    title = safe(
++        data.get("title")
++    ).strip().upper()
+ 
+-    c.setFillColor(WHITE)
++    invoice_type = safe(
++        data.get("invoice_type")
++    ).strip().upper()
+ 
+-    c.rect(
+-        0,
+-        0,
+-        w,
+-        h,
+-        stroke=0,
+-        fill=1,
+-    )
++    if title in {
++        "FACTURE",
++        "FACTURE PROFORMA",
++    }:
+ 
+-    # --------------------------------------------------------
+-    # LOGO
+-    # --------------------------------------------------------
++        return title
+ 
+-    logo_path = get_logo_gold()
++    if invoice_type in {
++        "PROFORMA",
++        "FACTURE PROFORMA",
++    }:
+ 
+-    if logo_path:
+-        c.drawImage(
+-            logo_path,
+-            7 * mm,
+-            h - 33 * mm,
+-            width=29 * mm,
+-            height=27 * mm,
+-            preserveAspectRatio=True,
+-            anchor="c",
+-            mask="auto",
+-        )
++        return "FACTURE PROFORMA"
+ 
+-    # --------------------------------------------------------
+-    # NOM BIJOUTERIE
+-    # --------------------------------------------------------
++    return "FACTURE"
+ 
+-    info_x = 40 * mm
+-    right_x = w - 7 * mm
+ 
+-    shop_name = safe(
+-        data.get("shop_name") or "RIO-GOLD"
+-    ).strip()
++# ============================================================
++# 5. AFFICHAGE DES COORDONNÉES
++# ============================================================
+ 
+-    if shop_name.lower().startswith("bijouterie"):
+-        display_name = shop_name
+-    else:
+-        display_name = f"Bijouterie {shop_name}"
++def _draw_contact_line(
++    c,
++    label,
++    value,
++    x,
++    y,
++    max_width,
++):
++    """
++    Dessine une coordonnée avec son libellé.
+ 
+-    c.setFillColor(GOLD)
+-    c.setFont("Helvetica-Bold", 13)
++    Exemple :
++        Tél. : +221 77 806 05 05
++    """
+ 
+-    c.drawString(
+-        info_x,
+-        h - 11 * mm,
+-        _fit_text(
+-            display_name,
+-            "Helvetica-Bold",
+-            13,
+-            right_x - info_x,
+-        ),
+-    )
++    value = safe(value).strip()
++
++    if not value:
++        return y
++
++    label_font = "Helvetica-Bold"
+ 
+-    # --------------------------------------------------------
+-    # LIGNE DORÉE
+-    # --------------------------------------------------------
++    label_size = 8
+ 
+-    c.setStrokeColor(GOLD)
+-    c.setLineWidth(0.9)
++    label_width = stringWidth(
++        label,
++        label_font,
++        label_size,
++    )
++
++    gap = 2 * mm
+ 
+-    c.line(
+-        info_x,
+-        h - 14 * mm,
+-        right_x,
+-        h - 14 * mm,
++    value_x = (
++        x
++        + label_width
++        + gap
+     )
+ 
+-    # --------------------------------------------------------
+-    # COORDONNÉES
+-    # --------------------------------------------------------
++    value_width = (
++        max_width
++        - label_width
++        - gap
++    )
+ 
+-    y = h - 20 * mm
++    if value_width <= 0:
++        return y
+ 
+     c.setFillColor(DARK)
+ 
+-    shop_phone = _phone_display(
+-        data.get("shop_phone")
++    c.setFont(
++        label_font,
++        label_size,
+     )
+ 
+-    if shop_phone:
+-        c.setFont("Helvetica-Bold", 8)
+-        c.drawString(info_x, y, "Tél :")
++    c.drawString(
++        x,
++        y,
++        label,
++    )
+ 
+-        c.setFont("Helvetica", 8)
+-        c.drawString(
+-            info_x + 11 * mm,
+-            y,
+-            _fit_text(
+-                shop_phone,
+-                "Helvetica",
+-                8,
+-                right_x - (info_x + 11 * mm),
+-            ),
++    _draw_fitted_text(
++        c,
++        value,
++        value_x,
++        y,
++        value_width,
++        font_size=8,
++        min_font_size=7,
++    )
++
++    return y - CONTACT_LINE_HEIGHT
++
++
++# ============================================================
++# 6. EN-TÊTE DE LA BIJOUTERIE
++# ============================================================
++
++def draw_header(c, w, h, data):
++    """
++    Dessine :
++        - fond blanc ;
++        - logo Rio-Gold ;
++        - nom de la bijouterie ;
++        - téléphone ;
++        - adresse ;
++        - NINEA.
++
++    Respecte les marges définies dans theme.py.
++    """
++
++    c.saveState()
++
++    try:
++
++        # ----------------------------------------------------
++        # FOND BLANC
++        # ----------------------------------------------------
++
++        c.setFillColor(WHITE)
++
++        c.rect(
++            0,
++            0,
++            w,
++            h,
++            stroke=0,
++            fill=1,
+         )
+ 
+-        y -= 4.3 * mm
++        # ----------------------------------------------------
++        # LOGO
++        # ----------------------------------------------------
+ 
+-    shop_address = safe(
+-        data.get("shop_address")
+-    ).strip()
++        logo_x = CONTENT_LEFT
+ 
+-    if shop_address:
+-        c.setFont("Helvetica-Bold", 8)
+-        c.drawString(info_x, y, "Adresse :")
++        logo_y = (
++            CONTENT_TOP
++            - LOGO_HEIGHT
++        )
+ 
+-        c.setFont("Helvetica", 8)
+-        c.drawString(
+-            info_x + 15 * mm,
+-            y,
+-            _fit_text(
+-                shop_address,
+-                "Helvetica",
+-                8,
+-                right_x - (info_x + 15 * mm),
+-            ),
++        logo_path = get_logo_gold()
++
++        if logo_path:
++
++            c.drawImage(
++                logo_path,
++                logo_x,
++                logo_y,
++                width=LOGO_WIDTH,
++                height=LOGO_HEIGHT,
++                preserveAspectRatio=True,
++                anchor="c",
++                mask="auto",
++            )
++
++        else:
++
++            # Affichage de secours si le logo
++            # est absent du dossier MEDIA_ROOT.
++
++            _draw_fitted_text(
++                c,
++                "RIO-GOLD",
++                logo_x,
++                CONTENT_TOP - 12 * mm,
++                LOGO_WIDTH,
++                font_name="Helvetica-Bold",
++                font_size=13,
++                min_font_size=9,
++                color=GOLD_DARK,
++            )
++
++        # ----------------------------------------------------
++        # ZONE DES INFORMATIONS
++        # ----------------------------------------------------
++
++        info_x = (
++            CONTENT_LEFT
++            + LOGO_WIDTH
++            + SECTION_GAP
+         )
+ 
+-        y -= 4.3 * mm
++        info_width = (
++            CONTENT_RIGHT
++            - info_x
++        )
+ 
+-    shop_ninea = safe(
+-        data.get("shop_ninea")
+-    ).strip()
++        shop_name = safe(
++            data.get("shop_name")
++            or "RIO-GOLD"
++        ).strip()
+ 
+-    if shop_ninea:
+-        c.setFont("Helvetica-Bold", 8)
+-        c.drawString(info_x, y, "NINEA :")
++        if shop_name.lower().startswith(
++            "bijouterie"
++        ):
+ 
+-        c.setFont("Helvetica", 8)
+-        c.drawString(
+-            info_x + 14 * mm,
+-            y,
+-            _fit_text(
+-                shop_ninea,
+-                "Helvetica",
+-                8,
+-                right_x - (info_x + 14 * mm),
++            display_name = shop_name
++
++        else:
++
++            display_name = (
++                f"Bijouterie {shop_name}"
++            )
++
++        # ----------------------------------------------------
++        # NOM DE LA BIJOUTERIE
++        # ----------------------------------------------------
++
++        name_y = (
++            CONTENT_TOP
++            - 5 * mm
++        )
++
++        _draw_fitted_text(
++            c,
++            display_name,
++            info_x,
++            name_y,
++            info_width,
++            font_name="Helvetica-Bold",
++            font_size=13,
++            min_font_size=9,
++            color=GOLD_DARK,
++        )
++
++        # ----------------------------------------------------
++        # LIGNE DORÉE
++        # ----------------------------------------------------
++
++        separator_y = (
++            name_y
++            - 3 * mm
++        )
++
++        c.setStrokeColor(GOLD)
++
++        c.setLineWidth(0.9)
++
++        c.line(
++            info_x,
++            separator_y,
++            CONTENT_RIGHT,
++            separator_y,
++        )
++
++        # ----------------------------------------------------
++        # COORDONNÉES
++        # ----------------------------------------------------
++
++        y = (
++            separator_y
++            - 5 * mm
++        )
++
++        y = _draw_contact_line(
++            c,
++            "Tél. :",
++            _phone_display(
++                data.get("shop_phone")
+             ),
++            info_x,
++            y,
++            info_width,
++        )
++
++        y = _draw_contact_line(
++            c,
++            "Adresse :",
++            data.get("shop_address"),
++            info_x,
++            y,
++            info_width,
++        )
++
++        _draw_contact_line(
++            c,
++            "NINEA :",
++            data.get("shop_ninea"),
++            info_x,
++            y,
++            info_width,
+         )
+ 
++    finally:
++
++        c.restoreState()
++
+ 
+ # ============================================================
+-# INFORMATIONS FACTURE
++# 7. INFORMATIONS DE LA FACTURE
+ # ============================================================
+ 
+ def draw_invoice_info(c, w, h, data):
+     """
+     Affiche :
+-    - type de facture ;
+-    - numéro ;
+-    - date ;
+-    - séparateur.
++        - type de facture ;
++        - numéro ;
++        - date ;
++        - séparateur.
+     """
+ 
+-    top = h - 43 * mm
+-    left_x = 7 * mm
+-    right_x = w - 7 * mm
++    c.saveState()
+ 
+-    invoice_no = safe(
+-        data.get("invoice_no")
+-    ).strip()
++    try:
+ 
+-    date_value = safe(
+-        data.get("date")
+-    ).strip()
++        top = (
++            h
++            - INVOICE_TITLE_OFFSET
++        )
+ 
+-    invoice_type = safe(
+-        data.get("invoice_type") or "FACTURE"
+-    ).strip().upper()
++        invoice_title = _invoice_title(
++            data
++        )
+ 
+-    if invoice_type not in {
+-        "FACTURE",
+-        "FACTURE PROFORMA",
+-    }:
+-        invoice_type = "FACTURE"
++        invoice_no = safe(
++            data.get("invoice_no")
++        ).strip()
+ 
+-    # --------------------------------------------------------
+-    # TITRE
+-    # --------------------------------------------------------
++        date_value = safe(
++            data.get("date")
++        ).strip()
+ 
+-    c.setFillColor(DARK)
++        # ----------------------------------------------------
++        # RÉPARTITION DE LA LARGEUR
++        # ----------------------------------------------------
+ 
+-    title_size = (
+-        13 if invoice_type == "FACTURE PROFORMA"
+-        else 17
+-    )
++        available_width = (
++            CONTENT_WIDTH
++            - SECTION_GAP
++        )
+ 
+-    c.setFont(
+-        "Helvetica-Bold",
+-        title_size,
+-    )
++        title_width = (
++            available_width * 0.52
++        )
+ 
+-    c.drawString(
+-        left_x,
+-        top,
+-        invoice_type,
+-    )
++        number_width = (
++            available_width - title_width
++        )
+ 
+-    # --------------------------------------------------------
+-    # NUMÉRO
+-    # --------------------------------------------------------
+-
+-    c.setFont("Helvetica-Bold", 9)
+-
+-    c.drawRightString(
+-        right_x,
+-        top,
+-        _fit_text(
+-            f"N° {invoice_no}",
+-            "Helvetica-Bold",
+-            9,
+-            58 * mm,
+-        ),
+-    )
++        # ----------------------------------------------------
++        # TITRE
++        # ----------------------------------------------------
+ 
+-    # --------------------------------------------------------
+-    # DATE
+-    # --------------------------------------------------------
++        title_size = (
++            13
++            if invoice_title == "FACTURE PROFORMA"
++            else 17
++        )
+ 
+-    c.setFont("Helvetica-Bold", 8)
++        _draw_fitted_text(
++            c,
++            invoice_title,
++            CONTENT_LEFT,
++            top,
++            title_width,
++            font_name="Helvetica-Bold",
++            font_size=title_size,
++            min_font_size=10,
++            color=BRAND_BLACK,
++        )
+ 
+-    c.drawString(
+-        left_x,
+-        top - 7 * mm,
+-        "Date",
+-    )
++        # ----------------------------------------------------
++        # NUMÉRO DE FACTURE
++        # ----------------------------------------------------
++
++        if invoice_no:
++
++            _draw_fitted_text(
++                c,
++                f"N° {invoice_no}",
++                CONTENT_RIGHT,
++                top,
++                number_width,
++                font_name="Helvetica-Bold",
++                font_size=9,
++                min_font_size=7,
++                color=DARK,
++                align="right",
++            )
++
++        # ----------------------------------------------------
++        # DATE
++        # ----------------------------------------------------
++
++        date_y = (
++            top
++            - INVOICE_DATE_OFFSET
++        )
+ 
+-    c.setFont("Helvetica", 8)
++        _draw_fitted_text(
++            c,
++            "Date",
++            CONTENT_LEFT,
++            date_y,
++            title_width,
++            font_name="Helvetica-Bold",
++            font_size=8,
++            min_font_size=8,
++        )
+ 
+-    c.drawRightString(
+-        right_x,
+-        top - 7 * mm,
+-        date_value,
+-    )
++        _draw_fitted_text(
++            c,
++            date_value,
++            CONTENT_RIGHT,
++            date_y,
++            number_width,
++            font_size=8,
++            min_font_size=7,
++            align="right",
++        )
+ 
+-    # --------------------------------------------------------
+-    # SÉPARATEUR
+-    # --------------------------------------------------------
++        # ----------------------------------------------------
++        # SÉPARATEUR
++        # ----------------------------------------------------
+ 
+-    c.setStrokeColor(LINE)
+-    c.setLineWidth(0.6)
++        separator_y = (
++            top
++            - INVOICE_SEPARATOR_OFFSET
++        )
+ 
+-    c.line(
+-        left_x,
+-        top - 10 * mm,
+-        right_x,
+-        top - 10 * mm,
+-    )
++        c.setStrokeColor(LINE)
++
++        c.setLineWidth(0.6)
++
++        c.line(
++            CONTENT_LEFT,
++            separator_y,
++            CONTENT_RIGHT,
++            separator_y,
++        )
++
++    finally:
++
++        c.restoreState()
+ 
+ 
+ # ============================================================
+-# CLIENT + VENDEUR
++# 8. INFORMATIONS CLIENT ET VENDEUR
+ # ============================================================
+ 
+ def draw_client_vendor(c, w, h, data):
+     """
+-    Affiche les informations du client et du vendeur
+-    dans deux colonnes.
++    Affiche le client et le vendeur dans
++    deux colonnes proportionnelles.
++
++    Aucun changement des informations
++    enregistrées dans Django.
+     """
+ 
+-    y_title = h - 63 * mm
++    c.saveState()
+ 
+-    left_x = 7 * mm
+-    right_x = 82 * mm
++    try:
+ 
+-    left_width = 69 * mm
+-    right_width = w - right_x - 7 * mm
++        y_title = (
++            h
++            - CLIENT_VENDOR_OFFSET
++        )
+ 
+-    # --------------------------------------------------------
+-    # CLIENT
+-    # --------------------------------------------------------
++        # ----------------------------------------------------
++        # DIMENSIONS DES COLONNES
++        # ----------------------------------------------------
+ 
+-    c.setFillColor(GOLD)
+-    c.setFont("Helvetica-Bold", 9.5)
++        available_width = (
++            CONTENT_WIDTH
++            - CLIENT_VENDOR_GAP
++        )
+ 
+-    c.drawString(
+-        left_x,
+-        y_title,
+-        "CLIENT",
+-    )
++        left_width = (
++            available_width * 0.55
++        )
+ 
+-    client_name = safe(
+-        data.get("client_name")
+-        or "Client non renseigné"
+-    )
++        right_width = (
++            available_width - left_width
++        )
+ 
+-    c.setFillColor(DARK)
+-    c.setFont("Helvetica-Bold", 9)
++        left_x = CONTENT_LEFT
+ 
+-    c.drawString(
+-        left_x,
+-        y_title - 6 * mm,
+-        _fit_text(
+-            client_name,
+-            "Helvetica-Bold",
+-            9,
++        right_x = (
++            left_x
++            + left_width
++            + CLIENT_VENDOR_GAP
++        )
++
++        # ----------------------------------------------------
++        # TITRE CLIENT
++        # ----------------------------------------------------
++
++        _draw_fitted_text(
++            c,
++            "CLIENT",
++            left_x,
++            y_title,
+             left_width,
+-        ),
+-    )
++            font_name="Helvetica-Bold",
++            font_size=9.5,
++            min_font_size=9.5,
++            color=GOLD_DARK,
++        )
+ 
+-    client_phone = safe(
+-        data.get("client_phone")
+-    ).strip()
++        # ----------------------------------------------------
++        # NOM DU CLIENT
++        # ----------------------------------------------------
+ 
+-    c.setFont("Helvetica", 7.5)
++        client_name = safe(
++            data.get("client_name")
++            or "Client non renseigné"
++        )
+ 
+-    if client_phone:
+-        c.drawString(
++        _draw_fitted_text(
++            c,
++            client_name,
+             left_x,
+-            y_title - 11 * mm,
+-            _fit_text(
+-                f"Tél : {client_phone}",
+-                "Helvetica",
+-                7.5,
+-                left_width,
+-            ),
++            y_title - 6 * mm,
++            left_width,
++            font_name="Helvetica-Bold",
++            font_size=9,
++            min_font_size=7.5,
+         )
+ 
+-    client_address = safe(
+-        data.get("client_address")
+-    ).strip()
++        # ----------------------------------------------------
++        # TÉLÉPHONE DU CLIENT
++        # ----------------------------------------------------
+ 
+-    if client_address:
+-        c.drawString(
+-            left_x,
+-            y_title - 16 * mm,
+-            _fit_text(
+-                f"Adresse : {client_address}",
+-                "Helvetica",
+-                7.5,
+-                left_width,
+-            ),
++        client_phone = _phone_display(
++            data.get("client_phone")
+         )
+ 
+-    # --------------------------------------------------------
+-    # VENDEUR
+-    # --------------------------------------------------------
++        if client_phone:
+ 
+-    c.setFillColor(GOLD)
+-    c.setFont("Helvetica-Bold", 9.5)
++            _draw_fitted_text(
++                c,
++                f"Tél. : {client_phone}",
++                left_x,
++                y_title - 11 * mm,
++                left_width,
++                font_size=8,
++                min_font_size=7,
++            )
+ 
+-    c.drawString(
+-        right_x,
+-        y_title,
+-        "VENDEUR",
+-    )
++        # ----------------------------------------------------
++        # ADRESSE DU CLIENT
++        # ----------------------------------------------------
+ 
+-    vendor_name = safe(
+-        data.get("vendor") or "-"
+-    )
++        client_address = safe(
++            data.get("client_address")
++        ).strip()
+ 
+-    c.setFillColor(DARK)
+-    c.setFont("Helvetica-Bold", 9)
++        if client_address:
+ 
+-    c.drawString(
+-        right_x,
+-        y_title - 6 * mm,
+-        _fit_text(
++            address_offset = (
++                16 * mm
++                if client_phone
++                else 11 * mm
++            )
++
++            _draw_fitted_text(
++                c,
++                f"Adresse : {client_address}",
++                left_x,
++                y_title - address_offset,
++                left_width,
++                font_size=8,
++                min_font_size=7,
++            )
++
++        # ----------------------------------------------------
++        # TITRE VENDEUR
++        # ----------------------------------------------------
++
++        _draw_fitted_text(
++            c,
++            "VENDEUR",
++            right_x,
++            y_title,
++            right_width,
++            font_name="Helvetica-Bold",
++            font_size=9.5,
++            min_font_size=9.5,
++            color=GOLD_DARK,
++        )
++
++        # ----------------------------------------------------
++        # NOM DU VENDEUR
++        # ----------------------------------------------------
++
++        vendor_name = safe(
++            data.get("vendor")
++            or "-"
++        )
++
++        _draw_fitted_text(
++            c,
+             vendor_name,
+-            "Helvetica-Bold",
+-            9,
++            right_x,
++            y_title - 6 * mm,
+             right_width,
+-        ),
+-    )
++            font_name="Helvetica-Bold",
++            font_size=9,
++            min_font_size=7.5,
++        )
+ 
+-    # --------------------------------------------------------
+-    # NUMÉRO DE VENTE
+-    # --------------------------------------------------------
++        # ----------------------------------------------------
++        # NUMÉRO DE VENTE
++        # ----------------------------------------------------
+ 
+-    sale_no = safe(
+-        data.get("sale_no")
+-    ).strip()
++        sale_no = safe(
++            data.get("sale_no")
++        ).strip()
+ 
+-    if sale_no:
+-        c.setFont("Helvetica", 7)
++        if sale_no:
+ 
+-        c.drawString(
+-            right_x,
+-            y_title - 11 * mm,
+-            _fit_text(
++            _draw_fitted_text(
++                c,
+                 f"Vente : {sale_no}",
+-                "Helvetica",
+-                7,
++                right_x,
++                y_title - 11 * mm,
+                 right_width,
+-            ),
+-        )
++                font_size=8,
++                min_font_size=7,
++            )
+ 
++    finally:
+ 
++        c.restoreState()
+\ No newline at end of file
+diff --git a/sale/pdf/facture_A5_portrait/qr_utils.py b/sale/pdf/facture_A5_portrait/qr_utils.py
+index 1d5c2bd1..331b551c 100644
+--- a/sale/pdf/facture_A5_portrait/qr_utils.py
++++ b/sale/pdf/facture_A5_portrait/qr_utils.py
+@@ -4,46 +4,123 @@ from __future__ import annotations
+ 
+ from io import BytesIO
+ 
+-import qrcode
++from PIL import Image
+ from reportlab.lib.utils import ImageReader
+ 
++# ============================================================
++# 1. CONSTANTES DE SÉCURITÉ
++# ============================================================
++
++PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
++
++QR_MAX_BYTES = 2 * 1024 * 1024
++
++QR_MAX_DIMENSION = 2048
++
++
++# ============================================================
++# 2. LECTURE DU QR CODE OFFICIEL
++# ============================================================
+ 
+ def make_invoice_qr_reader(
+-    numero_facture,
+-):
++    qr_code_bytes: bytes,
++) -> ImageReader:
+     """
+-    Génère le QR code de la facture en mémoire.
++    Convertit le QR officiel de la facture
++    en ImageReader compatible avec ReportLab.
++
++    Ce composant ne génère aucun QR code.
++
++    Il utilise exclusivement les octets PNG
++    transmis par facture_pdf_data_service.py.
++
++    Aucun accès à la base de données.
++    Aucun accès au système de stockage.
++    Aucune modification du QR officiel.
+     """
+ 
+-    buffer = BytesIO()
++    # ========================================================
++    # 1. VALIDATION DU TYPE
++    # ========================================================
++
++    if not isinstance(qr_code_bytes, bytes):
++        raise ValueError(
++            "Le QR code officiel doit être "
++            "fourni sous forme d'octets."
++        )
++
++    # ========================================================
++    # 2. VALIDATION DE LA TAILLE
++    # ========================================================
++
++    if not qr_code_bytes:
++        raise ValueError(
++            "Le QR code officiel est vide."
++        )
++
++    if len(qr_code_bytes) > QR_MAX_BYTES:
++        raise ValueError(
++            "Le QR code officiel dépasse "
++            "la taille maximale autorisée."
++        )
++
++    # ========================================================
++    # 3. VALIDATION DU FORMAT PNG
++    # ========================================================
++
++    if not qr_code_bytes.startswith(PNG_SIGNATURE):
++        raise ValueError(
++            "Le QR code officiel doit être "
++            "une image PNG valide."
++        )
++
++    # ========================================================
++    # 4. VALIDATION DE L'IMAGE
++    # ========================================================
++
++    try:
++
++        with Image.open(
++            BytesIO(qr_code_bytes)
++        ) as image:
++
++            if image.format != "PNG":
++                raise ValueError(
++                    "Format du QR code invalide."
++                )
++
++            largeur, hauteur = image.size
++
++            if (
++                largeur <= 0
++                or hauteur <= 0
++                or largeur != hauteur
++                or largeur > QR_MAX_DIMENSION
++                or hauteur > QR_MAX_DIMENSION
++            ):
++                raise ValueError(
++                    "Dimensions du QR code invalides."
++                )
+ 
+-    qr = qrcode.QRCode(
+-        version=1,
+-        box_size=10,
+-        border=2,
+-    )
++            image.verify()
+ 
+-    qr.add_data(
+-        numero_facture
+-    )
++        # ====================================================
++        # 5. CONVERSION REPORTLAB
++        # ====================================================
+ 
+-    qr.make(
+-        fit=True
+-    )
++        reader = ImageReader(
++            BytesIO(qr_code_bytes)
++        )
+ 
+-    image = qr.make_image(
+-        fill_color="black",
+-        back_color="white",
+-    )
++        # Force la lecture des pixels pour détecter
++        # immédiatement une éventuelle corruption.
++        reader.getRGBData()
+ 
+-    image.save(
+-        buffer,
+-        format="PNG",
+-    )
++        return reader
+ 
+-    buffer.seek(0)
++    except Exception as exc:
+ 
+-    return ImageReader(
+-        buffer
+-    )
+-    
+\ No newline at end of file
++        raise ValueError(
++            "Impossible de lire l'image "
++            "du QR code officiel."
++        ) from exc
+\ No newline at end of file
+diff --git a/sale/pdf/facture_A5_portrait/table.py b/sale/pdf/facture_A5_portrait/table.py
+index f4111dc4..9ac8fe1d 100644
+--- a/sale/pdf/facture_A5_portrait/table.py
++++ b/sale/pdf/facture_A5_portrait/table.py
+@@ -2,667 +2,1166 @@
+ 
+ from __future__ import annotations
+ 
++from decimal import Decimal, InvalidOperation
++
+ from reportlab.lib.units import mm
++from reportlab.pdfbase.pdfmetrics import stringWidth
++
++from sale.services.pdf_amount_validation import validate_pdf_amount
+ 
+-from .header import draw_header
+-from .helpers import dec, etat_label, format_purete, to_int, truncate
+-from .theme import DARK, GOLD, LINE, MID, MUTED, WHITE, money_fcfa, safe
++from .header import _invoice_title, draw_header
++from .helpers import etat_label, format_purete
++from .theme import (BRAND_BLACK, CONTENT_BOTTOM, CONTENT_LEFT, CONTENT_RIGHT,
++                    CONTENT_WIDTH, DARK, GOLD_DARK, IVORY, LINE,
++                    RECAP_TITLE_OFFSET, SECTION_GAP, TABLE_HEADER_HEIGHT,
++                    TABLE_ROW_DETAIL_HEIGHT, TABLE_ROW_HEIGHT, WHITE,
++                    money_fcfa, safe)
+ 
+ # ============================================================
+-# EN-TÊTE TABLEAU
++# 1. DIMENSIONS DU TABLEAU
+ # ============================================================
+ 
+-def draw_table_header(
+-    c,
+-    left,
+-    right,
+-    y_top,
++FIRST_TABLE_OFFSET = 88 * mm
++
++CONTINUATION_TABLE_OFFSET = 55 * mm
++
++CELL_PADDING = 1 * mm
++
++ROW_PADDING = 1.5 * mm
++
++TEXT_LINE_HEIGHT = 3.5 * mm
++
++MIN_FONT_SIZE = 6.5
++
++COLUMN_WIDTHS = {
++    "num": 6 * mm,
++    "label": 42 * mm,
++    "poids": 14 * mm,
++    "qty": 8 * mm,
++    "prix_gramme": 28 * mm,
++    "total": 30 * mm,
++}
++
++ZERO = Decimal("0")
++
++
++# ============================================================
++# 2. VALIDATION DES VALEURS NUMÉRIQUES
++# ============================================================
++
++def _decimal_value(
++    value,
++    field,
++    *,
++    strictly_positive=False,
+ ):
+     """
+-    Colonnes :
+-    # | DÉSIGNATION | POIDS | QTÉ | PRIX/G | TOTAL
++    Valide une quantité, un poids ou un pourcentage.
++
++    Ne limite pas arbitrairement leur précision
++    à deux décimales.
+     """
+ 
+-    header_h = 8 * mm
++    if value is None or isinstance(value, bool):
+ 
+-    c.setFillColor(GOLD)
++        raise ValueError(
++            f"{field} : valeur obligatoire."
++        )
+ 
+-    c.roundRect(
+-        left,
+-        y_top - header_h,
+-        right - left,
+-        header_h,
+-        1.5 * mm,
+-        stroke=0,
+-        fill=1,
+-    )
++    try:
+ 
+-    c.setFillColor(WHITE)
++        result = Decimal(str(value))
+ 
+-    c.setFont(
+-        "Helvetica-Bold",
+-        7,
+-    )
++    except (
++        InvalidOperation,
++        ValueError,
++        TypeError,
++    ) as exc:
+ 
+-    cols = {
+-        "num": (
+-            left + 4 * mm
+-        ),
++        raise ValueError(
++            f"{field} : valeur numérique invalide."
++        ) from exc
+ 
+-        "label": (
+-            left + 11 * mm
+-        ),
++    if not result.is_finite():
+ 
+-        "poids": (
+-            left + 69 * mm
+-        ),
++        raise ValueError(
++            f"{field} : valeur non finie."
++        )
+ 
+-        "qty": (
+-            left + 83 * mm
+-        ),
++    if result < ZERO:
+ 
+-        "prix_gramme": (
+-            left + 108 * mm
+-        ),
++        raise ValueError(
++            f"{field} : valeur négative interdite."
++        )
+ 
+-        "total": (
+-            right - 2 * mm
+-        ),
+-    }
++    if strictly_positive and result <= ZERO:
+ 
+-    y = (
+-        y_top - 5.4 * mm
+-    )
++        raise ValueError(
++            f"{field} : valeur strictement positive attendue."
++        )
+ 
+-    # #
+-    c.drawCentredString(
+-        cols["num"],
+-        y,
+-        "#",
+-    )
++    return result
+ 
+-    # DÉSIGNATION
+-    c.drawString(
+-        cols["label"],
+-        y,
+-        "DÉSIGNATION",
+-    )
+ 
+-    # POIDS
+-    c.drawRightString(
+-        cols["poids"],
+-        y,
+-        "POIDS",
+-    )
++# ============================================================
++# 3. FORMATAGE DES NOMBRES
++# ============================================================
++
++def _format_decimal(value):
++    """
++    Affiche un nombre sans supprimer
++    sa précision significative.
++
++    Exemples :
++        2.500  -> 2,5
++        1.000  -> 1
++        3.125  -> 3,125
++    """
++
++    text = format(value, "f")
++
++    if "." in text:
++
++        text = text.rstrip("0").rstrip(".")
++
++    return text.replace(".", ",")
++
++
++def _money_cell(value):
++    """
++    Formate un montant sans répéter FCFA.
++
++    La devise est indiquée dans l'en-tête
++    du tableau.
++    """
++
++    return money_fcfa(value).removesuffix(" FCFA")
++
++
++# ============================================================
++# 4. CALCUL DES COLONNES
++# ============================================================
++
++def _build_columns(left, right):
++    """
++    Calcule les limites de chaque colonne.
++
++    Les colonnes sont proportionnelles
++    à la largeur réellement disponible.
++    """
++
++    available_width = right - left
+ 
+-    # QTÉ
+-    c.drawRightString(
+-        cols["qty"],
+-        y,
+-        "QTÉ",
++    if available_width <= 0:
++
++        raise ValueError(
++            "Largeur du tableau invalide."
++        )
++
++    reference_width = sum(
++        COLUMN_WIDTHS.values()
+     )
+ 
+-    # PRIX/G
+-    c.drawRightString(
+-        cols["prix_gramme"],
+-        y,
+-        "PRIX/G",
++    ratio = (
++        available_width / reference_width
+     )
+ 
+-    # TOTAL
+-    c.drawRightString(
+-        cols["total"],
+-        y,
+-        "TOTAL",
++    columns = {}
++
++    x = left
++
++    for name, width in COLUMN_WIDTHS.items():
++
++        actual_width = width * ratio
++
++        columns[name] = {
++            "left": x,
++            "right": x + actual_width,
++            "width": actual_width,
++            "center": x + actual_width / 2,
++        }
++
++        x += actual_width
++
++    columns["total"]["right"] = right
++
++    return columns
++
++
++# ============================================================
++# 5. RETOUR AUTOMATIQUE À LA LIGNE
++# ============================================================
++
++def _wrap_text(
++    text,
++    font_name,
++    font_size,
++    max_width,
++):
++    """
++    Découpe le texte selon sa largeur réelle.
++
++    Les mots exceptionnellement longs sont
++    également découpés sans perte de caractères.
++    """
++
++    text = " ".join(
++        safe(text).split()
+     )
+ 
+-    return cols
++    if not text:
++        return []
++
++    if max_width <= 0:
++
++        raise ValueError(
++            "Largeur de texte invalide."
++        )
++
++    lines = []
++
++    current = ""
++
++    for word in text.split():
++
++        candidate = (
++            f"{current} {word}"
++            if current
++            else word
++        )
++
++        if stringWidth(
++            candidate,
++            font_name,
++            font_size,
++        ) <= max_width:
++
++            current = candidate
++
++            continue
++
++        if current:
++
++            lines.append(current)
++
++            current = ""
++
++        for character in word:
++
++            candidate = current + character
++
++            if stringWidth(
++                candidate,
++                font_name,
++                font_size,
++            ) > max_width:
++
++                if not current:
++
++                    raise ValueError(
++                        "Caractère trop large pour la colonne."
++                    )
++
++                lines.append(current)
++
++                current = character
++
++            else:
++
++                current = candidate
++
++    if current:
++
++        lines.append(current)
++
++    return lines
+ 
+ 
+ # ============================================================
+-# UNE LIGNE PRODUIT
++# 6. AFFICHAGE D'UNE CELLULE
+ # ============================================================
+ 
+-def draw_product_row(
++def _draw_cell(
+     c,
+-    cols,
+-    left,
+-    right,
+-    yrow,
+-    index,
+-    line,
++    column,
++    y,
++    text,
++    *,
++    font_name="Helvetica",
++    font_size=7.2,
++    color=DARK,
++    align="right",
+ ):
+     """
+-    Dessine une ligne produit.
++    Dessine une cellule sans dépasser
++    les limites de sa colonne.
++
++    Les montants financiers ne sont jamais
++    tronqués.
+     """
+ 
+-    # ========================================================
+-    # DONNÉES
+-    # ========================================================
++    text = safe(text)
+ 
+-    label = safe(
+-        line.get("label")
+-        or ""
+-    )
++    if not text:
++        return
+ 
+-    poids = safe(
+-        line.get("poids")
+-        or ""
++    max_width = (
++        column["width"]
++        - 2 * CELL_PADDING
+     )
+ 
+-    qty = to_int(
+-        line.get("qty")
+-    )
++    size = font_size
++
++    while (
++        size > MIN_FONT_SIZE
++        and stringWidth(
++            text,
++            font_name,
++            size,
++        ) > max_width
++    ):
+ 
+-    prix_gramme = dec(
+-        line.get(
+-            "prix_gramme"
++        size = max(
++            MIN_FONT_SIZE,
++            size - 0.2,
+         )
+-    )
+ 
+-    total = dec(
+-        line.get(
+-            "total"
++    if stringWidth(
++        text,
++        font_name,
++        size,
++    ) > max_width:
++
++        raise ValueError(
++            f"Valeur trop large pour la colonne : {text}"
+         )
++
++    c.setFillColor(color)
++
++    c.setFont(
++        font_name,
++        size,
+     )
+ 
+-    purete = format_purete(
+-        line.get(
+-            "purete"
++    if align == "center":
++
++        c.drawCentredString(
++            column["center"],
++            y,
++            text,
+         )
+-    )
+ 
+-    etat = etat_label(
+-        line.get(
+-            "etat"
++    elif align == "left":
++
++        c.drawString(
++            column["left"] + CELL_PADDING,
++            y,
++            text,
+         )
+-    )
+ 
+-    pourcentage = dec(
+-        line.get(
+-            "pourcentage_occasion"
++    else:
++
++        c.drawRightString(
++            column["right"] - CELL_PADDING,
++            y,
++            text,
+         )
+-    )
+ 
+-    reduction = dec(
+-        line.get(
+-            "reduction_occasion"
++
++# ============================================================
++# 7. PRÉPARATION DES DONNÉES D'UNE LIGNE
++# ============================================================
++
++def _prepare_row(line, columns):
++    """
++    Prépare les valeurs et calcule la hauteur
++    nécessaire avant le dessin.
++
++    Compatible avec les bijoux et les anciennes
++    prestations des ventes mixtes.
++    """
++
++    if not isinstance(line, dict):
++
++        raise ValueError(
++            "Une ligne de facture doit être un dictionnaire."
++        )
++
++    line_type = safe(
++        line.get("type_ligne") or "bijou"
++    ).strip().lower()
++
++    if line_type not in {
++        "bijou",
++        "prestation",
++    }:
++
++        raise ValueError(
++            f"Type de ligne inconnu : {line_type}"
++        )
++
++    label = safe(
++        line.get("label")
++    ).strip()
++
++    if not label:
++
++        raise ValueError(
++            "La désignation est obligatoire."
+         )
++
++    qty = _decimal_value(
++        line.get("qty"),
++        "quantite",
++        strictly_positive=True,
+     )
+ 
+-    # ========================================================
+-    # DÉTAIL PRODUIT
+-    # ========================================================
++    total = validate_pdf_amount(
++        line.get("total"),
++        "montant_total_ligne",
++    )
+ 
+     details = []
+ 
+-    if purete:
+-        details.append(
+-            purete
++    reduction = ZERO
++
++    # --------------------------------------------------------
++    # BIJOU
++    # --------------------------------------------------------
++
++    if line_type == "bijou":
++
++        poids = _decimal_value(
++            line.get("poids"),
++            "poids_unitaire",
++            strictly_positive=True,
+         )
+ 
+-    if pourcentage > 0:
++        poids_txt = (
++            f"{_format_decimal(poids)} g"
++        )
+ 
+-        details.append(
+-            "Occasion"
++        prix = validate_pdf_amount(
++            line.get("prix_gramme"),
++            "prix_gramme",
+         )
+ 
+-        if (
+-            pourcentage
+-            == pourcentage.to_integral()
+-        ):
+-            pourcentage_txt = str(
+-                int(pourcentage)
+-            )
++        purete = format_purete(
++            line.get("purete")
++        )
+ 
+-        else:
+-            pourcentage_txt = str(
+-                pourcentage
+-            )
++        etat = etat_label(
++            line.get("etat")
++        )
+ 
+-        details.append(
+-            (
+-                f"Réduction "
+-                f"-{pourcentage_txt}%"
+-            )
++        pourcentage = _decimal_value(
++            line.get(
++                "pourcentage_occasion",
++                ZERO,
++            ),
++            "pourcentage_occasion",
+         )
+ 
+-    elif etat:
++        if pourcentage > Decimal("100"):
+ 
+-        details.append(
+-            etat
++            raise ValueError(
++                "Pourcentage de réduction supérieur à 100."
++            )
++
++        reduction = validate_pdf_amount(
++            line.get(
++                "reduction_occasion",
++                ZERO,
++            ),
++            "reduction_occasion",
+         )
+ 
+-    detail_txt = (
+-        " • ".join(details)
+-    )
++        if purete:
+ 
+-    # ========================================================
+-    # HAUTEUR
+-    # ========================================================
++            details.append(purete)
+ 
+-    if detail_txt:
+-        row_h = 9 * mm
++        if etat:
+ 
+-    else:
+-        row_h = 7 * mm
++            details.append(etat)
+ 
+-    # ========================================================
+-    # FOND ALTERNÉ
+-    # ========================================================
++        if pourcentage > ZERO:
+ 
+-    if index % 2 == 0:
++            details.append(
++                f"Réduction : "
++                f"{_format_decimal(pourcentage)} %"
++            )
+ 
+-        c.setFillColor(
+-            MID
+-        )
++    # --------------------------------------------------------
++    # ANCIENNE PRESTATION
++    # --------------------------------------------------------
+ 
+-        c.rect(
+-            left,
+-            yrow - 4.7 * mm,
+-            right - left,
+-            row_h,
+-            stroke=0,
+-            fill=1,
++    else:
++
++        poids_txt = "-"
++
++        prix = validate_pdf_amount(
++            line.get("prix_unitaire"),
++            "prix_unitaire_prestation",
+         )
+ 
+-    # ========================================================
+-    # NUMÉRO
+-    # ========================================================
++        details.append("Prestation")
++
++    # --------------------------------------------------------
++    # LARGEUR DE LA DÉSIGNATION
++    # --------------------------------------------------------
+ 
+-    c.setFillColor(
+-        DARK
++    label_width = (
++        columns["label"]["width"]
++        - 2 * CELL_PADDING
+     )
+ 
+-    c.setFont(
++    label_lines = _wrap_text(
++        label,
++        "Helvetica-Bold",
++        7.4,
++        label_width,
++    )
++
++    detail_lines = _wrap_text(
++        " • ".join(details),
+         "Helvetica",
+-        7,
++        6.5,
++        label_width,
+     )
+ 
+-    c.drawCentredString(
+-        cols["num"],
+-        yrow,
+-        str(index),
++    text_line_count = (
++        len(label_lines)
++        + len(detail_lines)
+     )
+ 
+-    # ========================================================
+-    # DÉSIGNATION
+-    # ========================================================
++    # Une ligne supplémentaire est réservée
++    # pour le montant de la réduction.
+ 
+-    c.setFont(
+-        "Helvetica-Bold",
+-        7.4,
++    if reduction > ZERO:
++
++        text_line_count += 1
++
++    row_height = (
++        2 * ROW_PADDING
++        + text_line_count * TEXT_LINE_HEIGHT
+     )
+ 
+-    c.drawString(
+-        cols["label"],
+-        yrow,
+-        truncate(
+-            label,
+-            27,
+-        ),
++    minimum_height = (
++        TABLE_ROW_DETAIL_HEIGHT
++        if detail_lines
++        else TABLE_ROW_HEIGHT
+     )
+ 
+-    # ========================================================
+-    # POIDS
+-    # ========================================================
++    row_height = max(
++        row_height,
++        minimum_height,
++    )
+ 
+-    c.setFont(
+-        "Helvetica",
+-        7.2,
++    return {
++        "type_ligne": line_type,
++        "label_lines": label_lines,
++        "detail_lines": detail_lines,
++        "poids": poids_txt,
++        "qty": _format_decimal(qty),
++        "prix": _money_cell(prix),
++        "total": _money_cell(total),
++        "reduction": reduction,
++        "height": row_height,
++    }
++
++
++# ============================================================
++# 8. EN-TÊTE DU TABLEAU
++# ============================================================
++
++def draw_table_header(
++    c,
++    left,
++    right,
++    y_top,
++    *,
++    has_services=False,
++):
++    """
++    Dessine l'en-tête du tableau.
++
++    La devise FCFA est indiquée une seule fois.
++    """
++
++    columns = _build_columns(
++        left,
++        right,
+     )
+ 
+-    if poids:
+-        poids_txt = (
+-            f"{poids} g"
++    c.saveState()
++
++    try:
++
++        c.setFillColor(BRAND_BLACK)
++
++        c.roundRect(
++            left,
++            y_top - TABLE_HEADER_HEIGHT,
++            right - left,
++            TABLE_HEADER_HEIGHT,
++            1.2 * mm,
++            stroke=0,
++            fill=1,
+         )
+ 
+-    else:
+-        poids_txt = "-"
++        y = y_top - 3 * mm
++
++        headings = {
++            "num": "#",
++            "label": "DÉSIGNATION",
++            "poids": "POIDS",
++            "qty": "QTÉ",
++            "prix_gramme": (
++                "PRIX/G OU U."
++                if has_services
++                else "PRIX/G"
++            ),
++            "total": "TOTAL",
++        }
+ 
+-    c.drawRightString(
+-        cols["poids"],
+-        yrow,
+-        poids_txt,
+-    )
++        for key, title in headings.items():
+ 
+-    # ========================================================
+-    # QUANTITÉ
+-    # ========================================================
++            _draw_cell(
++                c,
++                columns[key],
++                y,
++                title,
++                font_name="Helvetica-Bold",
++                font_size=7,
++                color=WHITE,
++                align=(
++                    "left"
++                    if key == "label"
++                    else "center"
++                ),
++            )
+ 
+-    c.drawRightString(
+-        cols["qty"],
+-        yrow,
+-        str(qty),
+-    )
++        c.setFillColor(WHITE)
+ 
+-    # ========================================================
+-    # PRIX / GRAMME
+-    # ========================================================
++        c.setFont(
++            "Helvetica",
++            6.5,
++        )
+ 
+-    c.drawRightString(
+-        cols["prix_gramme"],
+-        yrow,
+-        money_fcfa(
+-            prix_gramme
+-        ),
+-    )
++        c.drawRightString(
++            right - CELL_PADDING,
++            y_top - 6 * mm,
++            "Montants en FCFA",
++        )
+ 
+-    # ========================================================
+-    # TOTAL
+-    # ========================================================
++    finally:
+ 
+-    c.setFont(
+-        "Helvetica-Bold",
+-        7.2,
++        c.restoreState()
++
++    return columns
++
++
++# ============================================================
++# 9. DESSIN D'UNE LIGNE PRÉPARÉE
++# ============================================================
++
++def _draw_prepared_row(
++    c,
++    columns,
++    left,
++    right,
++    y_top,
++    index,
++    prepared,
++):
++    """
++    Dessine une ligne dans un rectangle
++    dont la hauteur est déjà calculée.
++    """
++
++    row_height = prepared["height"]
++
++    y_bottom = (
++        y_top - row_height
+     )
+ 
+-    c.drawRightString(
+-        cols["total"],
+-        yrow,
+-        money_fcfa(
+-            total
+-        ),
++    first_y = (
++        y_top
++        - ROW_PADDING
++        - 7.4
+     )
+ 
+-    # ========================================================
+-    # PURETÉ / ÉTAT / OCCASION
+-    # ========================================================
++    c.saveState()
+ 
+-    if detail_txt:
++    try:
++
++        # ----------------------------------------------------
++        # FOND ALTERNÉ
++        # ----------------------------------------------------
+ 
+         c.setFillColor(
+-            DARK
++            IVORY
++            if index % 2 == 0
++            else WHITE
+         )
+ 
+-        c.setFont(
+-            "Helvetica",
+-            6.2,
++        c.rect(
++            left,
++            y_bottom,
++            right - left,
++            row_height,
++            stroke=0,
++            fill=1,
+         )
+ 
+-        c.drawString(
+-            cols["label"],
+-            yrow - 3.2 * mm,
+-            truncate(
+-                detail_txt,
+-                38,
+-            ),
++        # ----------------------------------------------------
++        # NUMÉRO
++        # ----------------------------------------------------
++
++        _draw_cell(
++            c,
++            columns["num"],
++            first_y,
++            str(index),
++            font_size=7,
++            align="center",
+         )
+ 
+-    # ========================================================
+-    # MONTANT RÉDUCTION
+-    # ========================================================
++        # ----------------------------------------------------
++        # DÉSIGNATION
++        # ----------------------------------------------------
+ 
+-    if (
+-        pourcentage > 0
+-        and reduction > 0
+-    ):
++        text_y = first_y
+ 
+-        c.setFillColor(
+-            MUTED
++        for text in prepared["label_lines"]:
++
++            _draw_cell(
++                c,
++                columns["label"],
++                text_y,
++                text,
++                font_name="Helvetica-Bold",
++                font_size=7.4,
++                align="left",
++            )
++
++            text_y -= TEXT_LINE_HEIGHT
++
++        # ----------------------------------------------------
++        # PURETÉ / ÉTAT / RÉDUCTION
++        # ----------------------------------------------------
++
++        for text in prepared["detail_lines"]:
++
++            _draw_cell(
++                c,
++                columns["label"],
++                text_y,
++                text,
++                font_size=6.5,
++                color=GOLD_DARK,
++                align="left",
++            )
++
++            text_y -= TEXT_LINE_HEIGHT
++
++        # ----------------------------------------------------
++        # POIDS
++        # ----------------------------------------------------
++
++        _draw_cell(
++            c,
++            columns["poids"],
++            first_y,
++            prepared["poids"],
+         )
+ 
+-        c.setFont(
+-            "Helvetica-Oblique",
+-            5.7,
++        # ----------------------------------------------------
++        # QUANTITÉ
++        # ----------------------------------------------------
++
++        _draw_cell(
++            c,
++            columns["qty"],
++            first_y,
++            prepared["qty"],
+         )
+ 
+-        c.drawRightString(
+-            cols["prix_gramme"],
+-            yrow - 3.2 * mm,
+-            (
+-                f"-"
+-                f"{money_fcfa(reduction)}"
+-            ),
++        # ----------------------------------------------------
++        # PRIX
++        # ----------------------------------------------------
++
++        _draw_cell(
++            c,
++            columns["prix_gramme"],
++            first_y,
++            prepared["prix"],
++        )
++
++        # ----------------------------------------------------
++        # TOTAL
++        # ----------------------------------------------------
++
++        _draw_cell(
++            c,
++            columns["total"],
++            first_y,
++            prepared["total"],
++            font_name="Helvetica-Bold",
+         )
+ 
+-    # ========================================================
+-    # SÉPARATEUR
+-    # ========================================================
++        # ----------------------------------------------------
++        # MONTANT DE LA RÉDUCTION
++        # ----------------------------------------------------
+ 
+-    c.setStrokeColor(
+-        LINE
+-    )
++        if prepared["reduction"] > ZERO:
++
++            c.setFillColor(GOLD_DARK)
++
++            c.setFont(
++                "Helvetica",
++                6.5,
++            )
++
++            reduction_text = (
++                "Remise : "
++                + _money_cell(
++                    prepared["reduction"]
++                )
++            )
+ 
+-    c.setLineWidth(
+-        0.3
++            available_width = (
++                right - left
++                - 2 * CELL_PADDING
++            )
++
++            if stringWidth(
++                reduction_text,
++                "Helvetica",
++                6.5,
++            ) > available_width:
++
++                raise ValueError(
++                    "Montant de réduction trop large."
++                )
++
++            c.drawRightString(
++                right - CELL_PADDING,
++                text_y,
++                reduction_text,
++            )
++
++        # ----------------------------------------------------
++        # SÉPARATEUR
++        # ----------------------------------------------------
++
++        c.setStrokeColor(LINE)
++
++        c.setLineWidth(0.3)
++
++        c.line(
++            left,
++            y_bottom,
++            right,
++            y_bottom,
++        )
++
++    finally:
++
++        c.restoreState()
++
++    return row_height
++
++
++# ============================================================
++# 10. FONCTION PUBLIQUE DE DESSIN
++# ============================================================
++
++def draw_product_row(
++    c,
++    cols,
++    left,
++    right,
++    yrow,
++    index,
++    line,
++):
++    """
++    Dessine une ligne de facture.
++
++    yrow représente désormais le bord supérieur
++    de la ligne.
++    """
++
++    prepared = _prepare_row(
++        line,
++        cols,
+     )
+ 
+-    c.line(
++    return _draw_prepared_row(
++        c,
++        cols,
+         left,
+-        yrow - 5 * mm,
+         right,
+-        yrow - 5 * mm,
++        yrow,
++        index,
++        prepared,
+     )
+ 
+-    return row_h
+-
+ 
+ # ============================================================
+-# PAGINATION AUTOMATIQUE
++# 11. EN-TÊTE DES PAGES DE CONTINUATION
+ # ============================================================
+ 
+-def draw_lines_paginated(
++def _draw_continuation_header(
+     c,
+     w,
+     h,
+     data,
++    page_number,
+ ):
+     """
+-    Dessine tous les produits.
+-
+-    Gestion :
+-    - 1 produit
+-    - 7 produits
+-    - 20 produits
+-    - N produits
++    Dessine une page de continuation.
+ 
+-    Si la page est pleine :
+-    - nouvelle page
+-    - header Rio-Gold
+-    - FACTURE ... - SUITE
+-    - nouvel en-tête tableau
+-    - continuation des produits
+-
+-    Retourne :
+-        yrow final,
+-        numéro de page final
++    Conserve le véritable type de document :
++    facture ou proforma.
+     """
+ 
+-    lines = (
+-        data.get("lines")
+-        or []
++    draw_header(
++        c,
++        w,
++        h,
++        data,
+     )
+ 
+-    left = (
+-        7 * mm
+-    )
++    title = _invoice_title(data)
+ 
+-    right = (
+-        w - 7 * mm
+-    )
++    invoice_no = safe(
++        data.get("invoice_no")
++    ).strip()
+ 
+-    # ========================================================
+-    # PREMIÈRE PAGE
+-    # ========================================================
++    title = (
++        f"{title} {invoice_no} - SUITE"
++    ).strip()
+ 
+-    y_table_top = (
+-        h - 88 * mm
++    page_label = (
++        f"Page {page_number}"
+     )
+ 
+-    # On réserve le bas de la première page
+-    # pour QR / totaux / conditions.
+-    y_min = (
+-        83 * mm
++    page_width = stringWidth(
++        page_label,
++        "Helvetica",
++        7.5,
+     )
+ 
+-    cols = draw_table_header(
+-        c,
+-        left,
+-        right,
+-        y_table_top,
++    title_width = (
++        CONTENT_WIDTH
++        - page_width
++        - SECTION_GAP
+     )
+ 
+-    yrow = (
+-        y_table_top
+-        - 13 * mm
++    title_lines = _wrap_text(
++        title,
++        "Helvetica-Bold",
++        8,
++        title_width,
+     )
+ 
+-    page_number = 1
++    y = (
++        h - RECAP_TITLE_OFFSET
++    )
+ 
+-    # ========================================================
+-    # TOUS LES PRODUITS
+-    # ========================================================
++    c.saveState()
+ 
+-    for index, line in enumerate(
+-        lines,
+-        start=1,
+-    ):
++    try:
+ 
+-        # ----------------------------------------------------
+-        # Calcul hauteur avant dessin
+-        # ----------------------------------------------------
++        c.setFillColor(DARK)
+ 
+-        purete = safe(
+-            line.get("purete")
+-            or ""
++        c.setFont(
++            "Helvetica",
++            7.5,
+         )
+ 
+-        etat = safe(
+-            line.get("etat")
+-            or ""
++        c.drawRightString(
++            CONTENT_RIGHT,
++            y,
++            page_label,
+         )
+ 
+-        pourcentage = dec(
+-            line.get(
+-                "pourcentage_occasion"
+-            )
++        c.setFont(
++            "Helvetica-Bold",
++            8,
+         )
+ 
+-        has_detail = bool(
+-            purete
+-            or etat
+-            or pourcentage > 0
++        for text in title_lines:
++
++            c.drawString(
++                CONTENT_LEFT,
++                y,
++                text,
++            )
++
++            y -= TEXT_LINE_HEIGHT
++
++    finally:
++
++        c.restoreState()
++
++    # Le tableau descend automatiquement
++    # si le titre occupe plusieurs lignes.
++
++    return min(
++        h - CONTINUATION_TABLE_OFFSET,
++        y - SECTION_GAP,
++    )
++
++
++# ============================================================
++# 12. PAGINATION AUTOMATIQUE
++# ============================================================
++
++def draw_lines_paginated(
++    c,
++    w,
++    h,
++    data,
++):
++    """
++    Dessine toutes les lignes de facture.
++
++    Retourne :
++        - la limite inférieure du tableau ;
++        - le numéro de la dernière page.
++
++    builder.py décide ensuite si les totaux
++    peuvent être placés sur la même page.
++    """
++
++    lines = data.get("lines") or []
++
++    if not isinstance(
++        lines,
++        (list, tuple),
++    ):
++
++        raise ValueError(
++            "Les lignes doivent être une liste."
+         )
+ 
+-        if has_detail:
+-            row_h = 9 * mm
++    left = CONTENT_LEFT
+ 
+-        else:
+-            row_h = 7 * mm
++    right = CONTENT_RIGHT
+ 
+-        # ====================================================
+-        # NOUVELLE PAGE
+-        # ====================================================
++    columns = _build_columns(
++        left,
++        right,
++    )
+ 
+-        if (
+-            yrow - row_h
+-            < y_min
+-        ):
++    # --------------------------------------------------------
++    # PRÉPARATION AVANT DESSIN
++    # --------------------------------------------------------
+ 
+-            c.showPage()
++    prepared_rows = [
++        _prepare_row(line, columns)
++        for line in lines
++    ]
+ 
+-            page_number += 1
++    has_services = any(
++        row["type_ligne"] == "prestation"
++        for row in prepared_rows
++    )
+ 
+-            # -----------------------------------------------
+-            # HEADER
+-            # -----------------------------------------------
++    # --------------------------------------------------------
++    # PREMIÈRE PAGE
++    # --------------------------------------------------------
+ 
+-            draw_header(
+-                c,
+-                w,
+-                h,
+-                data,
+-            )
++    page_number = 1
+ 
+-            # -----------------------------------------------
+-            # FACTURE - SUITE
+-            # -----------------------------------------------
++    y_table_top = (
++        h - FIRST_TABLE_OFFSET
++    )
+ 
+-            c.setFillColor(
+-                DARK
+-            )
++    minimum_y = (
++        CONTENT_BOTTOM
++        + SECTION_GAP
++    )
+ 
+-            c.setFont(
+-                "Helvetica-Bold",
+-                10,
+-            )
++    columns = draw_table_header(
++        c,
++        left,
++        right,
++        y_table_top,
++        has_services=has_services,
++    )
+ 
+-            c.drawString(
+-                7 * mm,
+-                h - 43 * mm,
+-                (
+-                    f"FACTURE "
+-                    f"{safe(data.get('invoice_no'))}"
+-                    f" - SUITE"
+-                ),
+-            )
++    yrow = (
++        y_table_top
++        - TABLE_HEADER_HEIGHT
++    )
+ 
+-            c.setFont(
+-                "Helvetica",
+-                7.5,
+-            )
++    # --------------------------------------------------------
++    # DESSIN ET PAGINATION
++    # --------------------------------------------------------
+ 
+-            c.drawRightString(
+-                w - 7 * mm,
+-                h - 43 * mm,
+-                (
+-                    f"Page "
+-                    f"{page_number}"
+-                ),
+-            )
++    for index, prepared in enumerate(
++        prepared_rows,
++        start=1,
++    ):
++
++        row_height = prepared["height"]
++
++        if yrow - row_height < minimum_y:
++
++            c.showPage()
+ 
+-            # -----------------------------------------------
+-            # NOUVEAU TABLEAU
+-            # -----------------------------------------------
++            page_number += 1
+ 
+             y_table_top = (
+-                h - 55 * mm
++                _draw_continuation_header(
++                    c,
++                    w,
++                    h,
++                    data,
++                    page_number,
++                )
+             )
+ 
+-            cols = draw_table_header(
++            columns = draw_table_header(
+                 c,
+                 left,
+                 right,
+                 y_table_top,
++                has_services=has_services,
+             )
+ 
+             yrow = (
+                 y_table_top
+-                - 13 * mm
++                - TABLE_HEADER_HEIGHT
+             )
+ 
+-            # Sur les pages suivantes,
+-            # presque toute la page peut être utilisée.
+-            y_min = (
+-                28 * mm
+-            )
++        # Une ligne exceptionnellement longue
++        # ne doit jamais sortir de la page.
+ 
+-        # ====================================================
+-        # DESSIN PRODUIT
+-        # ====================================================
++        if yrow - row_height < minimum_y:
++
++            raise ValueError(
++                f"La ligne {index} dépasse "
++                "la hauteur disponible d'une page A5."
++            )
+ 
+-        actual_h = draw_product_row(
++        actual_height = _draw_prepared_row(
+             c,
+-            cols,
++            columns,
+             left,
+             right,
+             yrow,
+             index,
+-            line,
++            prepared,
+         )
+ 
+-        yrow -= (
+-            actual_h
+-        )
+-
+-    # ========================================================
+-    # RETOUR
+-    # ========================================================
++        yrow -= actual_height
+ 
+     return (
+         yrow,
+         page_number,
+-    )
+-    
+-    
+\ No newline at end of file
++    )
+\ No newline at end of file
+diff --git a/sale/pdf/facture_A5_portrait/theme.py b/sale/pdf/facture_A5_portrait/theme.py
+index cc9a5908..95ce76a8 100644
+--- a/sale/pdf/facture_A5_portrait/theme.py
++++ b/sale/pdf/facture_A5_portrait/theme.py
+@@ -2,18 +2,94 @@
+ 
+ from __future__ import annotations
+ 
+-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
++from decimal import ROUND_HALF_UP, Decimal
+ from pathlib import Path
+ from typing import Optional
+ 
+ from django.conf import settings
+ from reportlab.lib import colors
++from reportlab.lib.pagesizes import A5
++from reportlab.lib.units import mm
+ 
+-from sale.services.facture_pdf_data_service import validate_pdf_amount
+ from sale.services.pdf_amount_validation import validate_pdf_amount
+ 
+ # ============================================================
+-# 1. COULEURS RIO-GOLD
++# 1. DIMENSIONS DE LA FACTURE A5 PORTRAIT
++# ============================================================
++
++PAGE_SIZE = A5
++
++PAGE_WIDTH, PAGE_HEIGHT = PAGE_SIZE
++
++
++# ============================================================
++# 2. MARGES DE SÉCURITÉ
++# ============================================================
++
++MARGIN_LEFT = 10 * mm
++MARGIN_RIGHT = 10 * mm
++MARGIN_TOP = 10 * mm
++MARGIN_BOTTOM = 10 * mm
++
++
++# ============================================================
++# 3. ZONE UTILE D'IMPRESSION
++# ============================================================
++
++CONTENT_WIDTH = (
++    PAGE_WIDTH
++    - MARGIN_LEFT
++    - MARGIN_RIGHT
++)
++
++CONTENT_HEIGHT = (
++    PAGE_HEIGHT
++    - MARGIN_TOP
++    - MARGIN_BOTTOM
++)
++
++CONTENT_LEFT = MARGIN_LEFT
++
++CONTENT_RIGHT = (
++    PAGE_WIDTH - MARGIN_RIGHT
++)
++
++CONTENT_TOP = (
++    PAGE_HEIGHT - MARGIN_TOP
++)
++
++CONTENT_BOTTOM = MARGIN_BOTTOM
++
++
++# ============================================================
++# 4. DIMENSIONS GRAPHIQUES
++# ============================================================
++
++SECTION_GAP = 4 * mm
++
++COLUMN_PADDING = 2 * mm
++
++TABLE_HEADER_HEIGHT = 8 * mm
++
++TABLE_ROW_HEIGHT = 7 * mm
++
++TABLE_ROW_DETAIL_HEIGHT = 9 * mm
++
++QR_SIZE = 25 * mm
++
++LOGO_WIDTH = 29 * mm
++
++LOGO_HEIGHT = 27 * mm
++
++RECAP_TITLE_OFFSET = 43 * mm
++
++# Seuil provisoire de sécurité.
++# Sera ajusté après la correction de bottom.py.
++BOTTOM_RESERVED_HEIGHT = 90 * mm
++
++
++# ============================================================
++# 5. COULEURS RIO-GOLD
+ # ============================================================
+ 
+ BLACK = colors.black
+@@ -26,19 +102,23 @@ MUTED = colors.HexColor("#6B6B6B")
+ 
+ GOLD = colors.HexColor("#D4AF37")
+ 
++# Couleurs complémentaires pour les prochains
++# composants de la facture.
++
++BRAND_BLACK = colors.HexColor("#141414")
++
++GOLD_DARK = colors.HexColor("#806020")
++
++IVORY = colors.HexColor("#F8F5EE")
++
+ 
+ # ============================================================
+-# 2. UTILITAIRES TEXTE
++# 6. UTILITAIRES TEXTE
+ # ============================================================
+ 
+ def safe(value) -> str:
+     """
+     Convertit une valeur en chaîne de caractères.
+-
+-    Exemples :
+-        None       -> ""
+-        150000     -> "150000"
+-        "Rio-Gold" -> "Rio-Gold"
+     """
+ 
+     if value is None:
+@@ -48,9 +128,20 @@ def safe(value) -> str:
+ 
+ 
+ # ============================================================
+-# 3. FORMATAGE DES MONTANTS FCFA
++# 7. FORMATAGE DES MONTANTS FCFA
+ # ============================================================
++
+ def money_fcfa(value) -> str:
++    """
++    Formate un montant financier en FCFA.
++
++    Aucun montant invalide ne doit être
++    remplacé silencieusement par zéro.
++
++    L'arrondi à l'unité concerne uniquement
++    l'affichage du montant dans le PDF.
++    """
++
+     montant = validate_pdf_amount(
+         value,
+         "montant_affichage",
+@@ -61,10 +152,14 @@ def money_fcfa(value) -> str:
+         rounding=ROUND_HALF_UP,
+     )
+ 
+-    return f"{montant:,.0f}".replace(",", " ") + " FCFA"
++    return (
++        f"{montant:,.0f}".replace(",", " ")
++        + " FCFA"
++    )
++
+ 
+ # ============================================================
+-# 4. OUTILS GRAPHIQUES REPORTLAB
++# 8. OUTILS GRAPHIQUES REPORTLAB
+ # ============================================================
+ 
+ def pill(
+@@ -79,13 +174,6 @@ def pill(
+     """
+     Dessine un rectangle arrondi rempli.
+ 
+-    Paramètres :
+-        c      : Canvas ReportLab
+-        x, y   : Position
+-        w, h   : Dimensions
+-        fill   : Couleur de remplissage
+-        radius : Rayon des coins
+-
+     L'état graphique du canvas est restauré
+     après le dessin.
+     """
+@@ -122,7 +210,7 @@ def pill(
+ 
+ 
+ # ============================================================
+-# 5. GESTION DES LOGOS
++# 9. GESTION SÉCURISÉE DES LOGOS
+ # ============================================================
+ 
+ def _logo_path(
+@@ -134,15 +222,10 @@ def _logo_path(
+         MEDIA_ROOT/logo/
+ 
+     Sécurité :
+-        - Nom de fichier simple uniquement.
+-        - Aucun chemin absolu.
+-        - Aucun chemin parent.
+-        - Le fichier doit exister.
+-        - Le fichier doit être régulier.
+-
+-    Retour :
+-        Chemin absolu du logo si trouvé.
+-        None sinon.
++        - nom de fichier simple uniquement ;
++        - aucun chemin absolu ;
++        - aucun chemin parent ;
++        - fichier existant et régulier.
+     """
+ 
+     media_root = getattr(
+@@ -159,8 +242,6 @@ def _logo_path(
+ 
+     filename = str(filename)
+ 
+-    # Refuser les chemins comportant des séparateurs
+-    # ou des références au dossier parent.
+     if (
+         filename in {".", ".."}
+         or "/" in filename
+@@ -198,15 +279,12 @@ def _logo_path(
+ 
+ 
+ # ============================================================
+-# 6. LOGO DORÉ
++# 10. LOGO DORÉ
+ # ============================================================
+ 
+ def get_logo_gold() -> Optional[str]:
+     """
+-    Retourne le chemin du logo doré.
+-
+-    Fichier :
+-        MEDIA_ROOT/logo/gold_logo.png
++    MEDIA_ROOT/logo/gold_logo.png
+     """
+ 
+     return _logo_path(
+@@ -215,15 +293,12 @@ def get_logo_gold() -> Optional[str]:
+ 
+ 
+ # ============================================================
+-# 7. LOGO NOIR
++# 11. LOGO NOIR
+ # ============================================================
+ 
+ def get_logo_noir() -> Optional[str]:
+     """
+-    Retourne le chemin du logo noir.
+-
+-    Fichier :
+-        MEDIA_ROOT/logo/logo_noir.png
++    MEDIA_ROOT/logo/logo_noir.png
+     """
+ 
+     return _logo_path(
+@@ -232,15 +307,12 @@ def get_logo_noir() -> Optional[str]:
+ 
+ 
+ # ============================================================
+-# 8. LOGO BLANC
++# 12. LOGO BLANC
+ # ============================================================
+ 
+ def get_logo_blanc() -> Optional[str]:
+     """
+-    Retourne le chemin du logo blanc.
+-
+-    Fichier :
+-        MEDIA_ROOT/logo/logo_blanc.png
++    MEDIA_ROOT/logo/logo_blanc.png
+     """
+ 
+     return _logo_path(
+@@ -249,10 +321,41 @@ def get_logo_blanc() -> Optional[str]:
+ 
+ 
+ # ============================================================
+-# 9. EXPORTS
++# 13. EXPORTS PUBLICS
+ # ============================================================
+ 
+ __all__ = [
++
++    # Dimensions de la page
++    "PAGE_SIZE",
++    "PAGE_WIDTH",
++    "PAGE_HEIGHT",
++
++    # Marges
++    "MARGIN_LEFT",
++    "MARGIN_RIGHT",
++    "MARGIN_TOP",
++    "MARGIN_BOTTOM",
++
++    # Zone utile
++    "CONTENT_WIDTH",
++    "CONTENT_HEIGHT",
++    "CONTENT_LEFT",
++    "CONTENT_RIGHT",
++    "CONTENT_TOP",
++    "CONTENT_BOTTOM",
++
++    # Dimensions graphiques
++    "SECTION_GAP",
++    "COLUMN_PADDING",
++    "TABLE_HEADER_HEIGHT",
++    "TABLE_ROW_HEIGHT",
++    "TABLE_ROW_DETAIL_HEIGHT",
++    "QR_SIZE",
++    "LOGO_WIDTH",
++    "LOGO_HEIGHT",
++
++    # Couleurs
+     "BLACK",
+     "WHITE",
+     "DARK",
+@@ -260,11 +363,20 @@ __all__ = [
+     "LINE",
+     "MUTED",
+     "GOLD",
++    "BRAND_BLACK",
++    "GOLD_DARK",
++    "IVORY",
++
++    # Utilitaires
+     "safe",
+     "money_fcfa",
+     "pill",
++
++    # Logos
+     "get_logo_gold",
+     "get_logo_noir",
+     "get_logo_blanc",
+-]
+ 
++    "RECAP_TITLE_OFFSET",
++    "BOTTOM_RESERVED_HEIGHT",
++]
+\ No newline at end of file

@@ -1,0 +1,6 @@
+compte_depot/services/client_depot_service.py:164:    with connection.cursor() as cursor:
+compte_depot/services/client_depot_service.py:166:        cursor.execute(
+compte_depot/views.py:252:#         with connection.cursor() as cursor:
+compte_depot/views.py:253:#             cursor.execute(
+sale/tests/test_paiement_concurrence.py:181:            with connection.cursor() as cursor:
+sale/tests/test_paiement_concurrence.py:183:                cursor.execute(

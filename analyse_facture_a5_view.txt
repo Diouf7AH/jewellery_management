@@ -1,0 +1,531 @@
+class FactureA5PortraitView(APIView):
+    """
+    Téléchargement sécurisé des factures Rio-Gold.
+
+    Format : A5 portrait (148 x 210 mm).
+
+    PROFORMA :
+        - Génération dynamique.
+        - Aucun archivage.
+        - Aucune modification en base.
+
+    FACTURE DÉFINITIVE :
+        - Paiement intégral obligatoire.
+        - Stock consommé.
+        - Finalisation documentaire obligatoire.
+        - Téléchargement du PDF original archivé.
+        - Aucune régénération automatique.
+
+    Identification :
+        - UUID unique de la facture.
+
+    Cette API est exclusivement en lecture seule.
+    """
+
+    permission_classes = [IsStaffAuthenticated]
+
+    http_method_names = [
+        "get",
+        "head",
+        "options",
+    ]
+
+    # ========================================================
+    # 1. RÉPONSE PDF COMMUNE
+    # ========================================================
+
+    def _pdf_response(
+        self,
+        document,
+        filename,
+    ):
+
+        response = FileResponse(
+            document,
+            as_attachment=True,
+            filename=filename,
+            content_type="application/pdf",
+        )
+
+        response["Cache-Control"] = (
+            "private, no-store, max-age=0"
+        )
+
+        response["X-Content-Type-Options"] = (
+            "nosniff"
+        )
+
+        return response
+
+    # ========================================================
+    # 2. GÉNÉRATION DYNAMIQUE DE LA PROFORMA
+    # ========================================================
+
+    def _generer_proforma(
+        self,
+        facture,
+        filename,
+    ):
+
+        if facture.status not in (
+            Facture.STAT_NON_PAYE,
+            Facture.STAT_PARTIEL,
+        ):
+            return error_response(
+                code="INVALID_PROFORMA_STATUS",
+                message=(
+                    "Le statut de cette proforma "
+                    "ne permet pas sa génération."
+                ),
+                status_code=status.HTTP_409_CONFLICT,
+            )
+
+        try:
+
+            data = build_facture_pdf_data(
+                facture
+            )
+
+        except ValueError as exc:
+
+            logger.warning(
+                "Données proforma invalides. Facture=%s : %s",
+                facture.pk,
+                exc,
+            )
+
+            return error_response(
+                code="FACTURE_PDF_DATA_INVALID",
+                message=(
+                    "Les données de la proforma "
+                    "sont invalides."
+                ),
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        except Exception:
+
+            logger.exception(
+                "Erreur de préparation de la proforma %s",
+                facture.pk,
+            )
+
+            return error_response(
+                code="FACTURE_PDF_DATA_FAILED",
+                message=(
+                    "Impossible de préparer "
+                    "les données de la proforma."
+                ),
+                status_code=(
+                    status.HTTP_500_INTERNAL_SERVER_ERROR
+                ),
+            )
+
+        buffer = BytesIO()
+
+        try:
+
+            build_facture_a5_portrait_pdf(
+                buffer,
+                data,
+            )
+
+            buffer.seek(0)
+
+            if buffer.read(5) != b"%PDF-":
+
+                raise ValueError(
+                    "Le document généré "
+                    "n'est pas un PDF valide."
+                )
+
+            buffer.seek(0)
+
+            return self._pdf_response(
+                document=buffer,
+                filename=filename,
+            )
+
+        except Exception:
+
+            buffer.close()
+
+            logger.exception(
+                "Erreur de génération proforma %s",
+                facture.pk,
+            )
+
+            return error_response(
+                code="FACTURE_PDF_GENERATION_FAILED",
+                message=(
+                    "Impossible de générer "
+                    "la proforma PDF."
+                ),
+                status_code=(
+                    status.HTTP_500_INTERNAL_SERVER_ERROR
+                ),
+            )
+
+    # ========================================================
+    # 3. TÉLÉCHARGEMENT DU PDF ORIGINAL
+    # ========================================================
+
+    def _telecharger_facture_definitive(
+        self,
+        facture,
+        filename,
+    ):
+
+        # ----------------------------------------------------
+        # Paiement intégral
+        # ----------------------------------------------------
+
+        if (
+            facture.status != Facture.STAT_PAYE
+            or not facture.est_reglee()
+        ):
+            return error_response(
+                code="FACTURE_NOT_PAID",
+                message=(
+                    "Cette facture n'est pas "
+                    "intégralement payée."
+                ),
+                status_code=status.HTTP_409_CONFLICT,
+            )
+
+        # ----------------------------------------------------
+        # Consommation du stock
+        # ----------------------------------------------------
+
+        if not facture.stock_consumed:
+
+            return error_response(
+                code="FACTURE_STOCK_NOT_CONSUMED",
+                message=(
+                    "La consommation du stock "
+                    "n'est pas confirmée."
+                ),
+                status_code=status.HTTP_409_CONFLICT,
+            )
+
+        # ----------------------------------------------------
+        # Finalisation documentaire
+        # ----------------------------------------------------
+
+        if not (
+            facture.is_locked
+            and facture.locked_at
+            and facture.integrity_hash
+            and facture.signed_at
+            and facture.qr_code_image
+        ):
+            return error_response(
+                code="FACTURE_NOT_FINALIZED",
+                message=(
+                    "Le paiement est enregistré, "
+                    "mais la finalisation documentaire "
+                    "n'est pas terminée."
+                ),
+                status_code=status.HTTP_409_CONFLICT,
+            )
+
+        # ----------------------------------------------------
+        # Présence du PDF original
+        # ----------------------------------------------------
+
+        if not facture.facture_pdf:
+
+            return error_response(
+                code="FACTURE_PDF_NOT_FOUND",
+                message=(
+                    "Le PDF original de cette "
+                    "facture est indisponible."
+                ),
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+
+        # ----------------------------------------------------
+        # Lecture du fichier archivé
+        # ----------------------------------------------------
+
+        document = None
+
+        try:
+
+            document = (
+                facture.facture_pdf.storage.open(
+                    facture.facture_pdf.name,
+                    "rb",
+                )
+            )
+
+            if document.read(5) != b"%PDF-":
+
+                raise ValueError(
+                    "Le PDF original est invalide."
+                )
+
+            document.seek(0)
+
+            return self._pdf_response(
+                document=document,
+                filename=filename,
+            )
+
+        except FileNotFoundError:
+
+            if document is not None:
+                document.close()
+
+            logger.warning(
+                "PDF original introuvable. Facture=%s",
+                facture.pk,
+            )
+
+            return error_response(
+                code="FACTURE_PDF_NOT_FOUND",
+                message=(
+                    "Le fichier PDF original "
+                    "est introuvable."
+                ),
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+
+        except Exception:
+
+            if document is not None:
+                document.close()
+
+            logger.exception(
+                "Erreur de lecture du PDF original. "
+                "Facture=%s",
+                facture.pk,
+            )
+
+            return error_response(
+                code="FACTURE_PDF_READ_FAILED",
+                message=(
+                    "Impossible de lire "
+                    "le PDF original."
+                ),
+                status_code=(
+                    status.HTTP_500_INTERNAL_SERVER_ERROR
+                ),
+            )
+
+    # ========================================================
+    # 4. DOCUMENTATION SWAGGER
+    # ========================================================
+
+    @swagger_auto_schema(
+        auto_schema=PDFSwaggerAutoSchema,
+
+        operation_id="telecharger_facture_a5_portrait",
+
+        operation_summary=(
+            "Télécharger une facture PDF A5 portrait"
+        ),
+
+        operation_description="""
+Téléchargement sécurisé d'une facture Rio-Gold.
+
+**Identification :**
+- UUID unique de la facture.
+
+**Proforma :**
+- Génération dynamique.
+- Statut non payé ou partiellement payé.
+- Aucun archivage.
+
+**Facture définitive :**
+- Paiement intégral obligatoire.
+- Stock consommé.
+- Facture finalisée et verrouillée.
+- Téléchargement du PDF original archivé.
+- Aucune régénération automatique.
+
+**Autorisations :**
+- Admin : toutes les factures.
+- Manager : ses bijouteries autorisées.
+- Cashier : sa bijouterie.
+- Vendor : ses propres ventes.
+- Autres utilisateurs : accès interdit.
+
+**Règles métier :**
+- Bijoux uniquement : autorisé.
+- Bijoux et prestations : autorisé.
+- Prestations uniquement : interdit.
+
+Cette API ne modifie aucune donnée financière,
+documentaire ou de stock.
+        """,
+
+        manual_parameters=[
+            openapi.Parameter(
+                name="uuid",
+                in_=openapi.IN_PATH,
+                description="UUID unique de la facture.",
+                type=openapi.TYPE_STRING,
+                format="uuid",
+                required=True,
+            ),
+        ],
+
+        responses={
+            200: openapi.Response(
+                description="Document PDF A5 portrait.",
+                schema=openapi.Schema(
+                    type=openapi.TYPE_FILE,
+                ),
+            ),
+            400: "Facture ou vente non éligible.",
+            401: "Authentification requise.",
+            403: "Accès refusé.",
+            404: "Facture ou PDF original introuvable.",
+            409: "Facture non finalisée ou état incompatible.",
+            500: "Erreur de génération ou de lecture PDF.",
+        },
+
+        tags=["Gestion des factures"],
+    )
+    def get(
+        self,
+        request,
+        uuid,
+    ):
+
+        # ====================================================
+        # 5. RECHERCHE PAR UUID
+        # ====================================================
+
+        facture = (
+            Facture.objects
+            .select_related(
+                "vente",
+                "vente__client",
+                "vente__vendor",
+                "vente__vendor__user",
+                "bijouterie",
+            )
+            .filter(uuid=uuid)
+            .first()
+        )
+
+        if facture is None:
+
+            return error_response(
+                code="FACTURE_NOT_FOUND",
+                message="Facture introuvable.",
+                status_code=status.HTTP_404_NOT_FOUND,
+            )
+
+        # ====================================================
+        # 6. CONTRÔLE DES AUTORISATIONS
+        # ====================================================
+
+        if not _can_access_facture(
+            request.user,
+            facture,
+        ):
+            return error_response(
+                code="FACTURE_ACCESS_DENIED",
+                message="Accès refusé à cette facture.",
+                status_code=status.HTTP_403_FORBIDDEN,
+            )
+
+        # ====================================================
+        # 7. VALIDATION DE LA VENTE
+        # ====================================================
+
+        if not facture.vente_id:
+
+            return error_response(
+                code="FACTURE_WITHOUT_SALE",
+                message=(
+                    "Aucune vente n'est associée "
+                    "à cette facture."
+                ),
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        vente = facture.vente
+
+        if (
+            not facture.bijouterie_id
+            or vente.bijouterie_id
+            != facture.bijouterie_id
+        ):
+            return error_response(
+                code="INVOICE_STORE_MISMATCH",
+                message=(
+                    "La bijouterie de la facture "
+                    "ne correspond pas à celle de la vente."
+                ),
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        if not vente.lignes.exists():
+
+            return error_response(
+                code="SALE_WITHOUT_JEWELRY",
+                message=(
+                    "Les prestations seules doivent "
+                    "utiliser un reçu de paiement."
+                ),
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # ====================================================
+        # 8. NOM DU DOCUMENT
+        # ====================================================
+
+        try:
+
+            safe_numero = get_valid_filename(
+                str(facture.numero_facture)
+            )
+
+        except ValueError:
+
+            safe_numero = str(facture.uuid)
+
+        # ====================================================
+        # 9. PROFORMA DYNAMIQUE
+        # ====================================================
+
+        if facture.type_facture == Facture.TYPE_PROFORMA:
+
+            return self._generer_proforma(
+                facture=facture,
+                filename=(
+                    f"proforma_{safe_numero}.pdf"
+                ),
+            )
+
+        # ====================================================
+        # 10. FACTURE DÉFINITIVE ARCHIVÉE
+        # ====================================================
+
+        if facture.type_facture == Facture.TYPE_FACTURE:
+
+            return self._telecharger_facture_definitive(
+                facture=facture,
+                filename=(
+                    f"facture_{safe_numero}.pdf"
+                ),
+            )
+
+        # ====================================================
+        # 11. AUTRES TYPES NON AUTORISÉS
+        # ====================================================
+
+        return error_response(
+            code="INVALID_INVOICE_TYPE",
+            message=(
+                "Seules les proformas et les "
+                "factures définitives sont autorisées."
+            ),
+            status_code=status.HTTP_400_BAD_REQUEST,
+        )
+
+class ExportFacturesExcelView(APIView):

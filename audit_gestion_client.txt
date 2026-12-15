@@ -1,0 +1,119 @@
+administration/services/audit_service.py:112:def get_client_ip(request=None) -> Optional[str]:
+compte_depot/admin.py:129:    def client_telephone(self, obj):
+compte_depot/admin.py:141:    def client_bijouterie(self, obj):
+compte_depot/admin.py:231:    def client_nom(self, obj):
+compte_depot/admin.py:244:    def client_telephone(self, obj):
+compte_depot/admin.py:257:    def client_bijouterie(self, obj):
+compte_depot/notifications.py:153:def _get_client_name(client):
+compte_depot/services/client_depot_service.py:14:def creer_profil_depot_client_existant(
+compte_depot/services/client_depot_service.py:64:            Client.objects
+compte_depot/services/client_depot_service.py:80:        ClientDepot.objects
+compte_depot/services/client_depot_service.py:188:        ClientDepot.objects
+compte_depot/views.py:173:# def creer_profil_depot_client_existant(
+compte_depot/views.py:188:#             Client.objects
+compte_depot/views.py:195:#             ClientDepot.objects
+compte_depot/views.py:270:#         return ClientDepot.objects.get(
+compte_depot/views.py:773:                    Client.objects
+compte_depot/views.py:862:                client_depot = ClientDepot.objects.create(
+compte_depot/views.py:1416:                    ClientDepot.objects
+compte_depot/views.py:1866:                    ClientDepot.objects
+e_commerce/serializers.py:1114:#     def get_client_nom(self, obj):
+order/serializers.py:337:    def _resolve_client(self, validated_data):
+order/serializers.py:345:                return Client.objects.get(pk=client_id)
+order/serializers.py:350:            existing = Client.objects.filter(telephone=client_telephone).first()
+order/serializers.py:363:        existing = Client.objects.filter(
+order/serializers.py:370:        return Client.objects.create(
+order/serializers.py:386:        commande = CommandeClient.objects.create(
+order/serializers.py:401:            CommandeProduitClient.objects.create(
+order/views.py:116:            CommandeClient.objects
+order/views.py:160:        CommandeClient.objects
+order/views.py:274:            CommandeClient.objects.select_for_update().prefetch_related("factures"),
+order/views.py:329:            CommandeClient.objects.select_for_update(),
+order/views.py:367:            CommandeClient.objects
+order/views.py:414:#             CommandeClient.objects
+order/views.py:573:            CommandeClient.objects
+reparation/services/recu_paiement.py:98:def _nom_client(client):
+reparation/services/reparation_service.py:337:def _verifier_association_client(
+reparation/services/reparation_service.py:717:        client = Client.objects.get(pk=client_id)
+reparation/services/ticket_reparation_A5.py:142:def _nom_client(client):
+sale/admin.py:22:    def client_full_name(self, obj):
+sale/admin.py:57:    def client_full_name(self, obj):
+sale/pdf/facture_A5_portrait/header.py:340:def draw_client_vendor(c, w, h, data):
+sale/serializers.py:971:    def validate_nom_client(self, value):
+sale/serializers.py:981:    def validate_telephone_client(self, value):
+sale/serializers.py:1228:    def get_client(self, obj):
+sale/serializers.py:1457:    def get_client(self, obj):
+sale/serializers.py:1538:#     def get_client(self, obj):
+sale/serializers.py:1637:    def get_client(self, obj):
+sale/serializers.py:1789:    def get_client(self, obj):
+sale/services/client_access_service.py:13:def clients_accessibles(
+sale/services/client_access_service.py:54:        Client.objects
+sale/services/client_access_service.py:67:def ventes_client_accessibles(
+sale/services/client_access_service.py:99:def factures_client_accessibles(
+sale/services/client_access_service.py:147:def paiements_client_accessibles(
+sale/services/client_bijouterie_service.py:15:def _validate_client(
+sale/services/client_bijouterie_service.py:33:    if not Client.objects.filter(
+sale/services/client_bijouterie_service.py:81:def verifier_client_associe(
+sale/services/client_bijouterie_service.py:149:def client_est_associe(
+sale/services/client_bijouterie_service.py:182:def associer_client_bijouterie(
+sale/services/client_bijouterie_service.py:276:def clients_de_bijouterie(
+sale/services/client_bijouterie_service.py:318:        Client.objects
+sale/services/facture_pdf_data_service.py:171:def _nom_client(client) -> str:
+sale/services/paiement_service.py:660:                ClientDepot.objects
+sale/services/receipt_service.py:75:def _nom_client(client) -> str:
+sale/services/sale_service.py:212:def upsert_client_for_payment(
+sale/services/sale_service.py:299:            and Client.objects.filter(
+sale/services/sale_service.py:328:            Client.objects
+sale/services/sale_service.py:360:            and Client.objects.filter(
+sale/services/sale_service.py:373:        client = Client.objects.create(
+sale/services/sale_service.py:968:            Client.objects
+sale/tests/factories.py:447:def create_client(
+sale/tests/factories.py:461:    client = Client.objects.create(**defaults)
+sale/tests/factories.py:478:def create_client_depot(
+sale/tests/factories.py:495:    client = ClientDepot.objects.create(**defaults)
+sale/tests/test_factories.py:199:    def test_client(self):
+sale/tests/test_paiement_depot_integration.py:198:    def verifier_client_vente(
+sale/tests/test_paiement_depot_integration.py:342:    def verifier_refus_sans_client(
+sale/tests/test_paiement_depot_integration.py:695:    def test_compte_autre_client_refuse(self):
+sale/tests/test_paiement_depot_integration.py:1090:    def test_depot_sans_client_initial(self):
+sale/tests/test_paiement_depot_integration.py:1141:    def test_depot_cash_sans_client_initial(self):
+sale/tests/test_paiement_depot_integration.py:1203:    def test_depot_numero_inexistant_sans_client(self):
+sale/tests/test_paiement_depot_integration.py:1240:    def test_depot_autre_bijouterie_sans_client(self):
+sale/tests/test_paiement_depot_integration.py:1298:    def test_depot_solde_insuffisant_sans_client(self):
+sale/tests/test_paiement_depot_integration.py:1331:    def test_depot_client_data_incompatible(self):
+sale/tests/test_paiement_depot_integration.py:1437:    def test_depot_rollback_stock_sans_client(self):
+sale/tests/test_paiement_depot_integration.py:1510:    def test_depot_rejeu_sans_client_initial(self):
+sale/tests/test_paiement_depot_integration.py:1594:    def test_depot_partiel_sans_client_refuse(self):
+sale/tests/test_paiement_idempotence.py:313:    def test_client_different(self):
+sale/tests/test_paiement_idempotence.py:328:    def test_client_absent(self):
+sale/tests/test_paiement_idempotence.py:338:    def test_ordre_champs_client_sans_importance(self):
+sale/tests/test_paiement_idempotence.py:846:    def test_client_different_refuse(self):
+sale/views.py:4878:    def get_client_data(client):
+sale/views.py:5843:    def get_client_data(client):
+sale/views.py:8888:def _update_client_if_provided(
+sale/views.py:8927:        client, _ = Client.objects.get_or_create(
+sale/views.py:8952:        client = Client.objects.create(
+stock_matiere_premiere/pdf/attestation_rachat_client_pdf.py:16:def build_attestation_rachat_client_pdf(buffer, rachat):
+stock_matiere_premiere/pdf/ticket_rachat_client_58mm.py:15:def build_rachat_client_ticket_58mm(buffer, rachat):
+stock_matiere_premiere/serializers.py:82:#     def _get_or_create_client(self, client_data):
+stock_matiere_premiere/serializers.py:88:#         client = Client.objects.filter(telephone=telephone).first()
+stock_matiere_premiere/serializers.py:119:#         return Client.objects.create(**create_data)
+stock_matiere_premiere/serializers.py:133:#         rachat = RachatClient.objects.create(
+stock_matiere_premiere/serializers.py:199:    def _get_or_create_client(self, client_data):
+stock_matiere_premiere/serializers.py:205:        client = Client.objects.filter(telephone=telephone).first()
+stock_matiere_premiere/serializers.py:236:        return Client.objects.create(**create_data)
+stock_matiere_premiere/serializers.py:249:        rachat = RachatClient.objects.create(
+stock_matiere_premiere/serializers.py:711:        queryset=Client.objects.all(),
+stock_matiere_premiere/views.py:135:            RachatClient.objects
+stock_matiere_premiere/views.py:204:            RachatClient.objects
+stock_matiere_premiere/views.py:325:            RachatClient.objects.select_for_update()
+stock_matiere_premiere/views.py:429:            RachatClient.objects.select_for_update()
+stock_matiere_premiere/views.py:541:            RachatClient.objects.select_related(
+stock_matiere_premiere/views.py:597:            RachatClient.objects.select_related(
+stock_matiere_premiere/views.py:693:            RachatClient.objects.select_for_update()
+stock_matiere_premiere/views.py:1098:        rachats = RachatClient.objects.select_related(
+stock_matiere_premiere/views.py:1262:            RachatClient.objects.select_related(
+stock_matiere_premiere/views.py:1328:        rachats = RachatClient.objects.filter(
+stock_matiere_premiere/views.py:2008:        rachats = RachatClient.objects.filter(
+stock_matiere_premiere/views.py:2206:        rachat_qs = RachatClient.objects.all()
+stock_matiere_premiere/views.py:2376:        rachat_qs = RachatClient.objects.all()

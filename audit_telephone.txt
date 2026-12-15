@@ -1,0 +1,405 @@
+administration/admin.py:183:        "user__telephone",
+administration/admin.py:209:        "telephone",
+administration/admin.py:238:                    "telephone",
+administration/admin.py:330:    def telephone(self, obj):
+administration/admin.py:332:        return obj.user.telephone or "—"
+administration/management/commands/init_admin_principal.py:472:            f"Téléphone     : {user.telephone!r}"
+administration/management/commands/init_admin_principal.py:533:        expected_telephone,
+administration/management/commands/init_admin_principal.py:581:            or user.telephone != expected_telephone
+administration/management/commands/init_admin_principal.py:772:            expected_telephone=user.telephone,
+administration/management/commands/recover_admin_principal.py:285:            f"Téléphone : {user.telephone!r}"
+administration/management/commands/recover_admin_principal.py:967:            f"Téléphone actuel : {user.telephone!r}"
+administration/management/commands/recover_admin_principal.py:1135:            f"Téléphone : {user.telephone!r}"
+administration/serializers.py:90:    telephone = serializers.CharField(
+administration/serializers.py:91:        source="user.telephone",
+administration/serializers.py:186:            "telephone",
+administration/serializers.py:326:    telephone = serializers.CharField(
+administration/serializers.py:482:    telephone = serializers.CharField(
+administration/services/admin_service.py:42:    "telephone",
+administration/services/admin_service.py:341:    if field == "telephone" and value is None:
+administration/services/admin_service.py:354:    if field == "telephone":
+administration/services/admin_service.py:420:    telephone=None,
+administration/services/admin_service.py:445:    if telephone and queryset.filter(
+administration/services/admin_service.py:446:        telephone=telephone,
+administration/services/admin_service.py:449:            "telephone": (
+administration/services/admin_service.py:501:    telephone: str | None = None,
+administration/services/admin_service.py:551:    telephone = _normalize_user_field(
+administration/services/admin_service.py:552:        field="telephone",
+administration/services/admin_service.py:553:        value=telephone,
+administration/services/admin_service.py:595:        telephone=telephone,
+administration/services/admin_service.py:619:        telephone=telephone,
+administration/services/admin_service.py:827:        {"email", "username", "telephone"}
+administration/services/admin_service.py:844:            telephone=user.telephone,
+administration/services/audit_service.py:34:    "telephone",
+administration/views.py:481:                | Q(user__telephone__icontains=search)
+compte_depot/admin.py:15:        "telephone",
+compte_depot/admin.py:22:        "telephone",
+compte_depot/admin.py:78:        "client_telephone",
+compte_depot/admin.py:89:        "client__telephone",
+compte_depot/admin.py:105:        "client_telephone",
+compte_depot/admin.py:127:        ordering="client__telephone",
+compte_depot/admin.py:129:    def client_telephone(self, obj):
+compte_depot/admin.py:135:        return client.telephone or "-"
+compte_depot/admin.py:163:        "client_telephone",
+compte_depot/admin.py:179:        "compte__client__telephone",
+compte_depot/admin.py:242:        ordering="compte__client__telephone",
+compte_depot/admin.py:244:    def client_telephone(self, obj):
+compte_depot/admin.py:251:        return client.telephone or "-"
+compte_depot/notifications.py:37:#     telephone = client.telephone
+compte_depot/notifications.py:39:#     if not telephone:
+compte_depot/notifications.py:47:#     print("MESSAGE À ENVOYER :", telephone)
+compte_depot/notifications.py:54:#     telephone = client.telephone
+compte_depot/notifications.py:56:#     if not telephone:
+compte_depot/notifications.py:62:#     print("MESSAGE À ENVOYER :", telephone, message)
+compte_depot/notifications.py:89:#     telephone = client.telephone
+compte_depot/notifications.py:91:#     if not telephone:
+compte_depot/notifications.py:96:#     print("MESSAGE À ENVOYER :", telephone)
+compte_depot/notifications.py:193:    telephone,
+compte_depot/notifications.py:198:    telephone = str(
+compte_depot/notifications.py:199:        telephone or ""
+compte_depot/notifications.py:202:    if not telephone:
+compte_depot/notifications.py:224:    #     telephone=telephone,
+compte_depot/notifications.py:391:        telephone=client.telephone,
+compte_depot/notifications.py:412:        telephone=client.telephone,
+compte_depot/notifications.py:437:        telephone=client.telephone,
+compte_depot/pdf.py:101:    _draw_left_right(p, y, "Telephone", _safe_str(getattr(client, "telephone", "") or "-"))
+compte_depot/serializers.py:20:            "telephone",
+compte_depot/serializers.py:24:    def validate_telephone(self, value):
+compte_depot/serializers.py:54:    telephone = serializers.CharField(max_length=15)
+compte_depot/serializers.py:56:    def validate_telephone(self, value):
+compte_depot/serializers.py:72:    telephone = serializers.CharField(
+compte_depot/serializers.py:73:        source="client.telephone",
+compte_depot/serializers.py:96:            "telephone",
+compte_depot/serializers.py:157:    client_telephone = serializers.CharField(
+compte_depot/serializers.py:158:        source="compte.client.telephone",
+compte_depot/serializers.py:206:            "client_telephone",
+compte_depot/serializers.py:226:    telephone = serializers.CharField()
+compte_depot/serializers.py:233:    def validate_telephone(self, value):
+compte_depot/views.py:399:        - telephone : obligatoire.
+compte_depot/views.py:411:                "telephone",
+compte_depot/views.py:496:        telephone = (
+compte_depot/views.py:497:            request.query_params.get("telephone") or ""
+compte_depot/views.py:500:        if not telephone:
+compte_depot/views.py:540:                client__telephone__icontains=telephone,
+compte_depot/views.py:680:        telephone = client_data["telephone"].strip()
+compte_depot/views.py:682:        client_data["telephone"] = telephone
+compte_depot/views.py:775:                    .get(telephone=telephone)
+compte_depot/views.py:785:                    "telephone": (
+compte_depot/views.py:953:                    telephone
+compte_depot/views.py:1130:    def generer_numero_compte(self, telephone):
+compte_depot/views.py:1136:        prefix = f"{telephone}-{date_str}"[:25]
+compte_depot/views.py:1230:                                "telephone": openapi.Schema(
+compte_depot/views.py:1329:        telephone = (
+compte_depot/views.py:1330:            serializer.validated_data["telephone"]
+compte_depot/views.py:1348:                    client__telephone=telephone
+compte_depot/views.py:1361:                "telephone": (
+compte_depot/views.py:1476:            if client.telephone != telephone:
+compte_depot/views.py:1479:                    "telephone": (
+compte_depot/views.py:1528:                    "telephone": client.telephone,
+compte_depot/views.py:1673:                                "telephone": openapi.Schema(
+compte_depot/views.py:2002:                    "telephone": client.telephone,
+compte_depot/views.py:2116:                "telephone",
+compte_depot/views.py:2141:                                "telephone": openapi.Schema(
+compte_depot/views.py:2222:        telephone = (
+compte_depot/views.py:2223:            request.query_params.get("telephone") or ""
+compte_depot/views.py:2226:        if not telephone:
+compte_depot/views.py:2231:                        "Le paramètre 'telephone' est requis."
+compte_depot/views.py:2250:                    client__telephone=telephone,
+compte_depot/views.py:2321:                "telephone": compte.client.telephone,
+compte_depot/views.py:2402:                "telephone",
+compte_depot/views.py:2510:        telephone = (
+compte_depot/views.py:2511:            request.query_params.get("telephone") or ""
+compte_depot/views.py:2514:        if telephone:
+compte_depot/views.py:2517:                client__telephone__icontains=telephone,
+compte_depot/views.py:2639:                "telephone",
+compte_depot/views.py:2766:        telephone = (
+compte_depot/views.py:2767:            request.query_params.get("telephone") or ""
+compte_depot/views.py:2869:        if telephone:
+compte_depot/views.py:2872:                compte__client__telephone__icontains=telephone,
+compte_depot/views.py:3107:                    client.telephone
+compte_depot/views.py:3692:                "telephone": client.telephone or "",
+compte_depot/views.py:4087:                "telephone": client.telephone,
+e_commerce/models.py:1909:    telephone_client = models.CharField(
+e_commerce/models.py:2021:            models.Index(fields=["telephone_client"]),
+e_commerce/models.py:2326:    telephone_client = models.CharField(
+e_commerce/serializers.py:31:#     telephone = serializers.SerializerMethodField(
+e_commerce/serializers.py:35:#     def get_telephone(self, obj):
+e_commerce/serializers.py:38:#             obj.telephone_portable_1
+e_commerce/serializers.py:39:#             or obj.telephone_portable_2
+e_commerce/serializers.py:40:#             or obj.telephone_portable_3
+e_commerce/serializers.py:41:#             or obj.telephone_portable_4
+e_commerce/serializers.py:42:#             or obj.telephone_portable_5
+e_commerce/serializers.py:43:#             or obj.telephone_fix
+e_commerce/serializers.py:55:#             "telephone",
+e_commerce/serializers.py:482:#     telephone_client = serializers.CharField(
+e_commerce/serializers.py:546:#         telephone_client = (
+e_commerce/serializers.py:547:#             attrs.get("telephone_client") or ""
+e_commerce/serializers.py:565:#         if not telephone_client:
+e_commerce/serializers.py:567:#                 "telephone_client": (
+e_commerce/serializers.py:587:#         attrs["telephone_client"] = telephone_client
+e_commerce/serializers.py:1088:#             "telephone_client",
+e_commerce/serializers.py:1297:#             "telephone_client",
+e_commerce/serializers/common/bijouterie.py:8:    telephone = serializers.SerializerMethodField(
+e_commerce/serializers/common/bijouterie.py:12:    def get_telephone(self, obj):
+e_commerce/serializers/common/bijouterie.py:14:            obj.telephone_portable_1
+e_commerce/serializers/common/bijouterie.py:15:            or obj.telephone_portable_2
+e_commerce/serializers/common/bijouterie.py:16:            or obj.telephone_portable_3
+e_commerce/serializers/common/bijouterie.py:17:            or obj.telephone_portable_4
+e_commerce/serializers/common/bijouterie.py:18:            or obj.telephone_portable_5
+e_commerce/serializers/common/bijouterie.py:19:            or obj.telephone_fix
+e_commerce/serializers/common/bijouterie.py:30:            "telephone",
+e_commerce/services/confirmation_paiement.py:235:            "telephone_client": (
+e_commerce/services/confirmation_paiement.py:236:                commande.telephone_client
+e_commerce/views.py:338:#         if not commande.telephone_client:
+e_commerce/views.py:340:#                 "telephone_client"
+finance/models.py:55:    telephone_beneficiaire = models.CharField(max_length=30, blank=True, null=True)
+finance/views.py:406:                depense.telephone_beneficiaire or "",
+inventory/serializers.py:422:    fournisseur_telephone = serializers.CharField(
+inventory/serializers.py:423:        source="lot.achat.fournisseur.telephone",
+inventory/serializers.py:618:            "fournisseur_telephone",
+inventory/serializers.py:696:            or fournisseur.telephone
+inventory/views.py:1329:                    lot__achat__fournisseur__telephone__icontains=q
+order/serializers.py:40:            "telephone",
+order/serializers.py:178:    client_telephone = serializers.CharField(source="client.telephone", read_only=True)
+order/serializers.py:202:            "client_telephone",
+order/serializers.py:282:    client_telephone = serializers.CharField(required=False, allow_blank=True, allow_null=True)
+order/serializers.py:341:        client_telephone = (validated_data.get("client_telephone") or "").strip() or None
+order/serializers.py:349:        if client_telephone:
+order/serializers.py:350:            existing = Client.objects.filter(telephone=client_telephone).first()
+order/serializers.py:373:            telephone=client_telephone,
+order/serializers.py:483:    client_telephone = serializers.CharField(source="client.telephone", read_only=True)
+order/serializers.py:499:            "client_telephone",
+order/serializers.py:546:            "telephone",
+order/services/commande_pdf_service.py:53:    draw_text(95 * mm, y, f"Téléphone : {_safe(getattr(commande.client, 'telephone', None))}")
+order/views.py:149:                Q(client__telephone__icontains=q) |
+order/views.py:456:#                 | Q(client__telephone__icontains=q)
+order/views.py:623:                | Q(client__telephone__icontains=q)
+person/admin.py:12:        "telephone",
+person/admin.py:18:    search_fields = ("nom", "prenom", "telephone", "bijouterie__nom")
+person/admin.py:29:        "telephone",
+person/admin.py:36:    search_fields = ("nom", "prenom", "telephone", "specialite", "bijouterie__nom")
+person/models.py:19:    telephone = models.CharField(max_length=20, unique=True, null=True, blank=True)
+person/models.py:39:        if self.telephone:
+person/models.py:40:            t = self.telephone.strip().replace(" ", "")
+person/models.py:46:                    "telephone": "Le numéro doit contenir 9 à 15 chiffres."
+person/models.py:49:            self.telephone = t
+purchase/admin.py:13:#     list_display = ('id', 'nom', 'prenom', 'address', 'telephone')
+purchase/admin.py:60:#     search_fields = ['fournisseur__nom', 'fournisseur__telephone']
+purchase/models.py:41:    telephone = models.CharField(
+purchase/models.py:70:                self.telephone,
+purchase/models.py:91:        self.telephone = (
+purchase/models.py:92:            self.telephone or ""
+purchase/models.py:95:        if not self.telephone:
+purchase/models.py:97:                "telephone": (
+purchase/serializers.py:31:            "telephone",
+purchase/serializers.py:50:            "telephone",
+purchase/serializers.py:631:    telephone = serializers.CharField(
+purchase/serializers.py:660:        telephone = (
+purchase/serializers.py:661:            attrs.get("telephone")
+purchase/serializers.py:665:        if not telephone:
+purchase/serializers.py:667:                "telephone": (
+purchase/serializers.py:673:        attrs["telephone"] = telephone
+purchase/serializers.py:696:            "telephone",
+purchase/serializers.py:720:    def validate_telephone(self, value):
+purchase/serializers.py:755:    telephone = serializers.CharField(
+purchase/serializers.py:784:    def validate_telephone(self, value):
+purchase/views.py:517:                "fournisseur__telephone",
+purchase/views.py:551:                    row["fournisseur__telephone"]
+purchase/views.py:558:                "telephone": row[
+purchase/views.py:559:                    "fournisseur__telephone"
+purchase/views.py:812:                | Q(telephone__icontains=search)
+purchase/views.py:1285:        telephone = (
+purchase/views.py:1286:            fournisseur_data["telephone"] or ""
+purchase/views.py:1289:        if not telephone:
+purchase/views.py:1292:                    "telephone": (
+purchase/views.py:1299:            telephone=telephone,
+purchase/views.py:3499:#             telephone = (
+purchase/views.py:3500:#                 fournisseur_data.get("telephone")
+purchase/views.py:3504:#             if not telephone:
+purchase/views.py:3507:#                         "telephone": (
+purchase/views.py:3541:#                     telephone=telephone,
+purchase/views.py:3923:        telephone = (
+purchase/views.py:3924:            fournisseur_data.get("telephone")
+purchase/views.py:3928:        if not telephone:
+purchase/views.py:3931:                    "telephone": (
+purchase/views.py:3979:                telephone=telephone,
+reparation/services/ticket_reparation_A5.py:154:def _telephone_bijouterie(bijouterie):
+reparation/services/ticket_reparation_A5.py:156:        "telephone_portable_1",
+reparation/services/ticket_reparation_A5.py:157:        "telephone_portable_2",
+reparation/services/ticket_reparation_A5.py:158:        "telephone_fix",
+reparation/services/ticket_reparation_A5.py:540:            + _html(_telephone_bijouterie(bijouterie)),
+reparation/services/ticket_reparation_A5.py:615:                    getattr(client, "telephone", None),
+sale/admin.py:9:    list_display = ("id", "nom", "prenom", "telephone")
+sale/admin.py:10:    search_fields = ("nom", "prenom", "telephone")
+sale/admin.py:17:    search_fields = ("numero_vente", "client__nom", "client__prenom", "client__telephone")
+sale/models.py:47:    telephone = models.CharField(
+sale/models.py:90:            models.Index(fields=["telephone"]),
+sale/models.py:104:            or self.telephone
+sale/serializers.py:23:        fields = ["id", "nom", "telephone_portable_1", "adresse", "nom_de_domaine"]
+sale/serializers.py:60:    telephone = serializers.CharField(
+sale/serializers.py:71:        telephone = (
+sale/serializers.py:72:            attrs.get("telephone") or ""
+sale/serializers.py:75:        if not nom and not prenom and not telephone:
+sale/serializers.py:89:            "telephone": telephone,
+sale/serializers.py:272:            "telephone",
+sale/serializers.py:941:    telephone_client = serializers.CharField(
+sale/serializers.py:981:    def validate_telephone_client(self, value):
+sale/serializers.py:982:        telephone = value.strip()
+sale/serializers.py:984:        if not telephone:
+sale/serializers.py:989:        return telephone
+sale/serializers.py:1243:            "telephone": getattr(client, "telephone", None),
+sale/serializers.py:1472:            "telephone": getattr(c, "telephone", None),
+sale/serializers.py:1543:#             "telephone": c.telephone,
+sale/serializers.py:1647:            "telephone": client.telephone,
+sale/serializers.py:1799:            "telephone": client.telephone,
+sale/serializers.py:2088:    telephone = serializers.CharField(
+sale/serializers.py:2434:    telephone = serializers.CharField(
+sale/serializers.py:2502:    telephone = serializers.CharField(
+sale/serializers.py:2863:    telephone = serializers.CharField(
+sale/services/export/export_facture_excel.py:210:                    "telephone",
+sale/services/facture_pdf_data_service.py:780:            "telephone_portable_1",
+sale/services/facture_pdf_data_service.py:785:            "telephone_portable_2",
+sale/services/facture_pdf_data_service.py:790:            "telephone_fix",
+sale/services/facture_pdf_data_service.py:827:            "telephone",
+sale/services/paiement_service.py:756:                "telephone",
+sale/services/receipt_service.py:92:    telephone = _safe_text(
+sale/services/receipt_service.py:93:        getattr(client, "telephone", "")
+sale/services/receipt_service.py:98:    if telephone:
+sale/services/receipt_service.py:100:            client_nom += f" | Tel: {telephone}"
+sale/services/receipt_service.py:102:            client_nom = f"Tel: {telephone}"
+sale/services/receipt_service.py:332:                "telephone_portable_1",
+sale/services/receipt_service.py:339:                "telephone_fix",
+sale/services/sale_service.py:282:    telephone = str(
+sale/services/sale_service.py:283:        client_data.get("telephone") or ""
+sale/services/sale_service.py:298:            telephone
+sale/services/sale_service.py:300:                telephone=telephone
+sale/services/sale_service.py:306:                "telephone": (
+sale/services/sale_service.py:359:            telephone
+sale/services/sale_service.py:361:                telephone=telephone
+sale/services/sale_service.py:376:            telephone=telephone or None,
+sale/tests/factories.py:299:        "telephone": str(
+sale/tests/factories.py:456:        "telephone": None,
+sale/tests/factories.py:487:        "telephone": str(
+sale/tests/test_paiement_depot_integration.py:1354:                "telephone": "000000000",
+sale/tests/test_paiement_idempotence.py:103:            "telephone": "770000000",
+sale/tests/test_paiement_idempotence.py:319:            "telephone": "780000000",
+sale/views.py:996:                    "telephone": (
+sale/views.py:997:                        client.telephone if client else None
+sale/views.py:2690:                | Q(client__telephone__icontains=client_q)
+sale/views.py:3233:                    vente__client__telephone__icontains=client_q
+sale/views.py:3702:                | Q(vente__client__telephone__icontains=client_q)
+sale/views.py:4709:                    vente__client__telephone__icontains=search
+sale/views.py:4867:                    client__telephone__icontains=search
+sale/views.py:4887:            "telephone": client.telephone,
+sale/views.py:5691:                    vente__client__telephone__icontains=search
+sale/views.py:5832:                    client__telephone__icontains=search
+sale/views.py:5852:            "telephone": client.telephone,
+sale/views.py:6183:                "telephone": client.telephone,
+sale/views.py:6890:            bijouterie.telephone_portable_1
+sale/views.py:6891:            or bijouterie.telephone_portable_2
+sale/views.py:6892:            or bijouterie.telephone_fix
+sale/views.py:7286:                "telephone_portable_1",
+sale/views.py:7291:                "telephone_portable_2",
+sale/views.py:7296:                "telephone_fix",
+sale/views.py:8921:    telephone = str(
+sale/views.py:8922:        client_data.get("telephone") or ""
+sale/views.py:8925:    if telephone:
+sale/views.py:8928:            telephone=telephone,
+sale/views.py:8955:            telephone=None,
+staff/models.py:67:    def telephone(self):
+staff/models.py:73:        return getattr(user, "telephone", None)
+staff/views.py:120:                            "telephone": "771234567",
+staff/views.py:244:                    "telephone": getattr(
+staff/views.py:246:                        "telephone",
+staff/views.py:2311:                                "telephone": openapi.Schema(
+staff/views.py:2531:                                            "telephone": openapi.Schema(
+staff/views.py:3154:                            "telephone": (
+staff/views.py:3155:                                client.telephone
+staff/views.py:3285:                    "telephone": cashier.telephone,
+stock_matiere_premiere/pdf/attestation_rachat_client_pdf.py:56:    telephone_bijouterie = getattr(bijouterie, "telephone", "")
+stock_matiere_premiere/pdf/attestation_rachat_client_pdf.py:60:    elements.append(Paragraph(f"Tél : {telephone_bijouterie} | NINEA : {ninea}", center))
+stock_matiere_premiere/serializers.py:44:#     telephone = serializers.CharField(required=True, allow_blank=False)
+stock_matiere_premiere/serializers.py:83:#         telephone = client_data["telephone"]
+stock_matiere_premiere/serializers.py:88:#         client = Client.objects.filter(telephone=telephone).first()
+stock_matiere_premiere/serializers.py:113:#             "telephone": telephone,
+stock_matiere_premiere/serializers.py:161:    telephone = serializers.CharField(required=True, allow_blank=False)
+stock_matiere_premiere/serializers.py:200:        telephone = client_data["telephone"]
+stock_matiere_premiere/serializers.py:205:        client = Client.objects.filter(telephone=telephone).first()
+stock_matiere_premiere/serializers.py:230:            "telephone": telephone,
+stock_matiere_premiere/serializers.py:486:    telephone = serializers.CharField(required=True, allow_blank=False)
+stock_matiere_premiere/serializers.py:531:        telephone = data["telephone"]
+stock_matiere_premiere/serializers.py:536:        fournisseur = Fournisseur.objects.filter(telephone=telephone).first()
+stock_matiere_premiere/serializers.py:561:            "telephone": telephone,
+stock_matiere_premiere/serializers.py:710:        slug_field="telephone",
+stock_matiere_premiere/views.py:174:                "telephone",
+stock_matiere_premiere/views.py:244:        telephone = request.GET.get("telephone")
+stock_matiere_premiere/views.py:263:        if telephone:
+stock_matiere_premiere/views.py:265:                client__telephone__icontains=telephone
+store/admin.py:10:#     list_display = ('id', 'telephone_portable_1','nom', 'adresse')
+store/admin.py:14:#         "telephone_portable_1",
+store/models.py:55:    telephone_portable_1 = models.CharField(
+store/models.py:61:    telephone_portable_2 = models.CharField(
+store/models.py:67:    telephone_portable_3 = models.CharField(
+store/models.py:73:    telephone_portable_4 = models.CharField(
+store/models.py:79:    telephone_portable_5 = models.CharField(
+store/models.py:85:    telephone_fix = models.CharField(
+store/serializers.py:41:            "telephone_portable_1",
+store/serializers.py:42:            "telephone_portable_2",
+store/serializers.py:43:            "telephone_portable_3",
+store/serializers.py:44:            "telephone_portable_4",
+store/serializers.py:45:            "telephone_portable_5",
+store/serializers.py:46:            "telephone_fix",
+userauths/admin.py:29:        "telephone",
+userauths/admin.py:50:        "telephone",
+userauths/admin.py:67:        "telephone",
+userauths/admin.py:90:                    "telephone",
+userauths/auth_backend.py:42:    def normalize_phone(value):
+userauths/auth_backend.py:146:        phone = self.normalize_phone(identifier)
+userauths/auth_backend.py:166:            conditions |= Q(telephone=phone)
+userauths/models.py:94:    telephone = models.CharField(
+userauths/models.py:283:        if self.telephone:
+userauths/models.py:284:            telephone = (
+userauths/models.py:285:                self.telephone
+userauths/models.py:290:            if telephone.startswith("+"):
+userauths/models.py:291:                telephone = telephone[1:]
+userauths/models.py:293:            if not re.fullmatch(r"\d{9,15}", telephone):
+userauths/models.py:295:                    "telephone": (
+userauths/models.py:301:            self.telephone = telephone
+userauths/models.py:303:            self.telephone = None
+userauths/models.py:335:        if self.telephone:
+userauths/models.py:336:            telephone = (
+userauths/models.py:337:                self.telephone
+userauths/models.py:342:            if telephone.startswith("+"):
+userauths/models.py:343:                telephone = telephone[1:]
+userauths/models.py:345:            self.telephone = telephone
+userauths/models.py:347:            self.telephone = None
+userauths/serializers.py:35:            "telephone",
+userauths/serializers.py:71:            "telephone",
+userauths/serializers.py:81:            "telephone": {
+userauths/serializers.py:120:    def validate_telephone(self, value):
+userauths/serializers.py:142:            telephone=value,
+userauths/serializers.py:215:        telephone = validated_data.pop(
+userauths/serializers.py:216:            "telephone",
+userauths/serializers.py:233:            telephone=telephone,
+userauths/serializers.py:431:            "telephone",
+userauths/serializers.py:569:            "telephone": user.telephone,
+userauths/serializers.py:616:    telephone = serializers.CharField(
+userauths/serializers.py:617:        source="user.telephone",
+userauths/serializers.py:635:            "telephone",
+userauths/serializers.py:666:    def validate_telephone(self, value):
+userauths/serializers.py:694:            telephone=value,
+userauths/serializers.py:792:            "telephone",
+userauths/serializers.py:827:            "telephone",
+userauths/serializers.py:839:            "telephone": {
+userauths/serializers.py:871:    def validate_telephone(self, value):
+userauths/serializers.py:891:            telephone=value,
+userauths/serializers.py:946:            "telephone",
+userauths/views.py:371:                    "telephone": user.telephone,
+userauths/views.py:836:#                     "telephone": getattr(user, "telephone", None),
+userauths/views.py:1106:                    "telephone": getattr(
+userauths/views.py:1108:                        "telephone",
+userauths/views.py:1547:        "telephone",
+vendor/admin.py:20:#     search_fields = ("email", "username", "first_name", "last_name", "telephone", "slug")
+vendor/admin.py:21:#     list_display  = ("id", "email", "username", "first_name", "last_name", "telephone", "slug")
+vendor/admin.py:66:#     search_fields = ("user__email", "user__first_name", "user__last_name", "user__telephone", "user__slug")
+vendor/admin.py:120:        "user__telephone",
