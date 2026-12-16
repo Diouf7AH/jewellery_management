@@ -243,11 +243,11 @@ urlpatterns = [
         store_views.ProduitGetOneAPIView.as_view(),
         name='produit-detail-id',
     ),
-    path(
-        'produit/<slug:slug>',
-        store_views.ProduitDetailSlugView.as_view(),
-        name='produit-detail-slug',
-    ),
+    # path(
+    #     'produit/<slug:slug>',
+    #     store_views.ProduitDetailSlugView.as_view(),
+    #     name='produit-detail-slug',
+    # ),
     path(
         'prix/evolution-graphique',
         store_views.MarquePuretePrixEvolutionView.as_view(),
@@ -255,14 +255,14 @@ urlpatterns = [
     ),
     path("produits/recherche/",store_views.ProduitRechercheView.as_view(),name="produit-recherche",),
     path("produits/recherche-qr/", store_views.ProduitRechercheQRView.as_view(),name="produit-recherche-qr",),
-    path('produit/create', store_views.ProduitCreateAPIView.as_view(), name='produit_create'),
+    # Création d'un produit
+    path("produit/create",store_views.ProduitCreateAPIView.as_view(),name="produit_create",),
     path('produit/update/<int:pk>', store_views.ProduitUpdateAPIView.as_view(), name='produit_update'),
     path('produit/delete/<int:pk>', store_views.ProduitDeleteAPIView.as_view(), name='produit_delete'),
     # path('gallery/by-produit/', store_views.GetGalleryByProduitAPIView.as_view(), name='get-gallery-by-produit'),
     # path('produit/recent-list', store_views.ProduitRecentListAPIView.as_view(), name='produit-recent-list'),
     
     # path('produit/export/qr-codes/', store_views.ExportQRCodeExcelAPIView.as_view(), name='export-qr-codes'),
-    # path('produit/export/qr-code/<slug:slug>', store_views.ExportOneQRCodeExcelAPIView.as_view(), name='export-one-qr-code'),
     # path('api/produits/<int:pk>/qrcode/', ProduitQRCodeView.as_view(), name='produit-qrcode'),
     path("produit/<slug:slug>", store_views.ProduitDetailSlugView.as_view(), name="produit-detail-slug"),    
     path("prix/evolution", store_views.MarquePuretePriceEvolutionView.as_view(), name="prix-evolution"),
