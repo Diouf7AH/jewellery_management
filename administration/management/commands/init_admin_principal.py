@@ -606,6 +606,7 @@ class Command(BaseCommand):
                 peut_gerer_staff=True,
                 peut_voir_finances=True,
                 peut_gerer_referentiel=True,
+                peut_gerer_ecommerce=True,
             )
 
             action = AdminAuditLog.Action.ADMIN_CREATED
