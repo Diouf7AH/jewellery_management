@@ -190,7 +190,7 @@ REST_FRAMEWORK = {
     "DEFAULT_FILTER_BACKENDS": ["django_filters.rest_framework.DjangoFilterBackend"],
     "DEFAULT_PAGINATION_CLASS": ("backend.pagination.StandardPagination"),
     "DEFAULT_AUTHENTICATION_CLASSES": ("backend.authentication.SecureJWTAuthentication",),
-    "DEFAULT_THROTTLE_RATES": {"login": "5/minute",},
+    "DEFAULT_THROTTLE_RATES": {"registration": "5/hour", "login": "5/minute",},
 }
 
 AUTH_PASSWORD_VALIDATORS = [
