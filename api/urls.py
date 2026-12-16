@@ -107,6 +107,10 @@ urlpatterns = [
     # AUTHENTIFICATION PUBLIC
     # ========================================================
 
+    path(
+        "public/auth/",
+        include("userauths.urls_public"),
+    ),
 
     # ========================================================
     # CONFIRMATION EMAIL
