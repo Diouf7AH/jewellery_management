@@ -2362,10 +2362,21 @@ class ProduitCreateAPIView(APIView):
     @swagger_auto_schema(
         operation_summary="Créer ou retrouver un produit",
         operation_description=(
-            "Enregistre un produit dans le catalogue Rio-Gold. "
+            "Enregistre un produit dans le catalogue Rio-Gold.\n\n"
+
             "Si un produit possède déjà les mêmes six "
-            "caractéristiques, il est automatiquement réutilisé. "
-            "Un message d'information indique le résultat."
+            "caractéristiques, il est automatiquement réutilisé.\n\n"
+
+            "IMAGES DU PRODUIT :\n"
+            "- image : image principale facultative.\n"
+            "- gallery_images : images supplémentaires facultatives.\n\n"
+
+            "Swagger permet de tester une image supplémentaire.\n"
+            "Postman et Angular permettent d'envoyer plusieurs "
+            "fichiers avec la même clé gallery_images.\n\n"
+
+            "Si le produit existe déjà, sa galerie "
+            "n'est pas modifiée."
         ),
         tags=["Produit"],
         manual_parameters=[
@@ -2445,6 +2456,18 @@ class ProduitCreateAPIView(APIView):
                 type=openapi.TYPE_FILE,
                 required=False,
                 description="Image principale",
+            ),
+            openapi.Parameter(
+                "gallery_images",
+                openapi.IN_FORM,
+                type=openapi.TYPE_FILE,
+                required=False,
+                description=(
+                    "Image supplémentaire de la galerie. "
+                    "Pour envoyer plusieurs images, utiliser Postman "
+                    "ou Angular avec plusieurs fichiers portant "
+                    "la même clé gallery_images."
+                ),
             ),
         ],
         responses={
