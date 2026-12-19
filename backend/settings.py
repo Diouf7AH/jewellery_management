@@ -268,35 +268,6 @@ AUTHENTICATION_BACKENDS = [
     "userauths.auth_backend.EmailPhoneUsernameAuthenticationBackend",
 ]
 
-# SIMPLE_JWT = {
-#     'ACCESS_TOKEN_LIFETIME': timedelta(minutes=120),
-#     'REFRESH_TOKEN_LIFETIME': timedelta(days=1),
-#     'ROTATE_REFRESH_TOKENS': True,
-#     'BLACKLIST_AFTER_ROTATION': True,
-#     'UPDATE_LAST_LOGIN': False,
-#     'AUTH_HEADER_TYPES': ('Bearer',),
-#     'AUTH_HEADER_NAME': 'HTTP_AUTHORIZATION',
-#     'USER_ID_FIELD': 'id',
-#     'USER_ID_CLAIM': 'user_id',
-#     'USER_AUTHENTICATION_RULE': 'rest_framework_simplejwt.authentication.default_user_authentication_rule',
-#     'AUTH_TOKEN_CLASSES': ('rest_framework_simplejwt.tokens.AccessToken',),
-#     'TOKEN_TYPE_CLAIM': 'token_type',
-#     'TOKEN_USER_CLASS': 'rest_framework_simplejwt.models.TokenUser',
-#     'JTI_CLAIM': 'jti',
-# }
-
-
-# SIMPLE_JWT = {
-#     'ACCESS_TOKEN_LIFETIME': timedelta(minutes=120),
-#     'REFRESH_TOKEN_LIFETIME': timedelta(days=1),
-#     'ROTATE_REFRESH_TOKENS': True,
-#     'BLACKLIST_AFTER_ROTATION': True,
-#     'AUTH_HEADER_TYPES': ('Bearer',),
-#     'AUTH_HEADER_NAME': 'HTTP_AUTHORIZATION',
-#     'USER_ID_FIELD': 'id',
-#     'USER_ID_CLAIM': 'user_id',
-# }
-
 SIMPLE_JWT = {
     "ACCESS_TOKEN_LIFETIME": timedelta(hours=2),
     "REFRESH_TOKEN_LIFETIME": timedelta(days=1),
@@ -350,22 +321,6 @@ CSRF_TRUSTED_ORIGINS = config(
     cast=Csv(),
 )
 
-# CORS_ALLOWED_ORIGINS = config(
-#     "CORS_ALLOWED_ORIGINS",
-#     default=(
-#         "http://localhost:4200,"
-#         "http://127.0.0.1:4200,"
-#         "https://rio-gold.com,"
-#         "https://www.rio-gold.com,"
-#         "https://admin.rio-gold.com,"
-#         "https://api.rio-gold.com"
-#     ),
-#     cast=Csv(),
-# )
-
-
-
-
 # --- Email ---
 EMAIL_BACKEND = config('EMAIL_BACKEND', default='django.core.mail.backends.smtp.EmailBackend')
 EMAIL_HOST = config('EMAIL_HOST')
@@ -388,8 +343,7 @@ FRONTEND_PUBLIC_URL = config(
 ).rstrip("/")
 
 FRONTEND_STAFF_URL = config(
-    "FRONTEND_STAFF_URL",
-    default="https://staff.rio-gold.com",
+    "FRONTEND_STAFF_URL",default="https://staff.rio-gold.com",
 ).rstrip("/")
 
 

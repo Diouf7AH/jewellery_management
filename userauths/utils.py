@@ -343,7 +343,8 @@ def get_frontend_url():
     return getattr(
         settings,
         "FRONTEND_URL",
-        "https://rio-gold.com",
+        "https://admin-dev.rio-gold.com/authentication/login",
+        # "https://rio-gold.com",
     ).rstrip("/")
 
 
