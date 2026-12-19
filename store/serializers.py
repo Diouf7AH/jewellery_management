@@ -510,15 +510,31 @@ class MarqueListSerializer(serializers.Serializer):
 
 
 class PuretePrixSerializer(serializers.Serializer):
+
     purete_id = serializers.IntegerField()
-    purete = serializers.CharField(read_only=True)
-    prix = serializers.DecimalField(max_digits=10, decimal_places=2)
+
+    matiere = serializers.CharField(
+        read_only=True,
+    )
+
+    purete = serializers.CharField(
+        read_only=True,
+    )
+
+    prix = serializers.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+    )
 
 
 class MarqueListSerializer(serializers.Serializer):
+
     marque = serializers.CharField()
-    puretes = PuretePrixSerializer(many=True)
-    
+
+    puretes = PuretePrixSerializer(
+        many=True,
+    )
+
 
 class PuretePrixInputSerializer(serializers.Serializer):
     purete_id = serializers.IntegerField()
@@ -1137,6 +1153,10 @@ class ProduitRechercheSerializer(serializers.ModelSerializer):
         source="purete.purete",
         read_only=True,
     )
+    purete_matiere = serializers.CharField(
+        source="purete.matiere",
+        read_only=True,
+    )
 
     class Meta:
         model = Produit
@@ -1154,6 +1174,7 @@ class ProduitRechercheSerializer(serializers.ModelSerializer):
             "marque_nom",
             "purete_id",
             "purete_nom",
+            "purete_matiere",
             "poids",
             "taille",
             "matiere",
@@ -1172,42 +1193,37 @@ class ProduitRechercheSerializer(serializers.ModelSerializer):
 #         fields = '__all__'
 
 
+class MarquePuretePrixUpdateItemSerializer(
+    serializers.Serializer
+):
 
-class MarquePuretePrixUpdateItemSerializer(serializers.Serializer):
     marque = serializers.CharField(
         label="Nom de la marque",
-        help_text="Nom de la marque (ex: local, dubai, italie)",
     )
 
-    purete = serializers.CharField(
-        label="Pureté",
-        help_text="Pureté de la pureté (ex: 18, 21, 24)",
+    purete_id = serializers.PrimaryKeyRelatedField(
+        queryset=Purete.objects.all(),
+        source="purete",
+        label="Identifiant de la pureté",
     )
 
     prix = serializers.DecimalField(
         max_digits=14,
         decimal_places=2,
+        min_value=Decimal("0.00"),
         label="Prix journalier",
-        help_text="Prix par gramme pour cette combinaison marque/pureté",
     )
 
     def validate_marque(self, value):
+
         value = (value or "").strip()
+
         if not value:
-            raise serializers.ValidationError("La marque est obligatoire.")
-        return value
+            raise serializers.ValidationError(
+                "La marque est obligatoire."
+            )
 
-    def validate_purete(self, value):
-        value = str(value).strip()
-        if not value:
-            raise serializers.ValidationError("La pureté est obligatoire.")
         return value
-
-    def validate_prix(self, value):
-        if value < 0:
-            raise serializers.ValidationError("Le prix ne peut pas être négatif.")
-        return value
-
 
 # class CommercialSettingsSerializer(serializers.Serializer):
 #     bijouterie_id = serializers.IntegerField(
@@ -1261,6 +1277,10 @@ class MarquePuretePrixUpdateItemSerializer(serializers.Serializer):
 class MarquePuretePrixHistorySerializer(serializers.ModelSerializer):
     marque_nom = serializers.CharField(source="marque.marque", read_only=True)
     purete_nom = serializers.CharField(source="purete.purete", read_only=True)
+    purete_matiere = serializers.CharField(
+        source="purete.matiere",
+        read_only=True,
+    )
     bijouterie_nom = serializers.CharField(source="bijouterie.nom", read_only=True)
     modifier_par_username = serializers.CharField(source="modifier_par.username", read_only=True)
 
@@ -1273,6 +1293,9 @@ class MarquePuretePrixHistorySerializer(serializers.ModelSerializer):
             "marque_nom",
             "purete",
             "purete_nom",
+            "purete",
+            "purete_nom",
+            "purete_matiere",
             "bijouterie",
             "bijouterie_nom",
             "ancien_prix",
