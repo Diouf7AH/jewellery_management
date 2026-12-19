@@ -596,11 +596,6 @@ class GallerySerializer(serializers.ModelSerializer):
             return request.build_absolute_uri(obj.image.url)
 
         return obj.image.url
-    
-
-# Conserver les imports existants de :
-# Produit, Categorie, Marque, Modele, Purete,
-# GallerySerializer et MarquePurete.
 
 
 # ============================================================
@@ -1184,6 +1179,28 @@ class ProduitSerializer(serializers.ModelSerializer):
             return None
 
         return str(prix)
+
+
+# ============================================================
+# SERIALIZER POUR LA DOCUMENTATION SWAGGER
+# ============================================================
+
+class ProduitSwaggerSerializer(ProduitSerializer):
+    """
+    Serializer réservé à la documentation Swagger 2.0.
+
+    La liste des fichiers gallery_images est exclue
+    du schéma, mais reste disponible dans l'API réelle.
+    """
+
+    gallery_images = None
+
+    class Meta(ProduitSerializer.Meta):
+        fields = tuple(
+            field
+            for field in ProduitSerializer.Meta.fields
+            if field != "gallery_images"
+        )
 
 
 class ProduitRechercheSerializer(serializers.ModelSerializer):

@@ -41,8 +41,8 @@ from store.serializers import (BijouterieSerializer, CategorieSerializer,
                                MarquePuretePrixHistory,
                                MarquePuretePrixHistorySerializer,
                                MarquePureteSerializer, ModeleSerializer,
-                               ProduitSerializer, PureteConflictError,
-                               PureteSerializer)
+                               ProduitSerializer, ProduitSwaggerSerializer,
+                               PureteConflictError, PureteSerializer)
 
 from .serializers import (MarquePuretePrixHistorySerializer,
                           ProduitRechercheSerializer)
@@ -2717,13 +2717,16 @@ class ProduitUpdateAPIView(APIView):
         operation_summary="Modifier complètement un produit",
         operation_description=(
             "Mise à jour complète d'un produit.\n\n"
-            "Accès : admin et manager uniquement."
+            "Accès : admin et manager uniquement.\n\n"
+            "Pour ajouter plusieurs images à la galerie, "
+            "envoyer les fichiers avec la clé gallery_images "
+            "dans une requête multipart/form-data."
         ),
-        request_body=ProduitSerializer,
+        request_body=ProduitSwaggerSerializer,
         responses={
             200: openapi.Response(
                 "Produit mis à jour",
-                ProduitSerializer,
+                ProduitSwaggerSerializer,
             ),
             400: "Requête invalide",
             403: "Accès refusé",
@@ -2731,6 +2734,7 @@ class ProduitUpdateAPIView(APIView):
         },
         tags=["Produit"],
     )
+    
     def put(self, request, pk):
         self.check_role(request.user)
 
@@ -2767,13 +2771,16 @@ class ProduitUpdateAPIView(APIView):
         operation_summary="Modifier partiellement un produit",
         operation_description=(
             "Mise à jour partielle d'un produit.\n\n"
-            "Accès : admin et manager uniquement."
+            "Accès : admin et manager uniquement.\n\n"
+            "Les nouvelles images envoyées avec la clé "
+            "gallery_images sont ajoutées à la galerie. "
+            "Les anciennes images sont conservées."
         ),
-        request_body=ProduitSerializer,
+        request_body=ProduitSwaggerSerializer,
         responses={
             200: openapi.Response(
                 "Produit mis à jour",
-                ProduitSerializer,
+                ProduitSwaggerSerializer,
             ),
             400: "Requête invalide",
             403: "Accès refusé",
