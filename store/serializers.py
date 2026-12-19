@@ -290,10 +290,13 @@ class PureteConflictError(APIException):
 
 class PureteSerializer(serializers.ModelSerializer):
     """
-    Serializer du référentiel global des puretés.
+    Serializer du référentiel global des puretés RIO-GOLD.
 
-    Les restrictions métier sont centralisées dans
-    le modèle Purete.
+    Règles métier :
+    - Matière obligatoire à la création.
+    - Unicité du couple matière / pureté.
+    - Protection des puretés initiales.
+    - Protection des puretés déjà utilisées.
     """
 
     class Meta:
@@ -301,12 +304,97 @@ class PureteSerializer(serializers.ModelSerializer):
 
         fields = (
             "id",
+            "matiere",
             "purete",
         )
 
         read_only_fields = (
             "id",
         )
+
+        extra_kwargs = {
+            "matiere": {
+                "required": True,
+            },
+            "purete": {
+                "required": True,
+                "allow_blank": False,
+            },
+        }
+
+        # Validation personnalisée de l'unicité.
+        validators = []
+
+    # ========================================================
+    # VALIDATION DE LA PURETE
+    # ========================================================
+
+    def validate_purete(self, value):
+
+        value = str(value).strip()
+
+        if not value:
+            raise serializers.ValidationError(
+                "La pureté est obligatoire."
+            )
+
+        return value
+
+    # ========================================================
+    # VALIDATION GLOBALE
+    # ========================================================
+
+    def validate(self, attrs):
+
+        attrs = super().validate(attrs)
+
+        instance = self.instance
+
+        matiere = attrs.get(
+            "matiere",
+            getattr(instance, "matiere", None),
+        )
+
+        purete = attrs.get(
+            "purete",
+            getattr(instance, "purete", None),
+        )
+
+        # Protection des puretés existantes.
+        if instance is not None:
+
+            if (
+                instance.matiere != matiere
+                or instance.purete != purete
+            ):
+                try:
+                    instance.verifier_protection()
+
+                except PureteProtectedError as exc:
+                    raise PureteConflictError(
+                        detail=exc.messages[0]
+                    ) from exc
+
+        # Vérification de l'unicité.
+        queryset = Purete.objects.filter(
+            matiere=matiere,
+            purete__iexact=purete,
+        )
+
+        if instance is not None:
+            queryset = queryset.exclude(
+                pk=instance.pk
+            )
+
+        if queryset.exists():
+            raise serializers.ValidationError({
+                "purete": (
+                    "Cette pureté existe déjà "
+                    "pour la matière sélectionnée."
+                )
+            })
+
+        return attrs
 
     # ========================================================
     # CREATION
@@ -321,6 +409,21 @@ class PureteSerializer(serializers.ModelSerializer):
             raise PureteConflictError(
                 detail=exc.messages[0]
             ) from exc
+
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(
+                exc.message_dict
+                if hasattr(exc, "message_dict")
+                else exc.messages
+            ) from exc
+
+        except IntegrityError as exc:
+            raise serializers.ValidationError({
+                "purete": (
+                    "Impossible de créer cette pureté "
+                    "en raison d'un conflit de données."
+                )
+            }) from exc
 
     # ========================================================
     # MODIFICATION
@@ -338,6 +441,22 @@ class PureteSerializer(serializers.ModelSerializer):
             raise PureteConflictError(
                 detail=exc.messages[0]
             ) from exc
+
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(
+                exc.message_dict
+                if hasattr(exc, "message_dict")
+                else exc.messages
+            ) from exc
+
+        except IntegrityError as exc:
+            raise serializers.ValidationError({
+                "purete": (
+                    "Impossible de modifier cette pureté "
+                    "en raison d'un conflit de données."
+                )
+            }) from exc
+
 
 # class MarqueSerializer(serializers.ModelSerializer):
     
@@ -694,6 +813,11 @@ class ProduitSerializer(serializers.ModelSerializer):
             "purete",
             getattr(instance, "purete", None),
         )
+        
+        matiere = attrs.get(
+            "matiere",
+            getattr(instance, "matiere", "or"),
+        )
 
         poids = attrs.get(
             "poids",
@@ -735,7 +859,22 @@ class ProduitSerializer(serializers.ModelSerializer):
                     "Le modèle sélectionné n'appartient "
                     "pas à la catégorie du produit."
                 )
+        
+        
+        # ----------------------------------------------------
+        # COHERENCE MATIERE / PURETE
+        # ----------------------------------------------------
 
+        if purete is not None and matiere in ("or", "argent"):
+
+            if purete.matiere != matiere:
+
+                errors["purete_id"] = (
+                    "La pureté sélectionnée ne correspond pas "
+                    "à la matière du produit."
+                )
+        
+        
         # ----------------------------------------------------
         # PROTECTION DE L'IDENTITÉ EN MODIFICATION
         # ----------------------------------------------------
@@ -919,11 +1058,13 @@ class ProduitSerializer(serializers.ModelSerializer):
     # ========================================================
 
     def get_purete_detail(self, obj):
+
         if not obj.purete_id:
             return None
 
         return {
             "id": obj.purete.id,
+            "matiere": obj.purete.matiere,
             "purete": obj.purete.purete,
         }
 

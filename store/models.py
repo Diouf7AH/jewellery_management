@@ -19,19 +19,49 @@ from shortuuid.django_fields import ShortUUIDField
 
 @receiver(post_migrate)
 def create_default_instances(sender, **kwargs):
+
     if sender.name != "store":
         return
-    Purete.objects.get_or_create(id=1, defaults={'purete': 21})
-    Purete.objects.get_or_create(id=2, defaults={'purete': 18})
-    
+
+    using = kwargs.get("using", "default")
+
+    Purete.objects.using(using).get_or_create(
+        id=1,
+        defaults={
+            "matiere": "or",
+            "purete": "21",
+        },
+    )
+
+    Purete.objects.using(using).get_or_create(
+        id=2,
+        defaults={
+            "matiere": "or",
+            "purete": "18",
+        },
+    )
+
+
 def get_default_purete():
-    # return Purete.objects.get_or_create(id=1, defaults={'purete': 21})[0].id
-    return Purete.objects.get_or_create(id=2, defaults={'purete': 18})[0].id
+
+    return Purete.objects.get_or_create(
+        id=2,
+        defaults={
+            "matiere": "or",
+            "purete": "18",
+        },
+    )[0].id
+
 
 MATIERE = (
     ("or", "Or"),
     ("argent", "Argent"),
     ("mixte", "Mixte")
+)
+
+MATIERE_PURETE = (
+    ("or", "Or"),
+    ("argent", "Argent"),
 )
 
 GENRE = (
@@ -440,35 +470,65 @@ class PureteQuerySet(models.QuerySet):
     
     
 
+
 class Purete(models.Model):
     """
     Référentiel global des puretés de RIO-GOLD.
 
     Règles métier :
-    - Les puretés initiales 18K et 21K sont protégées.
+    - Une pureté appartient à une matière.
+    - Le couple matière/pureté est unique.
+    - Les puretés initiales Or 18K et Or 21K sont protégées.
     - Une pureté utilisée ne peut être modifiée ni supprimée.
-    - Une pureté non initiale et inutilisée reste modifiable
-    et supprimable.
     """
 
     PURETES_INITIALES = {
-        1: "21",
-        2: "18",
+        1: ("or", "21"),
+        2: ("or", "18"),
     }
 
+    # ========================================================
+    # CHAMPS
+    # ========================================================
+
+    matiere = models.CharField(
+        max_length=50,
+        choices=MATIERE_PURETE,
+        default="or",
+    )
+
     purete = models.CharField(
-        unique=True,
         max_length=15,
     )
-    
+
     objects = PureteQuerySet.as_manager()
-    
+
+    # ========================================================
+    # META
+    # ========================================================
+
     class Meta:
         base_manager_name = "objects"
         default_manager_name = "objects"
 
+        verbose_name = "Pureté"
+        verbose_name_plural = "Puretés"
+
+        ordering = ["matiere", "purete"]
+
+        constraints = [
+            models.UniqueConstraint(
+                fields=["matiere", "purete"],
+                name="unique_matiere_purete",
+            ),
+            models.CheckConstraint(
+                condition=Q(matiere__in=["or", "argent"]),
+                name="ck_purete_matiere_valide",
+            ),
+        ]
+
     def __str__(self):
-        return f"{self.purete}"
+        return f"{self.get_matiere_display()} - {self.purete}"
 
     # ========================================================
     # PURETES INITIALES
@@ -478,7 +538,10 @@ class Purete(models.Model):
     def est_initiale(self):
         return (
             self.pk in self.PURETES_INITIALES
-            or str(self.purete) in self.PURETES_INITIALES.values()
+            or (
+                self.matiere,
+                str(self.purete),
+            ) in self.PURETES_INITIALES.values()
         )
 
     # ========================================================
@@ -486,6 +549,7 @@ class Purete(models.Model):
     # ========================================================
 
     def est_utilisee(self, using=None):
+
         if self.pk is None:
             return False
 
@@ -523,7 +587,7 @@ class Purete(models.Model):
 
         if self.est_initiale:
             raise PureteProtectedError(
-                "Les puretés initiales 18K et 21K "
+                "Les puretés initiales Or 18K et Or 21K "
                 "ne peuvent être modifiées ni supprimées."
             )
 
@@ -532,6 +596,20 @@ class Purete(models.Model):
                 "Cette pureté est déjà utilisée. "
                 "Elle ne peut être modifiée ni supprimée."
             )
+
+    # ========================================================
+    # VALIDATION
+    # ========================================================
+
+    def clean(self):
+        super().clean()
+
+        self.purete = str(self.purete or "").strip()
+
+        if not self.purete:
+            raise ValidationError({
+                "purete": "La pureté est obligatoire."
+            })
 
     # ========================================================
     # ENREGISTREMENT
@@ -546,6 +624,8 @@ class Purete(models.Model):
 
         with transaction.atomic(using=using):
 
+            self.purete = str(self.purete or "").strip()
+
             ancienne = None
 
             if self.pk is not None:
@@ -559,20 +639,32 @@ class Purete(models.Model):
 
             if ancienne is not None:
 
-                if ancienne.purete != str(self.purete):
-                    ancienne.verifier_protection(using=using)
+                if (
+                    ancienne.purete != self.purete
+                    or ancienne.matiere != self.matiere
+                ):
+                    ancienne.verifier_protection(
+                        using=using
+                    )
 
-            # Préserver la correspondance des identifiants
-            # réservés lors de l'initialisation.
+            # Protection des identifiants réservés.
             if self.pk in self.PURETES_INITIALES:
 
-                valeur_attendue = self.PURETES_INITIALES[self.pk]
+                valeur_attendue = (
+                    self.PURETES_INITIALES[self.pk]
+                )
 
-                if str(self.purete) != valeur_attendue:
+                if (
+                    self.matiere,
+                    self.purete,
+                ) != valeur_attendue:
+
                     raise PureteProtectedError(
                         "Cet identifiant est réservé "
                         "à une pureté initiale."
                     )
+
+            self.full_clean()
 
             return super().save(*args, **kwargs)
 
@@ -602,7 +694,6 @@ class Purete(models.Model):
                 using=using,
                 keep_parents=keep_parents,
             )
-
 
 
 class Marque(models.Model):
@@ -1010,7 +1101,7 @@ class Produit(models.Model):
 
         purete = self._code(
             self.purete.purete,
-            2,
+            15,
         )
 
         poids = f"{self._decimal(self.poids):.2f}"
@@ -1143,6 +1234,19 @@ class Produit(models.Model):
 
         errors = {}
 
+        # ========================================================
+        # COHERENCE MATIERE / PURETE
+        # ========================================================
+
+        if self.purete_id and self.matiere in ("or", "argent"):
+
+            if self.purete.matiere != self.matiere:
+
+                errors["purete"] = (
+                    "La pureté sélectionnée ne correspond pas "
+                    "à la matière du produit."
+                )
+        
         # Poids obligatoire et positif.
         if self.poids is not None and self.poids <= 0:
             errors["poids"] = (
