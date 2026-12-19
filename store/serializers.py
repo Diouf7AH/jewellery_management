@@ -2,7 +2,7 @@ import re
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
 from rest_framework import serializers, status
 from rest_framework.exceptions import APIException
 
@@ -700,10 +700,19 @@ class ProduitSerializer(serializers.ModelSerializer):
     # 6. GALERIE
     # ========================================================
 
+    # Lecture des images existantes.
     gallery = GallerySerializer(
         source="produit_gallery",
         many=True,
         read_only=True,
+    )
+
+    # Réception des nouvelles images.
+    gallery_images = serializers.ListField(
+        child=serializers.ImageField(),
+        write_only=True,
+        required=False,
+        allow_empty=True,
     )
 
     # ========================================================
@@ -743,6 +752,7 @@ class ProduitSerializer(serializers.ModelSerializer):
 
             # Galerie
             "gallery",
+            "gallery_images",
 
             # Détails des relations
             "categorie_detail",
@@ -935,20 +945,23 @@ class ProduitSerializer(serializers.ModelSerializer):
 
     def create(self, validated_data):
         """
-        Retourne :
-            - un nouveau produit si inexistant ;
-            - le produit existant sinon.
+        Création d'un produit avec ses images.
 
-        self.produit_created :
-            True  = nouveau produit
-            False = produit déjà existant
-
-        Le message d'information est construit
-        par ProduitCreateAPIView.
+        Si le produit existe déjà :
+        - retourne le produit existant ;
+        - ne crée aucun doublon ;
+        - ne modifie pas sa galerie.
         """
 
         data = validated_data.copy()
 
+        # Extraire les images de la galerie.
+        gallery_images = data.pop(
+            "gallery_images",
+            [],
+        )
+
+        # Extraire les relations.
         categorie = data.pop("categorie")
         modele = data.pop("modele", None)
         marque = data.pop("marque")
@@ -958,17 +971,32 @@ class ProduitSerializer(serializers.ModelSerializer):
         taille = data.pop("taille", None)
 
         try:
-            produit, created = Produit.get_or_create_catalogue(
-                categorie_id=categorie.pk,
-                modele_id=(
-                    modele.pk if modele else None
-                ),
-                marque_id=marque.pk,
-                purete_id=purete.pk,
-                poids=poids,
-                taille=taille,
-                **data,
-            )
+            with transaction.atomic():
+
+                # Création ou récupération du produit.
+                produit, created = (
+                    Produit.get_or_create_catalogue(
+                        categorie_id=categorie.pk,
+                        modele_id=(
+                            modele.pk if modele else None
+                        ),
+                        marque_id=marque.pk,
+                        purete_id=purete.pk,
+                        poids=poids,
+                        taille=taille,
+                        **data,
+                    )
+                )
+
+                # Enregistrer la galerie uniquement
+                # si le produit vient d'être créé.
+                if created:
+                    for image in gallery_images:
+                        Gallery.objects.create(
+                            produit=produit,
+                            image=image,
+                            active=True,
+                        )
 
         except DjangoValidationError as exc:
             raise serializers.ValidationError(
@@ -991,28 +1019,57 @@ class ProduitSerializer(serializers.ModelSerializer):
 
         return produit
 
-    # ========================================================
+        # ========================================================
     # 10. MISE À JOUR
     # ========================================================
 
     def update(self, instance, validated_data):
         """
-        Autorise les modifications documentaires :
-            - nom
-            - description
-            - image
-            - matiere
-            - genre
+        Met à jour les informations du produit.
+
+        Les nouvelles images sont ajoutées à la galerie.
+        Les anciennes images sont conservées.
 
         Les six caractéristiques d'identification
-        restent inchangées.
+        restent protégées par validate().
         """
 
+        data = validated_data.copy()
+
+        # Extraire les nouvelles images.
+        gallery_images = data.pop(
+            "gallery_images",
+            [],
+        )
+
         try:
-            return super().update(
-                instance,
-                validated_data,
-            )
+            with transaction.atomic():
+
+                # Mettre à jour le produit.
+                produit = super().update(
+                    instance,
+                    data,
+                )
+
+                # Ajouter les nouvelles images.
+                for image in gallery_images:
+                    Gallery.objects.create(
+                        produit=produit,
+                        image=image,
+                        active=True,
+                    )
+
+                # Actualiser le cache des relations.
+                if hasattr(
+                    produit,
+                    "_prefetched_objects_cache",
+                ):
+                    produit._prefetched_objects_cache.pop(
+                        "produit_gallery",
+                        None,
+                    )
+
+                return produit
 
         except DjangoValidationError as exc:
             raise serializers.ValidationError(
@@ -1029,6 +1086,7 @@ class ProduitSerializer(serializers.ModelSerializer):
                     "conflit d'unicité."
                 )
             })
+
 
     # ========================================================
     # 11. DÉTAIL CATÉGORIE
