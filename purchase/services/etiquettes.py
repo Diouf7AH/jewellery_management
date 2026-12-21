@@ -17,14 +17,14 @@ DPI = 203
 LABEL_WIDTH_MM = 40
 LABEL_HEIGHT_MM = 30
 
-# Marges de sécurité.
-MARGIN_LEFT_MM = 6
-MARGIN_RIGHT_MM = 4
+# Marges de sécurité symétriques.
+MARGIN_LEFT_MM = 2
+MARGIN_RIGHT_MM = 2
 MARGIN_TOP_MM = 4
 MARGIN_BOTTOM_MM = 4
 
 # Espacement horizontal.
-GAP_MM = 0.5
+GAP_MM = 1
 
 # Espacement vertical des informations.
 TEXT_GAP_MM = 0.5
@@ -699,37 +699,27 @@ def build_etiquette_produit_png(
     # 8. ZONES D'IMPRESSION
     # ========================================================
 
-    available_width = (
-        content_width - gap
-    )
+    available_width = content_width - gap
 
-    # Colonne gauche : QR code — 52 %.
-    # Colonne droite : informations — 48 %.
+    # Répartition équilibrée des deux colonnes.
+    left_width = available_width // 2
 
-    left_width = round(
-        available_width * 0.52
-    )
-
+    # Colonne gauche : QR code et référence.
     left_x1 = margin_left
 
-    left_x2 = (
-        left_x1 + left_width
-    )
+    left_x2 = left_x1 + left_width
 
-    right_x1 = (
-        left_x2 + gap
-    )
+    # Colonne droite : informations du bijou.
+    right_x1 = left_x2 + gap
 
-    right_x2 = (
-        width - margin_right
-    )
+    right_x2 = width - margin_right
 
+    # Limites verticales.
     top = margin_top
 
-    bottom = (
-        height - margin_bottom
-    )
+    bottom = height - margin_bottom
 
+    # Dimensions de la référence.
     code_height = 16
 
     code_gap = 2
