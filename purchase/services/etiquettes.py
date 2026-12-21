@@ -20,18 +20,18 @@ LABEL_HEIGHT_MM = 40
 COLUMN_WIDTH_MM = 15
 
 # Marges de sécurité.
-MARGIN_LEFT_MM = 0.5
-MARGIN_RIGHT_MM = 0.5
-MARGIN_TOP_MM = 4
-MARGIN_BOTTOM_MM = 4
+MARGIN_LEFT_MM = 0.25
+MARGIN_RIGHT_MM = 0.25
+MARGIN_TOP_MM = 2
+MARGIN_BOTTOM_MM = 2
 
 # Espacements.
 GAP_MM = 0.5
-TEXT_GAP_MM = 1
+TEXT_GAP_MM = 1.5
 
 # QR code.
-QR_MAX_SIZE_MM = 14
-QR_OFFSET_X_MM = -2
+QR_MAX_SIZE_MM = 14.5
+QR_OFFSET_X_MM = -2.5
 
 # Orientation.
 ROTATE_LABEL = False
@@ -591,17 +591,17 @@ def build_etiquette_produit_png(
     # 2. POLICES AGRANDIES ET EN GRAS
     # ========================================================
 
-    font_title = _load_font(22)
+    font_title = _load_font(26)
 
-    font_label = _load_font(18)
+    font_label = _load_font(22)
 
-    font_purete = _load_font(34)
+    font_purete = _load_font(36)
 
-    font_marque = _load_font(24)
+    font_marque = _load_font(28)
 
-    font_poids = _load_font(30)
+    font_poids = _load_font(36)
 
-    font_code = _load_font(15)
+    font_code = _load_font(17)
 
     # ========================================================
     # 3. UUID PRODUITLINE
