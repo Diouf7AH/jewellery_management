@@ -9,6 +9,7 @@ from rest_framework.exceptions import PermissionDenied
 
 from administration.services.session_service import is_administrative_account
 from backend.roles import SYSTEM_ROLES, get_role_name
+from backend.utils.telephone import normaliser_telephone
 from userauths.utils import ensure_non_administrative_account
 
 from .models import Profile, Role
@@ -597,13 +598,17 @@ class ProfileUpdateSerializer(serializers.ModelSerializer):
     first_name = serializers.CharField(
         source="user.first_name",
         required=False,
-        allow_blank=True,
+        allow_blank=False,
+        max_length=150,
+        trim_whitespace=True,
     )
 
     last_name = serializers.CharField(
         source="user.last_name",
         required=False,
-        allow_blank=True,
+        allow_blank=False,
+        max_length=150,
+        trim_whitespace=True,
     )
 
     username = serializers.CharField(
@@ -663,40 +668,33 @@ class ProfileUpdateSerializer(serializers.ModelSerializer):
 
         return value
 
+    
     def validate_telephone(self, value):
-        value = (
-            value or ""
-        ).strip().replace(" ", "")
+        """
+        Normalise le téléphone et vérifie son unicité.
+        """
+
+        try:
+            value = normaliser_telephone(
+                value,
+                obligatoire=False,
+            )
+
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError(
+                exc.messages
+            )
 
         if not value:
             return None
-
-        if value.startswith("+"):
-            value = value[1:]
-
-        if not value.isdigit():
-            raise serializers.ValidationError(
-                "Le numéro doit contenir uniquement des chiffres."
-            )
-
-        if not 9 <= len(value) <= 15:
-            raise serializers.ValidationError(
-                "Le numéro doit contenir entre 9 et 15 chiffres."
-            )
-
-        user = (
-            self.instance.user
-            if self.instance
-            else None
-        )
 
         queryset = User.objects.filter(
             telephone=value,
         )
 
-        if user:
+        if self.instance:
             queryset = queryset.exclude(
-                pk=user.pk,
+                pk=self.instance.user_id,
             )
 
         if queryset.exists():
@@ -705,6 +703,7 @@ class ProfileUpdateSerializer(serializers.ModelSerializer):
             )
 
         return value
+    
     
     def validate(self, attrs):
 

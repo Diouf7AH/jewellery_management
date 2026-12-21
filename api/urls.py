@@ -439,6 +439,11 @@ urlpatterns = [
     
     #reparation
     path("reparation/list/",reparation_views.ReparationListAPIView.as_view(),name="reparation-list",),
+    path(
+        "client/recherche/",
+        reparation_views.ReparationClientRechercheAPIView.as_view(),
+        name="reparation_client_recherche",
+    ),
     path("reparation/create/", reparation_views.ReparationCreateAPIView.as_view(),name="reparation_create",),
     path("reparation/<int:pk>/detail/",reparation_views.ReparationDetailAPIView.as_view(),name="reparation_detail",),
     path("reparation/<int:pk>/ticket-depot/", reparation_views.TicketDepotReparationAPIView.as_view(),name="reparation_ticket_depot",),

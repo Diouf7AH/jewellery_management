@@ -165,34 +165,20 @@ def _nom_client(client) -> str:
 
     return f"{prenom} {nom}".strip()
 
-
 def _nom_vendeur(vendor) -> str:
+    """
+    Retourne exclusivement le prénom et le nom du vendeur.
+    """
 
     if vendor is None:
-        return ""
+        return "Non renseigné"
 
-    user = getattr(
-        vendor,
-        "user",
-        None,
-    )
+    user = getattr(vendor, "user", None)
 
     if user is None:
-        return _texte(vendor)
+        return "Non renseigné"
 
-    full_name = ""
-
-    if hasattr(user, "get_full_name"):
-        full_name = _texte(
-            user.get_full_name()
-        )
-
-    return (
-        full_name
-        or _texte(getattr(user, "email", ""))
-        or _texte(vendor)
-    )
-
+    return _texte(user.full_name) or "Non renseigné"
 
 # ============================================================
 # 4. VALIDATION DE LA FACTURE DÉFINITIVE

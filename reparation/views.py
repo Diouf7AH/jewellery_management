@@ -38,9 +38,10 @@ from reparation.serializers import (PaiementReparationCreateSerializer,
 from reparation.services.paiement_reparation_service import payer_reparation
 from reparation.services.recu_paiement import generer_recu_paiement_pdf
 from reparation.services.reparation_service import (
-    ROLES_PAIEMENT, ROLES_RECU_PAIEMENT,
+    ROLES_CREATION, ROLES_PAIEMENT, ROLES_RECU_PAIEMENT,
     verifier_permission_dossier_reparation, verifier_permission_reparation)
 from reparation.services.ticket_reparation_A5 import generer_ticket_depot_pdf
+from sale.models import Client, ClientBijouterie
 from store.models import Bijouterie
 
 # ============================================================
@@ -618,7 +619,286 @@ class ReparationListAPIView(generics.ListAPIView):
 # ============================================================
 # CRÉATION D'UNE PRESTATION DE NETTOYAGE OU DE RÉPARATION
 # ============================================================
+# ============================================================
+# RECHERCHE D'UN CLIENT PAR TÉLÉPHONE
+# ============================================================
 
+class ReparationClientRechercheAPIView(APIView):
+    """
+    Recherche un client avant la création d'une prestation
+    de nettoyage ou de réparation.
+
+    Cette opération est exclusivement en lecture seule.
+
+    Rôles autorisés :
+    - Administrateur.
+    - Manager.
+    - Vendeur.
+
+    Aucun client et aucune association ne sont créés.
+    """
+
+    permission_classes = [
+        IsStaffAuthenticated,
+        CanCreateReparation,
+    ]
+
+    http_method_names = [
+        "get",
+        "head",
+        "options",
+    ]
+
+    # ========================================================
+    # SWAGGER
+    # ========================================================
+
+    @swagger_auto_schema(
+        operation_id="reparationClientRecherche",
+
+        operation_summary=(
+            "Rechercher un client par téléphone"
+        ),
+
+        operation_description=(
+            "Recherche un client avant l'enregistrement "
+            "d'un nettoyage ou d'une réparation.\n\n"
+
+            "Le téléphone et la bijouterie sont obligatoires.\n\n"
+
+            "### Résultats possibles\n"
+            "- Client existant et associé à la bijouterie.\n"
+            "- Client existant nécessitant une vérification.\n"
+            "- Nouveau client.\n\n"
+
+            "Aucune création ou modification "
+            "n'est effectuée par cette API."
+        ),
+
+        manual_parameters=[
+            openapi.Parameter(
+                "telephone",
+                openapi.IN_QUERY,
+                type=openapi.TYPE_STRING,
+                required=True,
+                description="Numéro de téléphone du client.",
+            ),
+
+            openapi.Parameter(
+                "bijouterie_id",
+                openapi.IN_QUERY,
+                type=openapi.TYPE_INTEGER,
+                required=True,
+                description="Identifiant de la bijouterie.",
+            ),
+        ],
+
+        responses={
+            200: "Résultat de la recherche.",
+            400: "Paramètres invalides.",
+            401: "Authentification obligatoire.",
+            403: "Accès refusé.",
+            404: "Bijouterie introuvable.",
+        },
+
+        tags=["Gestion des Réparations"],
+    )
+    def get(self, request):
+
+        # ====================================================
+        # 1. RÉCUPÉRER LES PARAMÈTRES
+        # ====================================================
+
+        telephone = (
+            request.query_params.get("telephone") or ""
+        ).strip()
+
+        bijouterie_id = (
+            request.query_params.get("bijouterie_id") or ""
+        ).strip()
+
+        # ====================================================
+        # 2. VALIDATION DES PARAMÈTRES
+        # ====================================================
+
+        if not telephone:
+
+            raise ValidationError({
+                "telephone": (
+                    "Le numéro de téléphone est obligatoire."
+                )
+            })
+
+        try:
+
+            bijouterie_id = int(bijouterie_id)
+
+            if bijouterie_id <= 0:
+
+                raise ValueError
+
+        except (TypeError, ValueError):
+
+            raise ValidationError({
+                "bijouterie_id": (
+                    "Identifiant de bijouterie invalide."
+                )
+            })
+
+        # ====================================================
+        # 3. RÉCUPÉRER LA BIJOUTERIE
+        # ====================================================
+
+        bijouterie = get_object_or_404(
+            Bijouterie,
+            pk=bijouterie_id,
+        )
+
+        # ====================================================
+        # 4. VÉRIFIER LES PERMISSIONS
+        # ====================================================
+
+        try:
+
+            verifier_permission_reparation(
+                user=request.user,
+                bijouterie=bijouterie,
+                roles_autorises=ROLES_CREATION,
+            )
+
+        except DjangoValidationError as exc:
+
+            if hasattr(exc, "message_dict"):
+
+                raise PermissionDenied(
+                    exc.message_dict,
+                ) from exc
+
+            raise PermissionDenied(
+                exc.messages,
+            ) from exc
+
+        # ====================================================
+        # 5. NORMALISER LE TÉLÉPHONE
+        # ====================================================
+
+        try:
+
+            client_temporaire = Client(
+                telephone=telephone,
+            )
+
+            client_temporaire.clean()
+
+            telephone = client_temporaire.telephone
+
+        except DjangoValidationError as exc:
+
+            raise ValidationError({
+                "telephone": exc.messages,
+            }) from exc
+
+        if not telephone:
+
+            raise ValidationError({
+                "telephone": "Numéro de téléphone invalide."
+            })
+
+        # ====================================================
+        # 6. RECHERCHER LE CLIENT
+        # ====================================================
+
+        client = (
+            Client.objects
+            .filter(telephone=telephone)
+            .first()
+        )
+
+        # ====================================================
+        # 7. NOUVEAU CLIENT
+        # ====================================================
+
+        if client is None:
+
+            resultat = {
+                "success": True,
+                "existe": False,
+                "telephone": telephone,
+                "client": None,
+                "verification_requise": False,
+                "message": (
+                    "Client introuvable. "
+                    "Veuillez renseigner ses informations."
+                ),
+            }
+
+        else:
+
+            # ================================================
+            # 8. VÉRIFIER L'ASSOCIATION CLIENT / BIJOUTERIE
+            # ================================================
+
+            est_associe = (
+                ClientBijouterie.objects.filter(
+                    client_id=client.pk,
+                    bijouterie_id=bijouterie.pk,
+                ).exists()
+            )
+
+            if est_associe:
+
+                resultat = {
+                    "success": True,
+                    "existe": True,
+                    "telephone": telephone,
+                    "verification_requise": False,
+
+                    "client": {
+                        "id": client.pk,
+                        "prenom": client.prenom,
+                        "nom": client.nom,
+                        "telephone": client.telephone,
+                        "full_name": client.full_name,
+                    },
+
+                    "message": "Client retrouvé avec succès.",
+                }
+
+            else:
+
+                resultat = {
+                    "success": True,
+                    "existe": True,
+                    "telephone": telephone,
+                    "client": None,
+                    "verification_requise": True,
+
+                    "message": (
+                        "Ce client existe déjà. "
+                        "Veuillez vérifier son identité."
+                    ),
+                }
+
+        # ====================================================
+        # 9. PRÉPARER LA RÉPONSE
+        # ====================================================
+
+        response = Response(
+            resultat,
+            status=status.HTTP_200_OK,
+        )
+
+        # ====================================================
+        # 10. PROTECTION DES DONNÉES PERSONNELLES
+        # ====================================================
+
+        response["Cache-Control"] = (
+            "private, no-store, max-age=0"
+        )
+
+        return response
+    
+    
 class ReparationCreateAPIView(GenericAPIView):
     """
     Enregistre une prestation de nettoyage
@@ -686,7 +966,12 @@ class ReparationCreateAPIView(GenericAPIView):
             "- Vérification des données transmises.\n"
             "- Vérification des permissions utilisateur.\n"
             "- Vérification de la bijouterie.\n"
-            "- Identification du client.\n"
+            "- Recherche préalable du client par téléphone.\n"
+            "- Téléphone obligatoire pour toute prestation.\n"
+            "- Réutilisation d'un client existant via client_id.\n"
+            "- Création d'un nouveau client via l'objet client.\n"
+            "- Association du client à la bijouterie.\n"
+            "- Création atomique du client et de la prestation.\n"
             "- Création du dossier de prestation.\n"
             "- Enregistrement des lignes.\n"
             "- Calcul du montant total.\n"

@@ -330,9 +330,218 @@ def verifier_permission_dossier_reparation(
                 )
             })
 
+
+# ============================================================
+# RÉCUPÉRATION OU CRÉATION DU CLIENT
+# ============================================================
+
+def _recuperer_ou_creer_client(
+    *,
+    client_id=None,
+    client_data=None,
+):
+    """
+    Récupère un client existant ou crée un nouveau client.
+
+    Règles :
+    - client_id ou client_data, mais pas les deux.
+    - Téléphone obligatoire pour toute prestation.
+    - Recherche par téléphone normalisé.
+    - Aucun doublon de client.
+    - Ne modifie pas les informations d'un client existant.
+
+    Cette fonction doit être appelée dans une transaction
+    atomique.
+    """
+
+    # ========================================================
+    # 1. VALIDATION DES PARAMÈTRES
+    # ========================================================
+
+    if client_id is None and client_data is None:
+
+        raise ValidationError({
+            "client": (
+                "Veuillez sélectionner un client existant "
+                "ou renseigner un nouveau client."
+            )
+        })
+
+    if client_id is not None and client_data is not None:
+
+        raise ValidationError({
+            "client": (
+                "Veuillez fournir client_id ou client_data, "
+                "mais pas les deux."
+            )
+        })
+
+    # ========================================================
+    # 2. CLIENT EXISTANT PAR IDENTIFIANT
+    # ========================================================
+
+    if client_id is not None:
+
+        try:
+            client = Client.objects.get(
+                pk=client_id,
+            )
+
+        except Client.DoesNotExist:
+
+            raise ValidationError({
+                "client_id": "Client introuvable."
+            })
+
+        if not client.telephone:
+
+            raise ValidationError({
+                "telephone": (
+                    "Le numéro de téléphone du client "
+                    "est obligatoire pour cette prestation."
+                )
+            })
+
+        return client
+
+    # ========================================================
+    # 3. VALIDATION DES INFORMATIONS DU CLIENT
+    # ========================================================
+
+    if not isinstance(client_data, dict):
+
+        raise ValidationError({
+            "client": "Informations du client invalides."
+        })
+
+    telephone = client_data.get("telephone")
+
+    if not isinstance(telephone, str) or not telephone.strip():
+
+        raise ValidationError({
+            "telephone": (
+                "Le numéro de téléphone est obligatoire."
+            )
+        })
+
+    # ========================================================
+    # 4. NORMALISATION DU TÉLÉPHONE
+    # ========================================================
+
+    client_temporaire = Client(
+        telephone=telephone,
+    )
+
+    client_temporaire.clean()
+
+    telephone = client_temporaire.telephone
+
+    if not telephone:
+
+        raise ValidationError({
+            "telephone": "Numéro de téléphone invalide."
+        })
+
+    # ========================================================
+    # 5. RECHERCHE DU CLIENT PAR TÉLÉPHONE
+    # ========================================================
+
+    client = Client.objects.filter(
+        telephone=telephone,
+    ).first()
+
+    if client is not None:
+
+        return client
+
+    # ========================================================
+    # 6. VALIDATION DU NOUVEAU CLIENT
+    # ========================================================
+
+    prenom = client_data.get("prenom", "")
+    nom = client_data.get("nom", "")
+
+    erreurs = {}
+
+    if not isinstance(prenom, str) or not prenom.strip():
+
+        erreurs["prenom"] = "Le prénom est obligatoire."
+
+    elif len(prenom.strip()) > 100:
+
+        erreurs["prenom"] = (
+            "Le prénom ne doit pas dépasser 100 caractères."
+        )
+
+    if not isinstance(nom, str) or not nom.strip():
+
+        erreurs["nom"] = "Le nom est obligatoire."
+
+    elif len(nom.strip()) > 100:
+
+        erreurs["nom"] = (
+            "Le nom ne doit pas dépasser 100 caractères."
+        )
+
+    if erreurs:
+
+        raise ValidationError({
+            "client": erreurs,
+        })
+
+    # ========================================================
+    # 7. CRÉATION SÉCURISÉE DU CLIENT
+    # ========================================================
+
+    client, _ = Client.objects.get_or_create(
+        telephone=telephone,
+        defaults={
+            "prenom": prenom.strip(),
+            "nom": nom.strip(),
+        },
+    )
+
+    return client
+
+
 # ============================================================
 # ASSOCIATION CLIENT / BIJOUTERIE
 # ============================================================
+
+# ============================================================
+# ASSOCIATION AUTOMATIQUE CLIENT / BIJOUTERIE
+# ============================================================
+
+def _associer_client_bijouterie(
+    *,
+    client,
+    bijouterie,
+):
+    """
+    Associe un client à une bijouterie si nécessaire.
+
+    À appeler après vérification des permissions
+    et confirmation de l'identité du client.
+    """
+
+    if (
+        client is None
+        or client.pk is None
+        or bijouterie is None
+        or bijouterie.pk is None
+    ):
+
+        raise ValidationError({
+            "client": "Client ou bijouterie invalide."
+        })
+
+    association, _ = ClientBijouterie.objects.get_or_create(
+        client=client,
+        bijouterie=bijouterie,
+    )
+
+    return association
+
 
 def _verifier_association_client(
     *,
@@ -366,6 +575,7 @@ def _verifier_association_client(
                 "Vérifiez son identité avant l'association."
             )
         })
+
 
 
 # ============================================================
@@ -666,14 +876,14 @@ def _preparer_bijoux(
 # ============================================================
 # CRÉATION D'UNE RÉPARATION
 # ============================================================
-
 @transaction.atomic
 def creer_reparation(
     *,
     bijouterie_id,
-    client_id,
     vendeur_id,
     bijoux_data,
+    client_id=None,
+    client_data=None,
     type_prestation=Reparation.TypePrestation.REPARATION,
     date_prevue=None,
     user=None,
@@ -712,9 +922,9 @@ def creer_reparation(
     # --------------------------------------------------------
     # 3. Client
     # --------------------------------------------------------
-
     try:
         client = Client.objects.get(pk=client_id)
+
     except Client.DoesNotExist:
         raise ValidationError({
             "client_id": "Client introuvable."
@@ -780,6 +990,26 @@ def creer_reparation(
                     "au nom d'un autre vendeur."
                 )
             })
+
+
+    # ============================================================
+    # RÉCUPÉRATION OU CRÉATION DU CLIENT
+    # ============================================================
+
+    client = _recuperer_ou_creer_client(
+        client_id=client_id,
+        client_data=client_data,
+    )
+
+    # ============================================================
+    # ASSOCIATION CLIENT / BIJOUTERIE
+    # ============================================================
+
+    _associer_client_bijouterie(
+        client=client,
+        bijouterie=bijouterie,
+    )
+
 
     # --------------------------------------------------------
     # 5. Préparer les bijoux

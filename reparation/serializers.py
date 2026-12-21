@@ -260,9 +260,51 @@ class ReparationDetailSerializer(ReparationListSerializer):
         read_only_fields = fields
 
 
+class ReparationClientCreateSerializer(serializers.Serializer):
+
+    prenom = serializers.CharField(
+        allow_blank=False,
+        trim_whitespace=True,
+    )
+
+    nom = serializers.CharField(
+        allow_blank=False,
+        trim_whitespace=True,
+    )
+
+    telephone = serializers.CharField(
+        allow_blank=False,
+        trim_whitespace=True,
+    )
+
+
 # ============================================================
 # 6. CRÉATION D'UN DOSSIER DE RÉPARATION OU DE NETTOYAGE
 # ============================================================
+
+# ============================================================
+# CLIENT — CRÉATION POUR UNE PRESTATION
+# ============================================================
+
+class ReparationClientCreateSerializer(serializers.Serializer):
+
+    prenom = serializers.CharField(
+        max_length=100,
+        allow_blank=False,
+        trim_whitespace=True,
+    )
+
+    nom = serializers.CharField(
+        max_length=100,
+        allow_blank=False,
+        trim_whitespace=True,
+    )
+
+    telephone = serializers.CharField(
+        max_length=20,
+        allow_blank=False,
+        trim_whitespace=True,
+    )
 
 class ReparationCreateSerializer(serializers.Serializer):
 
@@ -276,6 +318,11 @@ class ReparationCreateSerializer(serializers.Serializer):
 
     client_id = serializers.IntegerField(
         min_value=1,
+        required=False,
+    )
+
+    client = ReparationClientCreateSerializer(
+        required=False,
     )
 
     vendeur_id = serializers.IntegerField(
@@ -298,6 +345,25 @@ class ReparationCreateSerializer(serializers.Serializer):
 
     def validate(self, attrs):
 
+        client_id = attrs.get("client_id")
+        client = attrs.get("client")
+
+        if client_id is None and client is None:
+            raise serializers.ValidationError({
+                "client": (
+                    "Veuillez sélectionner un client existant "
+                    "ou renseigner un nouveau client."
+                )
+            })
+
+        if client_id is not None and client is not None:
+            raise serializers.ValidationError({
+                "client": (
+                    "Veuillez fournir client_id ou client, "
+                    "mais pas les deux."
+                )
+            })
+    
         type_prestation = attrs["type_prestation"]
         bijoux = attrs["bijoux"]
 
@@ -464,49 +530,56 @@ class ReparationCreateSerializer(serializers.Serializer):
     # CRÉATION DU DOSSIER
     # ========================================================
 
-    def create(self, validated_data):
+    # ============================================================
+# CRÉATION DU DOSSIER
+# ============================================================
 
-        request = self.context.get("request")
+def create(self, validated_data):
 
-        if request is None:
+    request = self.context.get("request")
+
+    if request is None:
+
+        raise serializers.ValidationError(
+            "Le contexte de la requête est obligatoire."
+        )
+
+    try:
+
+        return creer_reparation(
+            type_prestation=validated_data[
+                "type_prestation"
+            ],
+            bijouterie_id=validated_data[
+                "bijouterie_id"
+            ],
+            client_id=validated_data.get(
+                "client_id"
+            ),
+            client_data=validated_data.get(
+                "client"
+            ),
+            vendeur_id=validated_data[
+                "vendeur_id"
+            ],
+            date_prevue=validated_data.get(
+                "date_prevue"
+            ),
+            bijoux_data=validated_data["bijoux"],
+            user=request.user,
+        )
+
+    except DjangoValidationError as exc:
+
+        if hasattr(exc, "message_dict"):
 
             raise serializers.ValidationError(
-                "Le contexte de la requête est obligatoire."
-            )
-
-        try:
-
-            return creer_reparation(
-                type_prestation=validated_data[
-                    "type_prestation"
-                ],
-                bijouterie_id=validated_data[
-                    "bijouterie_id"
-                ],
-                client_id=validated_data[
-                    "client_id"
-                ],
-                vendeur_id=validated_data[
-                    "vendeur_id"
-                ],
-                date_prevue=validated_data.get(
-                    "date_prevue"
-                ),
-                bijoux_data=validated_data["bijoux"],
-                user=request.user,
-            )
-
-        except DjangoValidationError as exc:
-
-            if hasattr(exc, "message_dict"):
-
-                raise serializers.ValidationError(
-                    exc.message_dict
-                ) from exc
-
-            raise serializers.ValidationError(
-                exc.messages
+                exc.message_dict
             ) from exc
+
+        raise serializers.ValidationError(
+            exc.messages
+        ) from exc
 
 
 # ============================================================
