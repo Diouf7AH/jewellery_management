@@ -11,7 +11,6 @@ from PIL import Image, ImageDraw, ImageFont
 # CONFIGURATION ÉTIQUETTE RIO GOLD
 # Imprimante : Phomemo M221
 # ============================================================
-
 DPI = 203
 
 LABEL_WIDTH_MM = 30
@@ -21,18 +20,20 @@ LABEL_HEIGHT_MM = 40
 COLUMN_WIDTH_MM = 15
 
 # Marges de sécurité.
-MARGIN_LEFT_MM = 1
-MARGIN_RIGHT_MM = 1
+MARGIN_LEFT_MM = 0.5
+MARGIN_RIGHT_MM = 0.5
 MARGIN_TOP_MM = 4
 MARGIN_BOTTOM_MM = 4
 
-GAP_MM = 1
-TEXT_GAP_MM = 0.5
+# Espacements.
+GAP_MM = 0.5
+TEXT_GAP_MM = 1
 
 # QR code.
-QR_MAX_SIZE_MM = 17
+QR_MAX_SIZE_MM = 14
 QR_OFFSET_X_MM = -2
 
+# Orientation.
 ROTATE_LABEL = False
 
 def mm_to_px(mm):
