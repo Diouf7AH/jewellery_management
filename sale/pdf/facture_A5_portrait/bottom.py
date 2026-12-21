@@ -8,8 +8,8 @@ from sale.services.pdf_amount_validation import validate_pdf_amount
 
 from .helpers import dec, discount_total
 from .qr_utils import make_invoice_qr_reader
-from .theme import (CONTENT_LEFT, DARK, GOLD, LINE, MARGIN_RIGHT, MUTED,
-                    QR_SIZE, WHITE, money_fcfa, safe)
+from .theme import (CONTENT_BOTTOM, CONTENT_LEFT, CONTENT_RIGHT, DARK, GOLD,
+                    LINE, MUTED, QR_SIZE, WHITE, safe)
 
 
 def draw_qr_verification(c, data) -> None:
@@ -206,7 +206,7 @@ def draw_totals(c, w, data):
     box_x = 81 * mm
     box_y = 48 * mm
 
-    box_w = w - box_x - MARGIN_RIGHT
+    box_w = CONTENT_RIGHT - box_x
 
     row_h = 8 * mm
 
@@ -498,179 +498,174 @@ def draw_totals(c, w, data):
 
         c.restoreState()
 
+
 def draw_conditions(c):
-    x = 7 * mm
+    """
+    Dessine les conditions de vente en respectant
+    la marge gauche de la facture.
+    """
+
+    x = CONTENT_LEFT
     y = 32 * mm
 
-    # ========================================================
-    # TITRE
-    # ========================================================
+    c.saveState()
 
-    c.setFillColor(GOLD)
-    c.setFont(
-        "Helvetica-Bold",
-        8,
-    )
+    try:
+        # TITRE
+        c.setFillColor(GOLD)
+        c.setFont("Helvetica-Bold", 8)
 
-    c.drawString(
-        x,
-        y,
-        "CONDITIONS DE VENTE",
-    )
+        c.drawString(
+            x,
+            y,
+            "CONDITIONS DE VENTE",
+        )
 
-    # ========================================================
-    # CONDITIONS
-    # ========================================================
+        # CONDITIONS
+        c.setFillColor(DARK)
+        c.setFont("Helvetica", 6.8)
 
-    c.setFillColor(DARK)
-    c.setFont(
-        "Helvetica",
-        6.8,
-    )
+        conditions = [
+            "• Articles ni repris ni échangés, sauf défaut constaté.",
+            "• Garantie commerciale : 72 h contre les défauts de fabrication.",
+            "• Hors usure normale, choc, casse et mauvaise utilisation.",
+            "• Vérifiez vos articles avant de partir.",
+        ]
 
-    c.drawString(
-        x + 3 * mm,
-        y - 6 * mm,
-        "• Articles ni repris ni échangés, sauf défaut constaté.",
-    )
+        for index, condition in enumerate(conditions):
 
-    c.drawString(
-        x + 3 * mm,
-        y - 10 * mm,
-        "• Garantie commerciale : 72 h contre les défauts de fabrication.",
-    )
+            c.drawString(
+                x + 3 * mm,
+                y - (6 + index * 4) * mm,
+                condition,
+            )
 
-    c.drawString(
-        x + 3 * mm,
-        y - 14 * mm,
-        "• Hors usure normale, choc, casse et mauvaise utilisation.",
-    )
-
-    c.drawString(
-        x + 3 * mm,
-        y - 18 * mm,
-        "• Vérifiez vos articles avant de partir.",
-    )
+    finally:
+        c.restoreState()
     
-    
-def draw_signature_box(
-    c,
-    w,
-):
+
+def draw_signature_box(c, w):
+    """
+    Dessine le cadre de signature et cachet
+    aligné sur la marge droite.
+    """
+
     box_w = 48 * mm
     box_h = 18 * mm
 
-    x = (
-        w
-        - box_w
-        - 7 * mm
-    )
-
+    x = CONTENT_RIGHT - box_w
     y = 19 * mm
 
-    c.setFillColor(
-        DARK
+    c.saveState()
+
+    try:
+        # TITRE
+        c.setFillColor(DARK)
+        c.setFont("Helvetica-Bold", 7.3)
+
+        c.drawCentredString(
+            x + box_w / 2,
+            y + box_h + 4 * mm,
+            "Signature & Cachet",
+        )
+
+        # CADRE
+        c.setStrokeColor(LINE)
+        c.setLineWidth(0.6)
+
+        c.roundRect(
+            x,
+            y,
+            box_w,
+            box_h,
+            2 * mm,
+            stroke=1,
+            fill=0,
+        )
+
+        # NOM DE LA BIJOUTERIE
+        c.setFillColor(MUTED)
+        c.setFont("Helvetica-Bold", 11)
+
+        c.drawCentredString(
+            x + box_w / 2,
+            y + 9 * mm,
+            "RIO-GOLD",
+        )
+
+        c.setFont("Helvetica", 5.3)
+
+        c.drawCentredString(
+            x + box_w / 2,
+            y + 5 * mm,
+            "BIJOUTERIE",
+        )
+
+    finally:
+        c.restoreState()
+
+def draw_footer(c, w):
+    """
+    Dessine un pied de page centré avec
+    des marges gauche et droite identiques.
+    """
+
+    slogan = "L'éclat de vos plus beaux moments"
+
+    font_name = "Helvetica-BoldOblique"
+    font_size = 7.2
+
+    center_x = (CONTENT_LEFT + CONTENT_RIGHT) / 2
+
+    y = CONTENT_BOTTOM + 1 * mm
+
+    slogan_width = stringWidth(
+        slogan,
+        font_name,
+        font_size,
     )
 
-    c.setFont(
-        "Helvetica-Bold",
-        7.3,
-    )
+    gap = 3 * mm
 
-    c.drawCentredString(
-        x + box_w / 2,
-        y + box_h + 4 * mm,
-        "Signature & Cachet",
-    )
+    left_end = center_x - slogan_width / 2 - gap
+    right_start = center_x + slogan_width / 2 + gap
 
-    c.setStrokeColor(
-        LINE
-    )
+    c.saveState()
 
-    c.setLineWidth(
-        0.6
-    )
+    try:
+        c.setStrokeColor(GOLD)
+        c.setLineWidth(0.6)
 
-    c.roundRect(
-        x,
-        y,
-        box_w,
-        box_h,
-        2 * mm,
-        stroke=1,
-        fill=0,
-    )
+        # LIGNE GAUCHE
+        if left_end > CONTENT_LEFT:
+            c.line(
+                CONTENT_LEFT,
+                y + 1 * mm,
+                left_end,
+                y + 1 * mm,
+            )
 
-    c.setFillColor(
-        MUTED
-    )
+        # LIGNE DROITE
+        if right_start < CONTENT_RIGHT:
+            c.line(
+                right_start,
+                y + 1 * mm,
+                CONTENT_RIGHT,
+                y + 1 * mm,
+            )
 
-    c.setFont(
-        "Helvetica-Bold",
-        11,
-    )
+        # SLOGAN
+        c.setFillColor(GOLD)
+        c.setFont(font_name, font_size)
 
-    c.drawCentredString(
-        x + box_w / 2,
-        y + 9 * mm,
-        "RIO-GOLD",
-    )
+        c.drawCentredString(
+            center_x,
+            y,
+            slogan,
+        )
 
-    c.setFont(
-        "Helvetica",
-        5.3,
-    )
-
-    c.drawCentredString(
-        x + box_w / 2,
-        y + 5 * mm,
-        "BIJOUTERIE",
-    )
-
-
-def draw_footer(
-    c,
-    w,
-):
-    y = 7 * mm
-
-    c.setStrokeColor(
-        GOLD
-    )
-
-    c.setLineWidth(
-        0.6
-    )
-
-    c.line(
-        7 * mm,
-        y,
-        48 * mm,
-        y,
-    )
-
-    c.line(
-        w - 48 * mm,
-        y,
-        w - 7 * mm,
-        y,
-    )
-
-    c.setFillColor(
-        GOLD
-    )
-
-    c.setFont(
-        "Helvetica-BoldOblique",
-        7.2,
-    )
-
-    c.drawCentredString(
-        w / 2,
-        y - 1 * mm,
-        "L'éclat de vos plus beaux moments",
-    )
-
+    finally:
+        c.restoreState()
 
 def draw_invoice_bottom(
     c,
