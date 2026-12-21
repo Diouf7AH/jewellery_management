@@ -201,9 +201,6 @@ urlpatterns = [
     # PROFILS PERSONNELS
     # ============================================================
 
-    path("profiles/<int:user_id>",userauths_views.ProfileDetailAdminView.as_view(),name="profile-detail-admin",),
-
-    
     # STORE
     
     #Bijouterie
