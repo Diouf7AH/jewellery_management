@@ -77,9 +77,9 @@ TABLE_ROW_DETAIL_HEIGHT = 9 * mm
 
 QR_SIZE = 25 * mm
 
-LOGO_WIDTH = 29 * mm
+LOGO_WIDTH = 35 * mm
 
-LOGO_HEIGHT = 27 * mm
+LOGO_HEIGHT = 30 * mm
 
 RECAP_TITLE_OFFSET = 43 * mm
 
