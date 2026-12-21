@@ -17,24 +17,27 @@ DPI = 203
 LABEL_WIDTH_MM = 40
 LABEL_HEIGHT_MM = 30
 
-# Marges de sécurité symétriques.
+# Marges de sécurité.
 MARGIN_LEFT_MM = 6
 MARGIN_RIGHT_MM = 2
 MARGIN_TOP_MM = 4
 MARGIN_BOTTOM_MM = 4
 
-# Espacement horizontal.
+# Espacements.
 GAP_MM = 1
-
-# Espacement vertical des informations.
 TEXT_GAP_MM = 0.5
 
-# Taille maximale du QR code.
+# QR code.
 QR_MAX_SIZE_MM = 14
+QR_OFFSET_X_MM = 3
 
 # Orientation.
 ROTATE_LABEL = False
 
+QR_MAX_SIZE_MM = 14
+
+# Correction horizontale du bloc QR.
+QR_OFFSET_X_MM = 3
 
 def mm_to_px(mm):
     return round(mm * DPI / 25.4)
@@ -782,11 +785,12 @@ def build_etiquette_produit_png(
     # 10. CENTRAGE DU QR CODE ET DE SA RÉFÉRENCE
     # ========================================================
 
+    # Ajustement de la police de la référence.
     font_code, code_bbox = _fit_font(
         draw=draw,
         text=code_etiquette,
         font=font_code,
-        max_width=left_width,
+        max_width=qr_size,
         max_height=code_height,
     )
 
@@ -794,21 +798,38 @@ def build_etiquette_produit_png(
         code_bbox[3] - code_bbox[1]
     )
 
+    # Hauteur totale du QR code et de sa référence.
     block_height = (
         qr_size
         + code_gap
         + actual_code_height
     )
 
-    # Centrage horizontal.
+    # ========================================================
+    # CENTRAGE HORIZONTAL
+    # ========================================================
 
-    qr_x = (
+    qr_offset_x = mm_to_px(
+        QR_OFFSET_X_MM
+    )
+
+    qr_centered_x = (
         left_x1
         + (left_width - qr_size) // 2
     )
 
-    # Centrage vertical du QR code
-    # et de la référence.
+    # Décalage vers la droite sans dépasser la colonne.
+    qr_x = max(
+        left_x1,
+        min(
+            qr_centered_x + qr_offset_x,
+            left_x2 - qr_size,
+        ),
+    )
+
+    # ========================================================
+    # CENTRAGE VERTICAL
+    # ========================================================
 
     qr_y = (
         top
@@ -818,7 +839,9 @@ def build_etiquette_produit_png(
         ) // 2
     )
 
-    # Vérification des limites.
+    # ========================================================
+    # VÉRIFICATION DES LIMITES
+    # ========================================================
 
     if (
         qr_x < left_x1
@@ -832,6 +855,10 @@ def build_etiquette_produit_png(
             "la zone d'impression."
         )
 
+    # ========================================================
+    # INSERTION DU QR CODE
+    # ========================================================
+
     img.paste(
         qr_img,
         (qr_x, qr_y),
@@ -843,13 +870,9 @@ def build_etiquette_produit_png(
 
     _center_text(
         draw=draw,
-        x1=left_x1,
-        x2=left_x2,
-        y=(
-            qr_y
-            + qr_size
-            + code_gap
-        ),
+        x1=qr_x,
+        x2=qr_x + qr_size,
+        y=qr_y + qr_size + code_gap,
         text=code_etiquette,
         font=font_code,
         max_height=code_height,
