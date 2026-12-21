@@ -11,33 +11,34 @@ from PIL import Image, ImageDraw, ImageFont
 # CONFIGURATION ÉTIQUETTE RIO GOLD
 # Imprimante : Phomemo M221
 # ============================================================
+# ============================================================
+# CONFIGURATION ÉTIQUETTE RIO GOLD
+# Imprimante : Phomemo M221
+# ============================================================
 
 DPI = 203
 
-LABEL_WIDTH_MM = 40
-LABEL_HEIGHT_MM = 30
+LABEL_WIDTH_MM = 30
+LABEL_HEIGHT_MM = 40
 
 # Marges de sécurité.
-MARGIN_LEFT_MM = 6
-MARGIN_RIGHT_MM = 2
+MARGIN_LEFT_MM = 1
+MARGIN_RIGHT_MM = 1
 MARGIN_TOP_MM = 4
 MARGIN_BOTTOM_MM = 4
 
-# Espacements.
+# Espacement horizontal.
 GAP_MM = 1
+
+# Espacement vertical.
 TEXT_GAP_MM = 0.5
 
 # QR code.
-QR_MAX_SIZE_MM = 14
-QR_OFFSET_X_MM = 3
+QR_MAX_SIZE_MM = 13
+QR_OFFSET_X_MM = 0
 
 # Orientation.
 ROTATE_LABEL = False
-
-QR_MAX_SIZE_MM = 14
-
-# Correction horizontale du bloc QR.
-QR_OFFSET_X_MM = 3
 
 def mm_to_px(mm):
     return round(mm * DPI / 25.4)
