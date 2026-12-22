@@ -32,6 +32,8 @@ from backend.permissions import (CanManageBijouteries, CanManageReferentiel,
 from backend.renderers import UserRenderer
 from backend.roles import ROLE_ADMIN, ROLE_MANAGER, ROLE_VENDOR, get_role_name
 from purchase.models import ProduitLine
+from purchase.services.qr_code_service import (InvalidQRCodeError,
+                                               decode_qr_content)
 from store.models import (Bijouterie, Categorie, Gallery, Marque, MarquePurete,
                           MarquePuretePrixHistory, Modele, Produit, Purete,
                           PureteProtectedError)
@@ -1907,72 +1909,120 @@ class ProduitRecherchePagination(PageNumberPagination):
     page_size_query_param = "page_size"
     max_page_size = 100
 
-
 class ProduitRechercheQRView(APIView):
+    """
+    Recherche un produit à partir du QR code
+    d'une ligne d'achat ProduitLine.
 
-    permission_classes = [IsStaffAuthenticated]
+    Format QR : PL:<ID_BASE36>.
+
+    Cette API est uniquement consultative.
+    Aucun stock n'est modifié.
+    """
+
+    permission_classes = [
+        IsStaffAuthenticated,
+    ]
 
     @swagger_auto_schema(
         operation_id="rechercherProduitParQR",
-        operation_summary="Rechercher un produit par QR code",
+
+        operation_summary=(
+            "Rechercher un produit par QR code"
+        ),
+
         operation_description=(
             "Recherche automatiquement une ProduitLine "
             "à partir du QR code scanné.\n\n"
-            "Format attendu : PL:<UUID>\n\n"
+            "Format attendu : PL:<ID_BASE36>.\n\n"
+            "Exemples :\n"
+            "- PL:1 correspond à l'identifiant 1.\n"
+            "- PL:2S correspond à l'identifiant 100.\n"
+            "- PL:RS correspond à l'identifiant 1000.\n\n"
+            "Le décodage Base36 est effectué par "
+            "le service QR centralisé.\n\n"
             "Retourne les informations du produit "
-            "et de sa ligne d'achat."
+            "et de sa ligne d'achat.\n\n"
+            "Aucune modification du stock."
         ),
+
         manual_parameters=[
             openapi.Parameter(
                 name="qr_code",
                 in_=openapi.IN_QUERY,
                 description=(
-                    "Contenu du QR code de la ProduitLine. "
-                    "Exemple : PL:550e8400-e29b-41d4-a716-446655440000"
+                    "Contenu du QR code de la ProduitLine "
+                    "au format Base36. Exemple : PL:1."
                 ),
                 type=openapi.TYPE_STRING,
                 required=True,
             ),
         ],
+
         responses={
             200: openapi.Response(
-                description="Produit retrouvé avec succès.",
+                description=(
+                    "Produit retrouvé avec succès."
+                ),
             ),
+
             400: openapi.Response(
-                description="Format ou UUID du QR code invalide.",
+                description=(
+                    "Format du QR code Base36 invalide."
+                ),
             ),
+
             401: openapi.Response(
-                description="Authentification requise.",
+                description=(
+                    "Authentification requise."
+                ),
             ),
+
+            403: openapi.Response(
+                description=(
+                    "Accès non autorisé."
+                ),
+            ),
+
             404: openapi.Response(
-                description="ProduitLine introuvable.",
+                description=(
+                    "ProduitLine introuvable."
+                ),
             ),
         },
+
         tags=["Achats / Recherche produits"],
     )
     def get(self, request):
+
+        # =================================================
+        # 1. RÉCUPÉRATION DU QR CODE
+        # =================================================
 
         qr_code = request.query_params.get(
             "qr_code", ""
         ).strip()
 
-        if not qr_code.startswith("PL:"):
+        # =================================================
+        # 2. DÉCODAGE CENTRALISÉ BASE36
+        # =================================================
+
+        try:
+            produit_line_id = decode_qr_content(
+                qr_code
+            )
+
+        except InvalidQRCodeError as exc:
             return Response(
                 {
-                    "message": "Format de QR code invalide."
+                    "message": str(exc),
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        try:
-            ligne_uuid = uuid.UUID(qr_code[3:])
-        except (ValueError, AttributeError):
-            return Response(
-                {
-                    "message": "UUID du QR code invalide."
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        # =================================================
+        # 3. RECHERCHE DE LA LIGNE D'ACHAT
+        # =================================================
 
         ligne = get_object_or_404(
             ProduitLine.objects.select_related(
@@ -1980,41 +2030,64 @@ class ProduitRechercheQRView(APIView):
                 "lot",
                 "lot__achat",
             ),
-            uuid=ligne_uuid,
+            pk=produit_line_id,
         )
+
+        # =================================================
+        # 4. RÉCUPÉRATION DU PRODUIT
+        # =================================================
 
         produit = ligne.produit
 
+        # =================================================
+        # 5. RÉPONSE ANGULAR
+        # =================================================
+
         return Response(
             {
-                "message": "Produit retrouvé avec succès.",
+                "message": (
+                    "Produit retrouvé avec succès."
+                ),
+
                 "produit": {
                     "id": produit.id,
+
                     "uuid": str(produit.uuid),
+
                     "sku": produit.sku,
+
                     "nom": produit.nom,
+
                     "poids": str(produit.poids),
+
                     "taille": (
                         str(produit.taille)
                         if produit.taille is not None
                         else None
                     ),
                 },
+
                 "ligne_achat": {
                     "id": ligne.id,
+
                     "uuid": str(ligne.uuid),
+
                     "etat": ligne.etat,
+
                     "quantite_achetee": ligne.quantite,
+
                     "poids_unitaire_achat": str(
                         ligne.poids_unitaire_achat
                     ),
+
                     "lot_id": ligne.lot_id,
+
                     "achat_id": ligne.lot.achat_id,
                 },
             },
+
             status=status.HTTP_200_OK,
         )
-
 
 class ProduitRechercheView(APIView):
     """
