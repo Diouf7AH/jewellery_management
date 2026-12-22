@@ -702,7 +702,7 @@ def build_etiquette_produit_png(
     available_width = content_width - gap
 
     # Répartition équilibrée des deux colonnes.
-    left_width = available_width // 2
+    left_width = mm_to_px(19)
 
     # Colonne gauche : QR code et référence.
     left_x1 = margin_left
@@ -730,7 +730,7 @@ def build_etiquette_produit_png(
     qr = qrcode.QRCode(
         version=None,
         error_correction=(
-            qrcode.constants.ERROR_CORRECT_M
+            qrcode.constants.ERROR_CORRECT_L
         ),
         box_size=1,
         border=4,
