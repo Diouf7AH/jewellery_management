@@ -15,6 +15,7 @@ from purchase.services.qr_code_service import build_qr_content
 # CONFIGURATION ÉTIQUETTE RIO-GOLD
 # Imprimante : Phomemo M221
 # ============================================================
+
 DPI = 203
 
 LABEL_WIDTH_MM = 30
@@ -32,17 +33,20 @@ MARGIN_BOTTOM_MM = 2
 FOLD_MARGIN_MM = 0.5
 
 # Espacement des informations.
-TEXT_GAP_MM = 0.8
+TEXT_GAP_MM = 0.5
 
 # Configuration QR Code.
-QR_MAX_SIZE_MM = 14
+QR_MAX_SIZE_MM = 14.6
 QR_MIN_BOX_SIZE = 3
 QR_BORDER = 4
 QR_OFFSET_X_MM = 0
 
+# Marges spécifiques au QR Code.
+QR_SIDE_MARGIN_MM = 0.2
+
 # Référence commerciale.
-CODE_HEIGHT_MM = 2.5
-CODE_GAP_MM = 1
+CODE_HEIGHT_MM = 2
+CODE_GAP_MM = 0.5
 
 # Orientation.
 ROTATE_LABEL = False
@@ -685,17 +689,17 @@ def build_etiquette_produit_png(
     # 3. POLICES EN GRAS
     # ========================================================
 
-    font_title = _load_font(20)
+    font_title = _load_font(12)
 
-    font_label = _load_font(16)
+    font_label = _load_font(10)
 
-    font_purete = _load_font(26)
+    font_purete = _load_font(16)
 
-    font_marque = _load_font(22)
+    font_marque = _load_font(13)
 
-    font_poids = _load_font(26)
+    font_poids = _load_font(16)
 
-    font_code = _load_font(15)
+    font_code = _load_font(10)
 
     # ========================================================
     # 4. RÉFÉRENCE COMMERCIALE
@@ -854,9 +858,26 @@ def build_etiquette_produit_png(
     # 10. GÉNÉRATION DU QR CODE
     # ========================================================
 
+    qr_side_margin = mm_to_px(
+        QR_SIDE_MARGIN_MM
+    )
+
+    # Le QR utilise presque toute la face gauche.
+    # Sa bordure blanche assure la protection supplémentaire.
+
+    qr_left_x1 = qr_side_margin
+
+    qr_left_x2 = (
+        fold_x - qr_side_margin
+    )
+
+    qr_available_width = (
+        qr_left_x2 - qr_left_x1
+    )
+
     max_qr_size = min(
         mm_to_px(QR_MAX_SIZE_MM),
-        left_width,
+        qr_available_width,
         content_height
         - actual_code_height
         - code_gap,
@@ -885,15 +906,15 @@ def build_etiquette_produit_png(
     )
 
     qr_centered_x = (
-        left_x1
-        + (left_width - qr_size) // 2
+        qr_left_x1
+        + (qr_available_width - qr_size) // 2
     )
 
     qr_x = max(
-        left_x1,
+        qr_left_x1,
         min(
             qr_centered_x + qr_offset_x,
-            left_x2 - qr_size,
+            qr_left_x2 - qr_size,
         ),
     )
 
@@ -911,9 +932,9 @@ def build_etiquette_produit_png(
     # ========================================================
 
     if (
-        qr_x < left_x1
+        qr_x < qr_left_x1
         or qr_y < top
-        or qr_x + qr_size > left_x2
+        or qr_x + qr_size > qr_left_x2
         or qr_y + block_height > bottom
     ):
 

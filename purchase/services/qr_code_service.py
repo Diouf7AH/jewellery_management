@@ -7,55 +7,66 @@ import re
 from purchase.models import ProduitLine
 
 # ============================================================
-# CONSTANTES
+# 1. CONFIGURATION DU QR CODE
 # ============================================================
 
 QR_PREFIX = "PL:"
 
+BASE36_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+BASE36_BASE = 36
+
+# Valeur maximale d'un BigAutoField signé.
 MAX_PRODUIT_LINE_ID = 9_223_372_036_854_775_807
 
+# Un BigAutoField nécessite au maximum 13 caractères Base36.
+MAX_BASE36_LENGTH = 13
+
+# Préfixe PL: + identifiant Base36 en majuscules.
+# Aucun zéro initial n'est autorisé.
 QR_PATTERN = re.compile(
-    r"PL:([1-9][0-9]{0,18})"
+    r"PL:([1-9A-Z][0-9A-Z]{0,12})"
 )
 
+BASE36_PATTERN = re.compile(
+    r"[1-9A-Z][0-9A-Z]{0,12}"
+)
 
 # ============================================================
-# 1. EXCEPTIONS
+# 2. EXCEPTIONS MÉTIER
 # ============================================================
 
 class QRCodeError(ValueError):
     """
-    Erreur générale liée aux QR Codes Rio-Gold.
+    Exception générale liée aux QR codes ProduitLine.
     """
-    pass
 
+    pass
 
 class InvalidQRCodeError(QRCodeError):
     """
-    Format QR Code invalide.
+    QR code ou identifiant invalide.
     """
-    pass
 
+    pass
 
 class ProduitLineNotFoundError(QRCodeError):
     """
-    ProduitLine associée au QR Code introuvable.
+    Aucune ProduitLine ne correspond au QR code.
     """
+
     pass
 
-
 # ============================================================
-# 2. VALIDATION DE L'IDENTIFIANT PRODUITLINE
+# 3. VALIDATION DE L'IDENTIFIANT NUMÉRIQUE
 # ============================================================
 
-def validate_produit_line_id(produit_line_id: int) -> int:
+def validate_produit_line_id(
+    produit_line_id: int,
+) -> int:
     """
-    Vérifie que l'identifiant ProduitLine est valide.
-
-    L'identifiant doit être :
-    - un entier ;
-    - strictement positif ;
-    - compatible avec BigAutoField.
+    Vérifie que l'identifiant correspond à un entier
+    strictement positif compatible avec BigAutoField.
     """
 
     if (
@@ -73,25 +84,146 @@ def validate_produit_line_id(produit_line_id: int) -> int:
 
     return produit_line_id
 
-
 # ============================================================
-# 3. GÉNÉRATION DU CONTENU QR CODE
+# 4. ENCODAGE BASE36
 # ============================================================
 
-def build_qr_content(produit_line: ProduitLine) -> str:
+def encode_base36(value: int) -> str:
     """
-    Génère le contenu QR Code d'une ProduitLine.
-
-    Format officiel Rio-Gold :
-        PL:<produit_line_id>
+    Convertit un identifiant numérique en Base36.
 
     Exemples :
-        PL:1
-        PL:1254
-        PL:1000000
+        1          -> 1
+        35         -> Z
+        36         -> 10
+        100        -> 2S
+        1000       -> RS
+        1000000    -> LFLS
+        1000000000 -> GJDGXS
 
-    Toutes les unités d'une même ProduitLine
-    possèdent le même QR Code.
+    La conversion est entièrement réversible.
+
+    Aucune modification de la base de données.
+    """
+
+    value = validate_produit_line_id(value)
+
+    caracteres = []
+
+    while value > 0:
+
+        value, reste = divmod(
+            value,
+            BASE36_BASE,
+        )
+
+        caracteres.append(
+            BASE36_ALPHABET[reste]
+        )
+
+    return "".join(reversed(caracteres))
+
+# ============================================================
+# 5. DÉCODAGE BASE36
+# ============================================================
+
+def decode_base36(value: str) -> int:
+    """
+    Convertit une chaîne Base36 en identifiant numérique.
+
+    Exemples :
+        1      -> 1
+        Z      -> 35
+        10     -> 36
+        2S     -> 100
+        RS     -> 1000
+        LFLS   -> 1000000
+        GJDGXS -> 1000000000
+
+    Seules les lettres majuscules et les chiffres
+    sont autorisés.
+    """
+
+    if not isinstance(value, str):
+        raise InvalidQRCodeError(
+            "La valeur Base36 doit être une chaîne."
+        )
+
+    if not BASE36_PATTERN.fullmatch(value):
+        raise InvalidQRCodeError(
+            "Identifiant Base36 invalide."
+        )
+
+    try:
+
+        produit_line_id = int(
+            value,
+            BASE36_BASE,
+        )
+
+    except ValueError as exc:
+
+        raise InvalidQRCodeError(
+            "Impossible de décoder l'identifiant Base36."
+        ) from exc
+
+    return validate_produit_line_id(
+        produit_line_id
+    )
+
+# ============================================================
+# 6. CONSTRUCTION DU QR DEPUIS UN IDENTIFIANT
+# ============================================================
+
+def build_qr_content_from_id(
+    produit_line_id: int,
+) -> str:
+    """
+    Construit le contenu du QR code à partir
+    d'un identifiant numérique ProduitLine.
+
+    Exemple :
+        1000000 -> PL:LFLS
+
+    Cette fonction ne réalise aucune recherche
+    dans la base de données.
+    """
+
+    identifiant_base36 = encode_base36(
+        produit_line_id
+    )
+
+    return f"{QR_PREFIX}{identifiant_base36}"
+
+# ============================================================
+# 7. CONSTRUCTION DU QR DEPUIS UNE PRODUITLINE
+# ============================================================
+
+def build_qr_content(
+    produit_line: ProduitLine,
+) -> str:
+    """
+    Génère le contenu officiel du QR code ProduitLine.
+
+    FORMAT OFFICIEL
+    ---------------
+
+        PL:<ID_BASE36>
+
+    Exemple :
+        ProduitLine.pk = 1000000
+        QR = PL:LFLS
+
+    RÈGLES MÉTIER
+    -------------
+
+    - Un QR code par ProduitLine.
+    - Toutes les unités d'une même ProduitLine
+      possèdent le même QR code.
+    - L'identifiant numérique reste inchangé.
+    - L'UUID reste conservé.
+    - Aucun changement de stock.
+    - Aucune modification de la base de données.
     """
 
     if not isinstance(produit_line, ProduitLine):
@@ -104,100 +236,135 @@ def build_qr_content(produit_line: ProduitLine) -> str:
         or produit_line._state.adding
     ):
         raise InvalidQRCodeError(
-            "La ProduitLine doit être enregistrée."
+            "La ProduitLine doit être enregistrée "
+            "avant la génération du QR code."
         )
 
-    produit_line_id = validate_produit_line_id(
+    return build_qr_content_from_id(
         produit_line.pk
     )
 
-    return f"{QR_PREFIX}{produit_line_id}"
-
-
 # ============================================================
-# 4. DÉCODAGE DU CONTENU QR CODE
+# 8. DÉCODAGE DU QR CODE
 # ============================================================
 
-def decode_qr_content(qr_content: str) -> int:
+def decode_qr_content(
+    qr_content: str,
+) -> int:
     """
-    Décode un QR Code Rio-Gold.
+    Décode un QR code ProduitLine.
 
-    Retourne uniquement l'identifiant ProduitLine.
+    FORMAT ATTENDU
+    --------------
+
+        PL:<ID_BASE36>
 
     Exemples :
-        PL:1254 -> 1254
-        PL:5000 -> 5000
+        PL:1      -> 1
+        PL:2S     -> 100
+        PL:RS     -> 1000
+        PL:LFLS   -> 1000000
+        PL:GJDGXS -> 1000000000
 
-    Aucun accès à la base de données.
-    Aucun mouvement de stock.
+    RETOUR
+    ------
+
+    Identifiant numérique ProduitLine de type int.
+
+    Cette fonction ne réalise aucune recherche
+    dans la base de données.
     """
 
     if not isinstance(qr_content, str):
         raise InvalidQRCodeError(
-            "Le QR Code doit être une chaîne de caractères."
+            "Le QR code doit être une chaîne."
         )
 
     qr_content = qr_content.strip()
 
     if not qr_content:
         raise InvalidQRCodeError(
-            "Le QR Code est vide."
+            "Le QR code est vide."
         )
 
-    match = QR_PATTERN.fullmatch(qr_content)
+    match = QR_PATTERN.fullmatch(
+        qr_content
+    )
 
     if match is None:
         raise InvalidQRCodeError(
-            "Format QR Code invalide. "
-            "Format attendu : PL:<identifiant>."
+            "Format QR code invalide. "
+            "Format attendu : PL:<ID_BASE36>."
         )
 
-    produit_line_id = int(match.group(1))
+    identifiant_base36 = match.group(1)
 
-    return validate_produit_line_id(
-        produit_line_id
+    return decode_base36(
+        identifiant_base36
     )
 
-
 # ============================================================
-# 5. VÉRIFICATION DU FORMAT QR CODE
+# 9. VALIDATION DU FORMAT QR
 # ============================================================
 
-def is_valid_qr_content(qr_content: str) -> bool:
+def is_valid_qr_content(
+    qr_content: str,
+) -> bool:
     """
-    Vérifie uniquement la validité du format QR Code.
+    Vérifie si le contenu d'un QR code est valide.
 
     Ne vérifie pas l'existence de ProduitLine
     dans la base de données.
+
+    Retourne :
+        True  : format valide.
+        False : format invalide.
     """
 
     try:
+
         decode_qr_content(qr_content)
 
     except InvalidQRCodeError:
+
         return False
 
     return True
 
-
 # ============================================================
-# 6. RÉCUPÉRATION DE PRODUITLINE
+# 10. RÉCUPÉRATION DE LA PRODUITLINE
 # ============================================================
 
 def get_produit_line_from_qr(
     qr_content: str,
 ) -> ProduitLine:
     """
-    Retrouve une ProduitLine à partir de son QR Code.
+    Récupère une ProduitLine à partir de son QR code.
 
-    Charge également les principales informations
-    du produit et du lot.
+    PROCESSUS
+    ---------
 
-    Attention :
-        Cette fonction identifie uniquement ProduitLine.
+    1. Validation du QR code.
+    2. Décodage Base36.
+    3. Récupération de l'identifiant numérique.
+    4. Recherche de ProduitLine par clé primaire.
 
-        Les permissions, la bijouterie et la disponibilité
-        du stock doivent être vérifiées par le module appelant.
+    IMPORTANT
+    ---------
+
+    Cette fonction ne contrôle pas les autorisations
+    de l'utilisateur connecté.
+
+    Les services métier appelants doivent appliquer
+    les contrôles suivants :
+
+    - Administrateur.
+    - Manager et bijouteries affectées.
+    - Vendeur et bijouterie.
+    - Affectation VendorStock.
+    - Disponibilité du stock.
+
+    Aucun stock n'est modifié.
     """
 
     produit_line_id = decode_qr_content(
@@ -210,6 +377,7 @@ def get_produit_line_from_qr(
             ProduitLine.objects
             .select_related(
                 "lot",
+                "lot__achat",
                 "produit",
                 "produit__categorie",
                 "produit__modele",
@@ -223,8 +391,5 @@ def get_produit_line_from_qr(
 
         raise ProduitLineNotFoundError(
             "Aucune ProduitLine ne correspond "
-            "à ce QR Code."
+            "à ce QR code."
         ) from exc
-        
-        
-
