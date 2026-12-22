@@ -1,85 +1,134 @@
-# services/qr_scan_service.py
+# vendor/services/qr_scan_service.py
 
 from __future__ import annotations
 
-from uuid import UUID
-
-from rest_framework.exceptions import PermissionDenied, ValidationError
-
-from backend.roles import ROLE_ADMIN, ROLE_MANAGER, ROLE_VENDOR, get_role_name
+from backend.roles import get_role_name
 from purchase.models import ProduitLine
+from purchase.services.qr_code_service import decode_qr_content
 from sale.services.sale_context_service import \
     resolve_vendor_and_bijouterie_for_sale
-from staff.models import Manager
 from stock.models import VendorStock
-from vendor.models import Vendor
-from vendor.services.qr_utils import decode_etiquette_qr
 
 # ============================================================
 # 1. DÉCODER LE QR CODE
 # ============================================================
 
-def decode_etiquette_qr(qr_content: str) -> UUID:
+def decode_etiquette_qr(
+    qr_content: str,
+) -> int:
     """
+    Décode le QR Code d'une étiquette RIO-GOLD.
+
     Format attendu :
-        PL:<uuid ProduitLine>
+        PL:<id ProduitLine>
+
+    Exemples :
+        PL:1254       -> 1254
+        PL:1000000000 -> 1000000000
+
+    La validation est entièrement centralisée dans :
+
+        purchase/services/qr_code_service.py
+
+    Retourne :
+        L'identifiant entier de ProduitLine.
+
+    Ne réalise aucune requête en base de données.
+    Ne modifie aucun stock.
+
+    L'ancien format PL:<uuid> n'est plus accepté.
     """
 
-    if not isinstance(qr_content, str):
-        raise ValueError("Le QR Code doit être une chaîne.")
-
-    code = qr_content.strip()
-
-    if not code.startswith("PL:"):
-        raise ValueError(
-            "Format QR Code invalide. Préfixe PL: attendu."
-        )
-
-    try:
-        return UUID(code[3:])
-
-    except (ValueError, AttributeError) as exc:
-        raise ValueError(
-            "UUID de l'étiquette invalide."
-        ) from exc
+    return decode_qr_content(
+        qr_content
+    )
 
 
 # ============================================================
 # 2. IDENTIFIER LE VENDEUR ET VÉRIFIER LES PERMISSIONS
 # ============================================================
-def resolve_scan_vendor(user, vendor_email=None):
+
+def resolve_scan_vendor(
+    user,
+    vendor_email=None,
+):
     """
     Résout le vendeur autorisé pour le scan QR.
 
-    Réutilise les permissions communes
-    de Rio-Gold.
+    Réutilise les permissions communes de RIO-GOLD
+    définies dans sale_context_service.py.
+
+    Les règles d'accès des administrateurs,
+    managers et vendeurs restent inchangées.
+
+    Retourne :
+        Le vendeur autorisé.
     """
 
-    vendor, _ = resolve_vendor_and_bijouterie_for_sale(
-        user=user,
-        role=get_role_name(user),
-        vendor_email=vendor_email,
+    vendor, _ = (
+        resolve_vendor_and_bijouterie_for_sale(
+            user=user,
+            role=get_role_name(user),
+            vendor_email=vendor_email,
+        )
     )
 
     return vendor
 
+
 # ============================================================
 # 3. RECHERCHER UN PRODUIT PAR QR CODE
 # ============================================================
-def rechercher_produit_par_qr(vendor, qr_content: str):
-    """
-    Recherche une ProduitLine par QR code.
 
-    Retourne :
+def rechercher_produit_par_qr(
+    vendor,
+    qr_content: str,
+):
+    """
+    Recherche une ProduitLine à partir de son QR Code.
+
+    Format :
+        PL:<id ProduitLine>
+
+    Vérifications :
+        1. Validité du QR Code.
+        2. Existence de ProduitLine.
+        3. Appartenance à la bijouterie du vendeur.
+        4. Affectation au vendeur.
+        5. Disponibilité dans VendorStock.
+
+    Retourne en cas de succès :
         ((produit_line, vendor_stock), None)
 
-    Ou :
+    Retourne en cas d'erreur métier :
         (None, code_erreur)
 
-    Ne modifie aucune quantité.
+    Un QR Code invalide déclenche une InvalidQRCodeError,
+    qui hérite de ValueError.
+
+    Codes d'erreur métier :
+        - PRODUIT_LINE_NOT_FOUND
+        - STOCK_NOT_ASSIGNED
+        - STOCK_INSUFFICIENT
+
+    Ce service est exclusivement en lecture seule.
+
+    Il ne modifie ni ProduitLine.quantite,
+    ni VendorStock.quantite_allouee,
+    ni VendorStock.quantite_vendue.
     """
 
-    qr_uuid = decode_etiquette_qr(qr_content)
+    # ========================================================
+    # 3.1. DÉCODAGE DU QR CODE
+    # ========================================================
+
+    produit_line_id = decode_etiquette_qr(
+        qr_content
+    )
+
+    # ========================================================
+    # 3.2. RECHERCHE DE PRODUITLINE
+    # ========================================================
 
     produit_line = (
         ProduitLine.objects
@@ -93,14 +142,24 @@ def rechercher_produit_par_qr(vendor, qr_content: str):
             "produit__modele",
         )
         .filter(
-            uuid=qr_uuid,
-            lot__achat__bijouterie_id=vendor.bijouterie_id,
+            pk=produit_line_id,
+            lot__achat__bijouterie_id=(
+                vendor.bijouterie_id
+            ),
         )
         .first()
     )
 
     if produit_line is None:
-        return None, "PRODUIT_LINE_NOT_FOUND"
+
+        return (
+            None,
+            "PRODUIT_LINE_NOT_FOUND",
+        )
+
+    # ========================================================
+    # 3.3. VÉRIFICATION DU STOCK AFFECTÉ AU VENDEUR
+    # ========================================================
 
     vendor_stock = (
         VendorStock.objects
@@ -113,7 +172,15 @@ def rechercher_produit_par_qr(vendor, qr_content: str):
     )
 
     if vendor_stock is None:
-        return None, "STOCK_NOT_ASSIGNED"
+
+        return (
+            None,
+            "STOCK_NOT_ASSIGNED",
+        )
+
+    # ========================================================
+    # 3.4. CALCUL DU STOCK DISPONIBLE
+    # ========================================================
 
     quantite_disponible = (
         vendor_stock.quantite_allouee
@@ -121,7 +188,20 @@ def rechercher_produit_par_qr(vendor, qr_content: str):
     )
 
     if quantite_disponible <= 0:
-        return None, "STOCK_INSUFFICIENT"
 
-    return (produit_line, vendor_stock), None
+        return (
+            None,
+            "STOCK_INSUFFICIENT",
+        )
 
+    # ========================================================
+    # 3.5. RETOUR DU PRODUIT ET DU STOCK VENDEUR
+    # ========================================================
+
+    return (
+        (
+            produit_line,
+            vendor_stock,
+        ),
+        None,
+    )

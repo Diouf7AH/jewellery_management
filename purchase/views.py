@@ -37,6 +37,7 @@ from .serializers import (AchatDetailSerializer, AchatOutSerializer,
                           FournisseurSerializer, LotListSerializer)
 from .services.etiquettes import (build_code_etiquette,
                                   build_etiquette_produit_png)
+from .services.qr_code_service import build_qr_content
 from .utils import generate_numero_lot
 
 # ============================================================
@@ -3984,8 +3985,22 @@ class ArrivageMetaUpdateView(APIView):
         return fournisseur
 
 
-        
 class LotEtiquettesListAPIView(APIView):
+    """
+    Liste les étiquettes d'un lot.
+
+    Chaque ProduitLine possède un QR Code unique.
+
+    Format QR Code :
+        PL:<id ProduitLine>
+
+    Toutes les unités d'une même ProduitLine
+    possèdent le même QR Code.
+
+    Périmètre :
+    - Admin : toutes les bijouteries.
+    - Manager : uniquement ses bijouteries affectées.
+    """
 
     permission_classes = [
         IsStaffAuthenticated,
@@ -3996,7 +4011,11 @@ class LotEtiquettesListAPIView(APIView):
         operation_summary="Lister les étiquettes d'un lot",
         operation_description=(
             "Retourne les étiquettes du lot, "
-            "leurs codes QR et les URLs de téléchargement."
+            "leurs références commerciales, "
+            "leurs codes QR au format PL:<id ProduitLine> "
+            "et les URLs de téléchargement.\n\n"
+            "La quantité correspond à la quantité "
+            "historique achetée."
         ),
         tags=["Étiquettes"],
         responses={
@@ -4009,7 +4028,10 @@ class LotEtiquettesListAPIView(APIView):
     )
     def get(self, request, numero_lot):
 
-        # 1. Lots accessibles selon la bijouterie.
+        # ====================================================
+        # 1. LOTS ACCESSIBLES SELON LA BIJOUTERIE
+        # ====================================================
+
         lots_queryset = scope_queryset_by_bijouterie(
             Lot.objects.select_related(
                 "achat",
@@ -4019,13 +4041,19 @@ class LotEtiquettesListAPIView(APIView):
             field="achat__bijouterie_id",
         )
 
-        # 2. Récupérer le lot autorisé.
+        # ====================================================
+        # 2. RÉCUPÉRER LE LOT AUTORISÉ
+        # ====================================================
+
         lot = get_object_or_404(
             lots_queryset,
             numero_lot=numero_lot,
         )
 
-        # 3. Récupérer les lignes du lot.
+        # ====================================================
+        # 3. RÉCUPÉRER LES PRODUITLINE DU LOT
+        # ====================================================
+
         produit_lines = (
             ProduitLine.objects
             .select_related(
@@ -4046,16 +4074,25 @@ class LotEtiquettesListAPIView(APIView):
             )
         )
 
-        # 4. Construire les étiquettes.
+        # ====================================================
+        # 4. CONSTRUIRE LES ÉTIQUETTES
+        # ====================================================
+
         etiquettes = []
 
         for line in produit_lines:
 
-            code_etiquette = build_code_etiquette(line)
+            # Référence commerciale.
+            code_etiquette = build_code_etiquette(
+                line
+            )
 
-            # QR unique de la ligne d'arrivage.
-            qr_code = f"PL:{line.uuid}"
+            # QR Code centralisé.
+            qr_code = build_qr_content(
+                line
+            )
 
+            # URL de téléchargement.
             download_url = request.build_absolute_uri(
                 reverse(
                     "lot-etiquette-download",
@@ -4074,11 +4111,18 @@ class LotEtiquettesListAPIView(APIView):
                 "download_url": download_url,
             })
 
-        # 5. Réponse JSON.
-        return Response({
-            "lot": lot.numero_lot,
-            "etiquettes": etiquettes,
-        })
+        # ====================================================
+        # 5. RÉPONSE JSON
+        # ====================================================
+
+        return Response(
+            {
+                "lot": lot.numero_lot,
+                "etiquettes": etiquettes,
+            },
+            status=status.HTTP_200_OK,
+        )
+
 class LotEtiquetteDownloadAPIView(APIView):
 
     permission_classes = [
@@ -4167,99 +4211,21 @@ class LotEtiquetteDownloadAPIView(APIView):
         return response
 
 
-# class EtiquetteDetailAPIView(APIView):
-
-#     permission_classes = [
-#         IsAuthenticated,
-#         IsAdminOrManager,
-#     ]
-
-#     @swagger_auto_schema(
-#         operation_summary="Rechercher une étiquette par UUID",
-#         tags=["Étiquettes"],
-#         responses={
-#             200: openapi.Response(
-#                 description="Étiquette trouvée."
-#             ),
-#             403: "Accès refusé.",
-#             404: "Étiquette introuvable.",
-#         },
-#     )
-#     def get(self, request, uuid):
-
-#         # -----------------------------------------------------
-#         # 1. QuerySet sécurisé par bijouterie
-#         # -----------------------------------------------------
-
-#         queryset = scope_queryset_by_bijouterie(
-#             ProduitLine.objects.select_related(
-#                 "lot",
-#                 "lot__achat",
-#                 "produit",
-#                 "produit__purete",
-#                 "produit__marque",
-#                 "produit__categorie",
-#                 "produit__modele",
-#             ),
-#             user=request.user,
-#             field="lot__achat__bijouterie_id",
-#         )
-
-#         # -----------------------------------------------------
-#         # 2. Récupérer uniquement une étiquette autorisée
-#         # -----------------------------------------------------
-
-#         produit_line = get_object_or_404(
-#             queryset,
-#             uuid=uuid,
-#         )
-
-#         # -----------------------------------------------------
-#         # 3. Vérifier le numéro de ligne
-#         # -----------------------------------------------------
-
-#         numero_ligne = produit_line.numero_ligne_lot
-
-#         if numero_ligne is None:
-#             return Response(
-#                 {
-#                     "detail": (
-#                         "Cette étiquette ne possède pas "
-#                         "de numéro de ligne."
-#                     )
-#                 },
-#                 status=400,
-#             )
-
-#         # -----------------------------------------------------
-#         # 4. Construire l'URL de téléchargement
-#         # -----------------------------------------------------
-
-#         download_url = request.build_absolute_uri(
-#             reverse(
-#                 "lot-etiquette-download",
-#                 kwargs={
-#                     "numero_lot": produit_line.lot.numero_lot,
-#                     "numero_ligne": numero_ligne,
-#                 },
-#             )
-#         )
-
-#         # -----------------------------------------------------
-#         # 5. Réponse JSON
-#         # -----------------------------------------------------
-
-#         return Response({
-#             "uuid": str(produit_line.uuid),
-#             "lot": produit_line.lot.numero_lot,
-#             "numero_ligne": numero_ligne,
-#             "code": build_code_etiquette(produit_line),
-#             "quantite": produit_line.quantite,
-#             "download_url": download_url,
-#         })
-        
-
 class EtiquetteDetailAPIView(APIView):
+    """
+    Récupère les informations d'une étiquette
+    à partir de l'UUID de ProduitLine.
+
+    Le QR Code retourné utilise le format :
+        PL:<id ProduitLine>
+
+    L'UUID reste disponible pour les échanges
+    entre Angular et Django.
+
+    Périmètre :
+    - Admin : toutes les bijouteries.
+    - Manager : uniquement ses bijouteries affectées.
+    """
 
     permission_classes = [
         IsStaffAuthenticated,
@@ -4270,8 +4236,11 @@ class EtiquetteDetailAPIView(APIView):
         operation_summary="Rechercher une étiquette par UUID",
         operation_description=(
             "Recherche une étiquette à partir de "
-            "l'UUID de ProduitLine et retourne "
-            "son QR code et son URL de téléchargement."
+            "l'UUID de ProduitLine.\n\n"
+            "Retourne sa référence commerciale, "
+            "son QR Code au format PL:<id ProduitLine>, "
+            "sa quantité historique et son URL "
+            "de téléchargement."
         ),
         tags=["Étiquettes"],
         responses={
@@ -4285,7 +4254,10 @@ class EtiquetteDetailAPIView(APIView):
     )
     def get(self, request, uuid):
 
-        # 1. Limiter aux bijouteries autorisées.
+        # ====================================================
+        # 1. PÉRIMÈTRE DES BIJOUTERIES AUTORISÉES
+        # ====================================================
+
         queryset = scope_queryset_by_bijouterie(
             ProduitLine.objects.select_related(
                 "lot",
@@ -4300,16 +4272,25 @@ class EtiquetteDetailAPIView(APIView):
             field="lot__achat__bijouterie_id",
         )
 
-        # 2. Rechercher la ligne par UUID.
+        # ====================================================
+        # 2. RECHERCHER LA PRODUITLINE PAR UUID
+        # ====================================================
+
         produit_line = get_object_or_404(
             queryset,
             uuid=uuid,
         )
 
-        # 3. Vérifier le numéro de ligne.
-        numero_ligne = produit_line.numero_ligne_lot
+        # ====================================================
+        # 3. VÉRIFIER LE NUMÉRO DE LIGNE
+        # ====================================================
+
+        numero_ligne = (
+            produit_line.numero_ligne_lot
+        )
 
         if numero_ligne is None:
+
             return Response(
                 {
                     "detail": (
@@ -4320,27 +4301,60 @@ class EtiquetteDetailAPIView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # 4. Construire le QR code.
-        qr_code = f"PL:{produit_line.uuid}"
+        # ====================================================
+        # 4. GÉNÉRER LE QR CODE ET LA RÉFÉRENCE
+        # ====================================================
 
-        # 5. Construire l'URL de téléchargement.
+        try:
+
+            qr_code = build_qr_content(
+                produit_line
+            )
+
+            code_etiquette = build_code_etiquette(
+                produit_line
+            )
+
+        except ValueError as exc:
+
+            return Response(
+                {
+                    "detail": str(exc),
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # ====================================================
+        # 5. CONSTRUIRE L'URL DE TÉLÉCHARGEMENT
+        # ====================================================
+
         download_url = request.build_absolute_uri(
             reverse(
                 "lot-etiquette-download",
                 kwargs={
-                    "numero_lot": produit_line.lot.numero_lot,
+                    "numero_lot": (
+                        produit_line.lot.numero_lot
+                    ),
                     "numero_ligne": numero_ligne,
                 },
             )
         )
 
-        # 6. Réponse JSON.
-        return Response({
-            "uuid": str(produit_line.uuid),
-            "lot": produit_line.lot.numero_lot,
-            "numero_ligne": numero_ligne,
-            "code": build_code_etiquette(produit_line),
-            "qr": qr_code,
-            "quantite": int(produit_line.quantite),
-            "download_url": download_url,
-        })
+        # ====================================================
+        # 6. RÉPONSE JSON
+        # ====================================================
+
+        return Response(
+            {
+                "uuid": str(produit_line.uuid),
+                "lot": produit_line.lot.numero_lot,
+                "numero_ligne": numero_ligne,
+                "code": code_etiquette,
+                "qr": qr_code,
+                "quantite": int(
+                    produit_line.quantite
+                ),
+                "download_url": download_url,
+            },
+            status=status.HTTP_200_OK,
+        )

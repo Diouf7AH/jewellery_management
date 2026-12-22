@@ -30,6 +30,7 @@ from backend.roles import ROLE_ADMIN, ROLE_MANAGER, ROLE_VENDOR, get_role_name
 from inventory.models import Bucket, InventoryMovement, MovementType
 from purchase.models import Lot, ProduitLine
 from purchase.services.etiquettes import build_code_etiquette
+from purchase.services.qr_code_service import QR_PREFIX, build_qr_content
 from sale.models import Facture, VenteProduit
 from staff.models import Manager
 from stock.models import Stock, VendorStock
@@ -643,11 +644,9 @@ class VendorStockView(APIView):
         )
 
 
-
-
 class VendorScanQRCodeAPIView(APIView):
     """
-    Scan QR Code des bijoux Rio-Gold.
+    Scan QR Code des bijoux RIO-GOLD.
 
     Rôles :
         VENDOR  : son propre stock.
@@ -655,41 +654,58 @@ class VendorScanQRCodeAPIView(APIView):
         ADMIN   : stock d'un vendeur de toute bijouterie.
 
     Format QR :
-        PL:<uuid ProduitLine>
+        PL:<id ProduitLine>
+
+    Exemples :
+        PL:1254
+        PL:1255
 
     Fonctionnement :
         - Maximum 100 QR Codes.
         - Regroupement des QR identiques.
         - Calcul de quantite_demandee.
+        - Vérification de la bijouterie.
         - Vérification de VendorStock.
         - Aucun mouvement de stock.
+        - Aucune réservation de stock.
+
+    Plusieurs bijoux identiques appartenant à une même
+    ProduitLine possèdent le même QR Code.
     """
 
     permission_classes = [IsStaffAuthenticated]
+
     http_method_names = ["post", "options"]
 
     MAX_QR_CODES = 100
 
-    # ============================================================
+    # ========================================================
     # SWAGGER
-    # ============================================================
+    # ========================================================
 
     @swagger_auto_schema(
         operation_summary="Scanner les QR Codes des bijoux",
         operation_description=(
-            "Scanne un ou plusieurs QR Codes des étiquettes Rio-Gold.\n\n"
+            "Scanne un ou plusieurs QR Codes "
+            "des étiquettes RIO-GOLD.\n\n"
+
             "**Accès :**\n"
             "- Vendeur : son propre stock.\n"
             "- Manager : vendeur de l'une de ses bijouteries.\n"
             "- Admin : vendeur de n'importe quelle bijouterie.\n\n"
+
             "**Paramètres :**\n"
             "- `qr_codes` : liste obligatoire des QR Codes.\n"
             "- `vendor_email` : obligatoire pour manager et admin.\n\n"
+
             "**Règles :**\n"
-            "- Format QR : `PL:<uuid>`.\n"
+            "- Format QR : `PL:<id ProduitLine>`.\n"
+            "- Exemple : `PL:1254`.\n"
             "- Maximum 100 scans par requête.\n"
             "- Les QR identiques sont regroupés.\n"
             "- Chaque répétition augmente `quantite_demandee`.\n"
+            "- La ProduitLine doit appartenir à la bijouterie "
+            "du vendeur.\n"
             "- La disponibilité est vérifiée dans `VendorStock`.\n"
             "- Aucun stock n'est réservé ou déduit.\n"
             "- Une réponse HTTP 200 peut contenir `success=false`."
@@ -702,9 +718,10 @@ class VendorScanQRCodeAPIView(APIView):
                     type=openapi.TYPE_STRING,
                     format=openapi.FORMAT_EMAIL,
                     description=(
-                        "Email du vendeur dont le stock est consulté. "
-                        "Obligatoire pour manager et admin. "
-                        "Facultatif pour le vendeur connecté."
+                        "Email du vendeur dont le stock "
+                        "est consulté. Obligatoire pour "
+                        "manager et admin. Facultatif "
+                        "pour le vendeur connecté."
                     ),
                     example="vendeur@riogold.com",
                 ),
@@ -713,16 +730,17 @@ class VendorScanQRCodeAPIView(APIView):
                     minItems=1,
                     maxItems=100,
                     description=(
-                        "Liste des QR Codes. "
+                        "Liste des QR Codes au format "
+                        "PL:<id ProduitLine>. "
                         "Les doublons sont autorisés."
                     ),
                     items=openapi.Items(
                         type=openapi.TYPE_STRING,
                     ),
                     example=[
-                        "PL:550e8400-e29b-41d4-a716-446655440000",
-                        "PL:550e8400-e29b-41d4-a716-446655440000",
-                        "PL:660e8400-e29b-41d4-a716-446655440001",
+                        "PL:1254",
+                        "PL:1254",
+                        "PL:1255",
                     ],
                 ),
             },
@@ -851,9 +869,9 @@ class VendorScanQRCodeAPIView(APIView):
     )
     def post(self, request):
 
-        # ========================================================
+        # ====================================================
         # 1. RÉCUPÉRER LE VENDEUR AUTORISÉ
-        # ========================================================
+        # ====================================================
 
         vendor = resolve_scan_vendor(
             user=request.user,
@@ -866,22 +884,43 @@ class VendorScanQRCodeAPIView(APIView):
         # - les bijouteries du manager ;
         # - l'accès global de l'admin.
 
-        # ========================================================
-        # 2. VALIDATION DES QR CODES
-        # ========================================================
+        # ====================================================
+        # 2. VÉRIFIER LA BIJOUTERIE DU VENDEUR
+        # ====================================================
+
+        if not vendor.bijouterie_id:
+
+            return Response(
+                {
+                    "detail": (
+                        "Le vendeur n'est rattaché "
+                        "à aucune bijouterie."
+                    ),
+                    "code": "VENDOR_WITHOUT_BIJOUTERIE",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # ====================================================
+        # 3. VALIDATION DE LA LISTE DES QR CODES
+        # ====================================================
 
         qr_codes = request.data.get("qr_codes")
 
         if not isinstance(qr_codes, list) or not qr_codes:
+
             return Response(
                 {
-                    "detail": "qr_codes doit être une liste non vide.",
+                    "detail": (
+                        "qr_codes doit être une liste non vide."
+                    ),
                     "code": "INVALID_QR_CODES",
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
         if len(qr_codes) > self.MAX_QR_CODES:
+
             return Response(
                 {
                     "detail": (
@@ -893,11 +932,12 @@ class VendorScanQRCodeAPIView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # ========================================================
-        # 3. DÉCODAGE ET VALIDATION
-        # ========================================================
+        # ====================================================
+        # 4. DÉCODAGE ET VALIDATION DES QR CODES
+        # ====================================================
 
-        uuids = []
+        produit_line_ids = []
+
         erreurs_validation = []
 
         for index, qr_code in enumerate(qr_codes):
@@ -906,6 +946,7 @@ class VendorScanQRCodeAPIView(APIView):
                 not isinstance(qr_code, str)
                 or not qr_code.strip()
             ):
+
                 erreurs_validation.append(
                     {
                         "index": index,
@@ -917,13 +958,24 @@ class VendorScanQRCodeAPIView(APIView):
                         ),
                     }
                 )
+
                 continue
 
             try:
-                qr_uuid = decode_etiquette_qr(qr_code)
-                uuids.append(str(qr_uuid))
+
+                # Exemple :
+                # PL:1254 -> 1254
+
+                produit_line_id = decode_etiquette_qr(
+                    qr_code
+                )
+
+                produit_line_ids.append(
+                    produit_line_id
+                )
 
             except ValueError as exc:
+
                 erreurs_validation.append(
                     {
                         "index": index,
@@ -933,55 +985,97 @@ class VendorScanQRCodeAPIView(APIView):
                     }
                 )
 
+        # Si un seul QR Code est invalide,
+        # la requête entière est refusée.
+
         if erreurs_validation:
+
             return Response(
                 {
-                    "detail": "Un ou plusieurs QR Codes sont invalides.",
+                    "detail": (
+                        "Un ou plusieurs QR Codes "
+                        "sont invalides."
+                    ),
                     "code": "QR_VALIDATION_FAILED",
                     "erreurs": erreurs_validation,
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        # ========================================================
-        # 4. REGROUPER LES QR IDENTIQUES
-        # ========================================================
+        # ====================================================
+        # 5. REGROUPER LES QR CODES IDENTIQUES
+        # ====================================================
 
-        compteurs = Counter(uuids)
-        uuids_uniques = list(compteurs.keys())
+        # Exemple :
+        #
+        # [1254, 1254, 1254, 1255]
+        #
+        # devient :
+        #
+        # {
+        #     1254: 3,
+        #     1255: 1,
+        # }
 
-        # ========================================================
-        # 5. RECHERCHER LES PRODUITLINE
-        # ========================================================
+        compteurs = Counter(
+            produit_line_ids
+        )
+
+        ids_uniques = list(
+            compteurs.keys()
+        )
+
+        # ====================================================
+        # 6. RECHERCHER LES PRODUITLINE
+        # ====================================================
+
+        # Recherche par identifiant entier.
+        #
+        # Sécurité :
+        # seules les ProduitLine appartenant à la
+        # bijouterie du vendeur sont accessibles.
 
         produit_lines = (
             ProduitLine.objects
             .select_related(
                 "lot",
+                "lot__achat",
                 "produit",
                 "produit__categorie",
                 "produit__marque",
                 "produit__purete",
                 "produit__modele",
             )
-            .filter(uuid__in=uuids_uniques)
+            .filter(
+                pk__in=ids_uniques,
+                lot__achat__bijouterie_id=(
+                    vendor.bijouterie_id
+                ),
+            )
         )
 
         produit_lines_map = {
-            str(pl.uuid): pl
+            pl.pk: pl
             for pl in produit_lines
         }
 
-        # ========================================================
-        # 6. RECHERCHER LE STOCK DU VENDEUR
-        # ========================================================
+        # ====================================================
+        # 7. RECHERCHER LE STOCK DU VENDEUR
+        # ====================================================
+
+        # Seules les ProduitLine autorisées sont recherchées.
+        #
+        # Aucun filtre annuel :
+        # le stock disponible concerne toutes les années.
 
         vendor_stocks = (
             VendorStock.objects
             .filter(
                 vendor=vendor,
                 bijouterie_id=vendor.bijouterie_id,
-                produit_line__uuid__in=uuids_uniques,
+                produit_line_id__in=list(
+                    produit_lines_map.keys()
+                ),
             )
         )
 
@@ -990,38 +1084,66 @@ class VendorScanQRCodeAPIView(APIView):
             for stock in vendor_stocks
         }
 
-        # ========================================================
-        # 7. PRÉPARER LES RÉSULTATS
-        # ========================================================
+        # ====================================================
+        # 8. PRÉPARER LES RÉSULTATS
+        # ====================================================
 
         produits = []
+
         erreurs = []
 
-        # ========================================================
-        # 8. TRAITER CHAQUE PRODUITLINE
-        # ========================================================
+        # ====================================================
+        # 9. TRAITER CHAQUE PRODUITLINE
+        # ====================================================
 
-        for qr_uuid, quantite_demandee in compteurs.items():
+        for (
+            produit_line_id,
+            quantite_demandee,
+        ) in compteurs.items():
 
-            qr_code = f"PL:{qr_uuid}"
+            qr_code = (
+                f"{QR_PREFIX}{produit_line_id}"
+            )
 
-            produit_line = produit_lines_map.get(qr_uuid)
+            # ------------------------------------------------
+            # 9.1. RÉCUPÉRER LA PRODUITLINE
+            # ------------------------------------------------
+
+            produit_line = produit_lines_map.get(
+                produit_line_id
+            )
 
             if produit_line is None:
+
                 erreurs.append(
                     {
                         "qr_code": qr_code,
                         "code": "PRODUIT_LINE_NOT_FOUND",
-                        "detail": "Étiquette introuvable.",
+                        "detail": (
+                            "Étiquette introuvable "
+                            "dans la bijouterie du vendeur."
+                        ),
                     }
                 )
+
                 continue
 
+            # Génération centralisée du QR Code.
+
+            qr_code = build_qr_content(
+                produit_line
+            )
+
+            # ------------------------------------------------
+            # 9.2. VÉRIFIER L'AFFECTATION AU VENDEUR
+            # ------------------------------------------------
+
             vendor_stock = vendor_stocks_map.get(
-                produit_line.id
+                produit_line.pk
             )
 
             if vendor_stock is None:
+
                 erreurs.append(
                     {
                         "qr_code": qr_code,
@@ -1032,11 +1154,12 @@ class VendorScanQRCodeAPIView(APIView):
                         ),
                     }
                 )
+
                 continue
 
-            # ----------------------------------------------------
-            # QUANTITÉS
-            # ----------------------------------------------------
+            # ------------------------------------------------
+            # 9.3. CALCULER LES QUANTITÉS
+            # ------------------------------------------------
 
             quantite_allouee = int(
                 vendor_stock.quantite_allouee
@@ -1051,47 +1174,90 @@ class VendorScanQRCodeAPIView(APIView):
                 quantite_allouee - quantite_vendue,
             )
 
+            # La quantité demandée ne doit pas dépasser
+            # la quantité réellement disponible.
+
             peut_vendre = (
-                quantite_demandee <= quantite_disponible
+                quantite_demandee
+                <= quantite_disponible
             )
 
-            # ----------------------------------------------------
-            # INFORMATIONS PRODUIT
-            # ----------------------------------------------------
+            # ------------------------------------------------
+            # 9.4. INFORMATIONS DU PRODUIT
+            # ------------------------------------------------
 
             produit = produit_line.produit
 
             produits.append(
                 {
                     "qr_code": qr_code,
-                    "code_etiquette": build_code_etiquette(
-                        produit_line
+
+                    "code_etiquette": (
+                        build_code_etiquette(
+                            produit_line
+                        )
                     ),
-                    "produit_line_id": produit_line.id,
-                    "produit_line_uuid": str(produit_line.uuid),
-                    "produit_id": produit.id,
+
+                    "produit_line_id": (
+                        produit_line.pk
+                    ),
+
+                    # L'UUID est conservé dans la réponse.
+                    # Il n'est simplement plus imprimé
+                    # dans le QR Code.
+
+                    "produit_line_uuid": (
+                        str(produit_line.uuid)
+                    ),
+
+                    "produit_id": produit.pk,
+
                     "sku": produit.sku,
+
                     "nom": produit.nom,
+
                     "lot_id": produit_line.lot_id,
-                    "vendor_stock_id": vendor_stock.id,
+
+                    "vendor_stock_id": vendor_stock.pk,
+
                     "poids_unitaire_achat": (
-                        str(produit_line.poids_unitaire_achat)
-                        if produit_line.poids_unitaire_achat is not None
+                        str(
+                            produit_line.poids_unitaire_achat
+                        )
+                        if (
+                            produit_line.poids_unitaire_achat
+                            is not None
+                        )
                         else None
                     ),
-                    "quantite_demandee": quantite_demandee,
-                    "quantite_allouee": quantite_allouee,
-                    "quantite_vendue": quantite_vendue,
-                    "quantite_disponible": quantite_disponible,
+
+                    "quantite_demandee": (
+                        quantite_demandee
+                    ),
+
+                    "quantite_allouee": (
+                        quantite_allouee
+                    ),
+
+                    "quantite_vendue": (
+                        quantite_vendue
+                    ),
+
+                    "quantite_disponible": (
+                        quantite_disponible
+                    ),
+
                     "peut_vendre": peut_vendre,
                 }
             )
 
-        # ========================================================
-        # 9. CALCULER LES TOTAUX
-        # ========================================================
+        # ====================================================
+        # 10. CALCULER LES TOTAUX
+        # ====================================================
 
-        nombre_erreurs = len(erreurs)
+        nombre_erreurs = len(
+            erreurs
+        )
 
         nombre_indisponibles = sum(
             1
@@ -1104,28 +1270,44 @@ class VendorScanQRCodeAPIView(APIView):
             and nombre_indisponibles == 0
         )
 
-        # ========================================================
-        # 10. RÉPONSE FINALE
-        # ========================================================
+        # ====================================================
+        # 11. RÉPONSE FINALE
+        # ====================================================
 
         return Response(
             {
                 "success": success,
+
                 "vendor": {
-                    "id": vendor.id,
+                    "id": vendor.pk,
                     "email": vendor.user.email,
-                    "bijouterie_id": vendor.bijouterie_id,
+                    "bijouterie_id": (
+                        vendor.bijouterie_id
+                    ),
                 },
-                "nombre_scans": len(qr_codes),
-                "nombre_produits": len(produits),
-                "nombre_erreurs": nombre_erreurs,
-                "nombre_produits_indisponibles": nombre_indisponibles,
+
+                "nombre_scans": len(
+                    qr_codes
+                ),
+
+                "nombre_produits": len(
+                    produits
+                ),
+
+                "nombre_erreurs": (
+                    nombre_erreurs
+                ),
+
+                "nombre_produits_indisponibles": (
+                    nombre_indisponibles
+                ),
+
                 "produits": produits,
+
                 "erreurs": erreurs,
             },
             status=status.HTTP_200_OK,
         )
-        
         
 
 class RechercheLotsParSKUAPIView(APIView):

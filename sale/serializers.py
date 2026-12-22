@@ -1,7 +1,6 @@
 # sale/serializers.py
 from decimal import Decimal
 
-from django.apps import apps
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import models
 from django.db.models import Sum
@@ -10,6 +9,8 @@ from rest_framework import serializers
 from backend.permissions import (ROLE_ADMIN, ROLE_CASHIER, ROLE_MANAGER,
                                  ROLE_VENDOR, get_role_name)
 from backend.utils.telephone import normaliser_telephone
+from purchase.services.qr_code_service import (MAX_PRODUIT_LINE_ID,
+                                               decode_qr_content)
 from store.models import Bijouterie, MarquePurete, Produit
 from store.serializers import BijouterieSerializer
 from vendor.models import Vendor
@@ -289,27 +290,51 @@ class VenteProduitInSerializer(serializers.Serializer):
     """
     Serializer d'entrée pour une ligne de bijou.
 
-    Identification :
-        - produit_line_id : recherche manuelle / SKU
-        - qr : scan QR Code
+    IDENTIFICATION
+    --------------
+
+    Deux modes sont autorisés :
+
+    1. Recherche manuelle / SKU :
+        produit_line_id = 1254
+
+    2. Recherche automatique par QR Code :
+        qr = PL:1254
 
     Un seul identifiant doit être renseigné.
 
-    Prix :
-        - prix_vente_grammes facultatif
-        - 0 signifie tarif déterminé par le service
+    L'identification repose exclusivement sur ProduitLine.
 
-    Réduction :
-        - bijou neuf : remise fixe en FCFA
-        - bijou d'occasion : réduction calculée
-          par le service selon ProduitLine
+    PRIX
+    ----
+
+    - prix_vente_grammes facultatif.
+    - 0 signifie tarif déterminé par le service.
+
+    RÉDUCTION
+    ---------
+
+    - Bijou neuf : remise fixe en FCFA.
+    - Bijou d'occasion : réduction calculée
+      par le service selon ProduitLine.
 
     Les montants sont calculés côté serveur.
+
+    Ce serializer ne modifie aucun stock.
     """
+
+    # ========================================================
+    # 1. IDENTIFICATION DU BIJOU
+    # ========================================================
 
     produit_line_id = serializers.IntegerField(
         required=False,
         min_value=1,
+        max_value=MAX_PRODUIT_LINE_ID,
+        help_text=(
+            "Identifiant de la ProduitLine "
+            "pour une recherche manuelle ou par SKU."
+        ),
     )
 
     qr = serializers.CharField(
@@ -317,13 +342,26 @@ class VenteProduitInSerializer(serializers.Serializer):
         allow_blank=True,
         allow_null=True,
         trim_whitespace=True,
+        help_text=(
+            "QR Code de la ProduitLine. "
+            "Format attendu : PL:<identifiant>. "
+            "Exemple : PL:1254."
+        ),
     )
+
+    # ========================================================
+    # 2. QUANTITÉ
+    # ========================================================
 
     quantite = serializers.IntegerField(
         required=False,
         default=1,
         min_value=1,
     )
+
+    # ========================================================
+    # 3. PRIX DE VENTE AU GRAMME
+    # ========================================================
 
     prix_vente_grammes = serializers.DecimalField(
         max_digits=14,
@@ -334,6 +372,10 @@ class VenteProduitInSerializer(serializers.Serializer):
         min_value=Decimal("0.00"),
     )
 
+    # ========================================================
+    # 4. REMISE
+    # ========================================================
+
     remise = serializers.DecimalField(
         max_digits=14,
         decimal_places=2,
@@ -343,35 +385,110 @@ class VenteProduitInSerializer(serializers.Serializer):
         min_value=Decimal("0.00"),
     )
 
+    # ========================================================
+    # 5. VALIDATION DU PRIX
+    # ========================================================
+
     def validate_prix_vente_grammes(self, value):
+
         if value is None:
             return Decimal("0.00")
 
         return value
+
+    # ========================================================
+    # 6. VALIDATION DE LA REMISE
+    # ========================================================
 
     def validate_remise(self, value):
+
         if value is None:
             return Decimal("0.00")
 
         return value
 
+    # ========================================================
+    # 7. VALIDATION DU QR CODE
+    # ========================================================
+
+    def validate_qr(self, value):
+        """
+        Vérifie le format du QR Code en utilisant
+        le service centralisé.
+
+        Exemples acceptés :
+            PL:1254
+            PL:1000000000
+
+        Exemples refusés :
+            PL:0
+            PL:ABC
+            PL:-5
+            PL:001
+            PL:<uuid>
+
+        Aucune recherche en base de données
+        n'est effectuée à cette étape.
+        """
+
+        if value is None:
+            return None
+
+        qr = value.strip()
+
+        if not qr:
+            return ""
+
+        try:
+
+            decode_qr_content(qr)
+
+        except ValueError as exc:
+
+            raise serializers.ValidationError(
+                str(exc)
+            ) from exc
+
+        return qr
+
+    # ========================================================
+    # 8. VALIDATION GLOBALE
+    # ========================================================
+
     def validate(self, attrs):
+
         attrs = super().validate(attrs)
 
-        produit_line_id = attrs.get("produit_line_id")
+        produit_line_id = attrs.get(
+            "produit_line_id"
+        )
 
-        qr = (attrs.get("qr") or "").strip()
+        qr = (
+            attrs.get("qr") or ""
+        ).strip()
 
-        # Aucun identifiant fourni
-        if produit_line_id is None and not qr:
+        has_id = produit_line_id is not None
+
+        has_qr = bool(qr)
+
+        # ----------------------------------------------------
+        # AUCUN IDENTIFIANT FOURNI
+        # ----------------------------------------------------
+
+        if not has_id and not has_qr:
+
             raise serializers.ValidationError({
                 "produit_line_id": (
                     "Fournissez produit_line_id ou qr."
                 )
             })
 
-        # Deux identifiants fournis
-        if produit_line_id is not None and qr:
+        # ----------------------------------------------------
+        # DEUX IDENTIFIANTS FOURNIS
+        # ----------------------------------------------------
+
+        if has_id and has_qr:
+
             raise serializers.ValidationError({
                 "qr": (
                     "Fournissez produit_line_id ou qr, "
@@ -379,54 +496,132 @@ class VenteProduitInSerializer(serializers.Serializer):
                 )
             })
 
-        # Identification par QR
-        if qr:
-            if not qr.upper().startswith("PL:"):
-                raise serializers.ValidationError({
-                    "qr": (
-                        "Format QR invalide. "
-                        "Le QR doit commencer par PL:."
-                    )
-                })
+        # ----------------------------------------------------
+        # IDENTIFICATION PAR QR CODE
+        # ----------------------------------------------------
+
+        if has_qr:
 
             attrs["qr"] = qr
 
-        # Identification par produit_line_id
+            attrs.pop(
+                "produit_line_id",
+                None,
+            )
+
+        # ----------------------------------------------------
+        # IDENTIFICATION MANUELLE
+        # ----------------------------------------------------
+
         else:
-            attrs.pop("qr", None)
+
+            attrs.pop(
+                "qr",
+                None,
+            )
+
+        # ----------------------------------------------------
+        # NORMALISATION DES MONTANTS
+        # ----------------------------------------------------
+
+        if attrs.get("prix_vente_grammes") is None:
+
+            attrs["prix_vente_grammes"] = Decimal(
+                "0.00"
+            )
+
+        if attrs.get("remise") is None:
+
+            attrs["remise"] = Decimal(
+                "0.00"
+            )
 
         return attrs
     
+
+# ============================================================
+# 4. SERIALIZER DE CRÉATION D'UNE VENTE
+# ============================================================
 
 class VenteCreateInSerializer(serializers.Serializer):
     """
     Création d'une vente Rio-Gold.
 
-    Types :
-    - Bijoux uniquement : proforma.
-    - Prestations uniquement : paiement direct, sans facture.
-    - Bijoux + prestations : proforma.
+    TYPES DE VENTES AUTORISÉS
+    -------------------------
 
-    Identification des bijoux :
+    1. Bijoux uniquement :
+        - Création d'une vente.
+        - Création d'une facture proforma.
+        - Paiement intégral à la caisse.
+        - Facture finale après paiement.
+
+    2. Prestations uniquement :
+        - Création d'une vente de prestations.
+        - Aucune facture.
+        - Reçu après paiement.
+
+    VENTES MIXTES
+    -------------
+
+    La création de nouvelles ventes mixtes
+    (bijoux + prestations) est interdite.
+
+    Les anciennes ventes mixtes restent
+    consultables dans le système.
+
+    IDENTIFICATION DES BIJOUX
+    -------------------------
+
     - produit_line_id : recherche manuelle / SKU.
-    - qr : scan QR Code.
+    - qr : scan QR Code au format PL:<id ProduitLine>.
 
-    Règles :
-    - Au moins un bijou ou une prestation obligatoire.
-    - Admin/manager : vendor_email obligatoire.
+    AUTORISATIONS
+    -------------
+
+    - Administrateur : vendor_email obligatoire.
+    - Manager : vendor_email obligatoire.
     - Vendeur : utilise son propre profil.
-    - Aucun stock consommé à la création.
+    - Autres rôles : accès interdit.
+
+    RÈGLES DE STOCK
+    ---------------
+
+    - Aucune réservation de stock.
+    - Aucune consommation de stock à la création.
+    - Aucun mouvement SALE_OUT à la création.
+    - Consommation uniquement après paiement intégral.
+
+    Les contrôles métier définitifs sont effectués
+    dans sale/services/sale_service.py.
     """
+
+    # ========================================================
+    # 1. VENDEUR
+    # ========================================================
 
     vendor_email = serializers.EmailField(
         required=False,
         allow_null=True,
+        help_text=(
+            "Adresse email du vendeur. "
+            "Obligatoire pour un administrateur "
+            "ou un manager."
+        ),
     )
+
+    # ========================================================
+    # 2. CLIENT FACULTATIF
+    # ========================================================
 
     client = ClientOptionalInSerializer(
         required=False,
         allow_null=True,
     )
+
+    # ========================================================
+    # 3. BIJOUX
+    # ========================================================
 
     produits = VenteProduitInSerializer(
         many=True,
@@ -435,6 +630,10 @@ class VenteCreateInSerializer(serializers.Serializer):
         allow_null=True,
     )
 
+    # ========================================================
+    # 4. PRESTATIONS
+    # ========================================================
+
     autres = VenteAutreInSerializer(
         many=True,
         required=False,
@@ -442,13 +641,28 @@ class VenteCreateInSerializer(serializers.Serializer):
         allow_null=True,
     )
 
+    # ========================================================
+    # 5. VALIDATION GLOBALE
+    # ========================================================
+
     def validate(self, attrs):
+
         attrs = super().validate(attrs)
 
+        # ====================================================
+        # 5.1. RÉCUPÉRATION DES LIGNES
+        # ====================================================
+
         produits = attrs.get("produits") or []
+
         autres = attrs.get("autres") or []
 
+        # ====================================================
+        # 5.2. INTERDICTION DES VENTES VIDES
+        # ====================================================
+
         if not produits and not autres:
+
             raise serializers.ValidationError({
                 "vente": (
                     "La vente doit contenir au moins "
@@ -456,27 +670,63 @@ class VenteCreateInSerializer(serializers.Serializer):
                 )
             })
 
-        request = self.context.get("request")
+        # ====================================================
+        # 5.3. INTERDICTION DES NOUVELLES VENTES MIXTES
+        # ====================================================
+
+        if produits and autres:
+
+            raise serializers.ValidationError({
+                "vente": (
+                    "Les ventes mixtes ne sont plus "
+                    "autorisées. Veuillez créer une "
+                    "vente de bijoux et une vente de "
+                    "prestations séparément."
+                )
+            })
+
+        # ====================================================
+        # 5.4. AUTHENTIFICATION
+        # ====================================================
+
+        request = self.context.get(
+            "request"
+        )
 
         if (
             request is None
             or not request.user.is_authenticated
         ):
+
             raise serializers.ValidationError({
-                "detail": "Authentification requise."
+                "detail": (
+                    "Authentification requise."
+                )
             })
+
+        # ====================================================
+        # 5.5. RÉCUPÉRATION DU RÔLE
+        # ====================================================
 
         role = (
             get_role_name(request.user) or ""
         ).strip().lower()
 
-        if role in {ROLE_ADMIN, ROLE_MANAGER}:
+        # ====================================================
+        # 5.6. ADMINISTRATEUR ET MANAGER
+        # ====================================================
+
+        if role in {
+            ROLE_ADMIN,
+            ROLE_MANAGER,
+        }:
 
             vendor_email = (
                 attrs.get("vendor_email") or ""
             ).strip().lower()
 
             if not vendor_email:
+
                 raise serializers.ValidationError({
                     "vendor_email": (
                         "Le vendeur est obligatoire "
@@ -487,11 +737,29 @@ class VenteCreateInSerializer(serializers.Serializer):
 
             attrs["vendor_email"] = vendor_email
 
+        # ====================================================
+        # 5.7. VENDEUR CONNECTÉ
+        # ====================================================
+
         elif role == ROLE_VENDOR:
 
-            attrs.pop("vendor_email", None)
+            # Le vendeur utilise exclusivement
+            # son propre profil.
+            #
+            # Un vendor_email transmis par le vendeur
+            # ne permet pas de sélectionner un autre vendeur.
+
+            attrs.pop(
+                "vendor_email",
+                None,
+            )
+
+        # ====================================================
+        # 5.8. AUTRES RÔLES
+        # ====================================================
 
         else:
+
             raise serializers.ValidationError({
                 "detail": (
                     "Vous n'êtes pas autorisé "
@@ -499,11 +767,19 @@ class VenteCreateInSerializer(serializers.Serializer):
                 )
             })
 
+        # ====================================================
+        # 5.9. NORMALISATION DU PAYLOAD
+        # ====================================================
+
         attrs["produits"] = produits
+
         attrs["autres"] = autres
 
+        # ====================================================
+        # 5.10. RETOUR
+        # ====================================================
+
         return attrs
-    
 
 # ============================================================
 # PRESTATIONS / AUTRES PRODUITS - SORTIE

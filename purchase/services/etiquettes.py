@@ -1,5 +1,7 @@
 # purchase/services/etiquettes.py
 
+from __future__ import annotations
+
 import re
 from io import BytesIO
 from pathlib import Path
@@ -7,10 +9,13 @@ from pathlib import Path
 import qrcode
 from PIL import Image, ImageDraw, ImageFont
 
+from purchase.services.qr_code_service import build_qr_content
+
 # ============================================================
-# CONFIGURATION ÉTIQUETTE RIO GOLD
+# CONFIGURATION ÉTIQUETTE RIO-GOLD
 # Imprimante : Phomemo M221
 # ============================================================
+
 DPI = 203
 
 LABEL_WIDTH_MM = 30
@@ -18,18 +23,35 @@ LABEL_HEIGHT_MM = 40
 
 COLUMN_WIDTH_MM = 15
 
-MARGIN_LEFT_MM = 0.75
-MARGIN_RIGHT_MM = 0.75
+# Marges extérieures.
+MARGIN_LEFT_MM = 0.5
+MARGIN_RIGHT_MM = 0.5
 MARGIN_TOP_MM = 2
 MARGIN_BOTTOM_MM = 2
 
-GAP_MM = 0.5
+# Protection de la pliure centrale.
+FOLD_MARGIN_MM = 0.5
+
+# Espacement des informations.
 TEXT_GAP_MM = 1.5
 
-QR_MAX_SIZE_MM = 13
+# Configuration QR Code.
+QR_MAX_SIZE_MM = 14
+QR_MIN_BOX_SIZE = 3
+QR_BORDER = 4
 QR_OFFSET_X_MM = 0
 
+# Référence commerciale sous le QR Code.
+CODE_HEIGHT_MM = 2.5
+CODE_GAP_MM = 1
+
+# Orientation de l'étiquette.
 ROTATE_LABEL = False
+
+
+# ============================================================
+# CONVERSION MILLIMÈTRES / PIXELS
+# ============================================================
 
 def mm_to_px(mm):
     return round(mm * DPI / 25.4)
@@ -450,7 +472,18 @@ def get_lot_code_court(lot):
 
 def build_code_etiquette(produit_line):
     """
-    Exemple : BG-260042-01
+    Référence commerciale imprimée sous le QR Code.
+
+    Exemple :
+        BG-260042-01
+
+    Cette référence est différente du contenu QR Code.
+
+    QR Code :
+        PL:1254
+
+    L'identification informatique repose exclusivement
+    sur ProduitLine.
     """
 
     produit = produit_line.produit
@@ -484,6 +517,73 @@ def build_code_etiquette(produit_line):
 
 
 # ============================================================
+# GÉNÉRATION DU QR CODE MONOCHROME
+# ============================================================
+
+def _build_qr_image(
+    qr_content: str,
+    max_size_px: int,
+) -> Image.Image:
+    """
+    Génère un QR Code optimisé pour l'impression thermique.
+
+    - Format PL:<id ProduitLine>.
+    - Correction d'erreur M.
+    - Version automatique.
+    - Bordure blanche de quatre modules.
+    - Minimum trois pixels par module.
+    - Aucun redimensionnement après génération.
+    """
+
+    if max_size_px <= 0:
+
+        raise ValueError(
+            "Surface QR Code invalide."
+        )
+
+    qr = qrcode.QRCode(
+        version=None,
+        error_correction=(
+            qrcode.constants.ERROR_CORRECT_M
+        ),
+        box_size=1,
+        border=QR_BORDER,
+    )
+
+    qr.add_data(qr_content)
+
+    qr.make(fit=True)
+
+    # Nombre total de modules, bordure comprise.
+    modules = (
+        qr.modules_count
+        + 2 * qr.border
+    )
+
+    # Taille entière de chaque module.
+    box_size = (
+        max_size_px // modules
+    )
+
+    if box_size < QR_MIN_BOX_SIZE:
+
+        raise ValueError(
+            "Surface insuffisante pour générer "
+            "un QR Code lisible. "
+            f"Version : {qr.version}. "
+            f"Pixels par module : {box_size}. "
+            f"Minimum requis : {QR_MIN_BOX_SIZE}."
+        )
+
+    qr.box_size = box_size
+
+    return qr.make_image(
+        fill_color="black",
+        back_color="white",
+    ).convert("RGB")
+
+
+# ============================================================
 # GÉNÉRATION DE L'ÉTIQUETTE PNG
 # ============================================================
 
@@ -491,38 +591,47 @@ def build_etiquette_produit_png(
     produit_line,
 ) -> BytesIO:
     """
-    Génère une étiquette Rio Gold.
+    Génère une étiquette RIO-GOLD.
 
     Imprimante : Phomemo M221.
     Résolution : 203 DPI.
+    Largeur : 30 mm.
+    Hauteur : 40 mm.
 
-    Format physique : 40 x 30 mm.
+    QR Code :
+        PL:<id ProduitLine>
 
-    QR code : PL:<uuid ProduitLine>.
+    Face gauche :
+        - QR Code centré.
+        - Référence commerciale sous le QR Code.
 
-    Colonne gauche :
-        - QR code centré.
-        - Référence centrée sous le QR code.
-
-    Colonne droite :
+    Face droite :
         - RIO GOLD.
         - PURETÉ.
         - Valeur de la pureté.
         - Marque.
         - POIDS.
-        - Valeur du poids.
+        - Valeur du poids historique d'achat.
 
-    Toutes les informations sont centrées
-    horizontalement et verticalement.
+    Toutes les unités appartenant à la même ProduitLine
+    possèdent la même étiquette.
 
-    Le poids affiché correspond au poids
-    historique d'achat.
+    Aucun mouvement de stock.
+    Aucune modification de ProduitLine.
     """
+
+    # ========================================================
+    # 1. CONTENU QR CODE
+    # ========================================================
+
+    qr_content = build_qr_content(
+        produit_line
+    )
 
     produit = produit_line.produit
 
     # ========================================================
-    # 1. DIMENSIONS ET MARGES
+    # 2. DIMENSIONS ET MARGES
     # ========================================================
 
     width = LABEL_WIDTH_PX
@@ -545,18 +654,12 @@ def build_etiquette_produit_png(
         MARGIN_BOTTOM_MM
     )
 
-    gap = mm_to_px(
-        GAP_MM
+    fold_margin = mm_to_px(
+        FOLD_MARGIN_MM
     )
 
     text_gap = mm_to_px(
         TEXT_GAP_MM
-    )
-
-    content_width = (
-        width
-        - margin_left
-        - margin_right
     )
 
     content_height = (
@@ -565,15 +668,13 @@ def build_etiquette_produit_png(
         - margin_bottom
     )
 
-    if (
-        content_width <= gap
-        or content_height <= 0
-    ):
+    if content_height <= 0:
 
         raise ValueError(
-            "Dimensions de l'étiquette invalides."
+            "Hauteur de l'étiquette invalide."
         )
 
+    # Image blanche.
     img = Image.new(
         "RGB",
         (width, height),
@@ -583,7 +684,7 @@ def build_etiquette_produit_png(
     draw = ImageDraw.Draw(img)
 
     # ========================================================
-    # 2. POLICES AGRANDIES ET EN GRAS
+    # 3. POLICES EN GRAS
     # ========================================================
 
     font_title = _load_font(26)
@@ -596,25 +697,10 @@ def build_etiquette_produit_png(
 
     font_poids = _load_font(36)
 
-    font_code = _load_font(17)
+    font_code = _load_font(19)
 
     # ========================================================
-    # 3. UUID PRODUITLINE
-    # ========================================================
-
-    if not produit_line.uuid:
-
-        raise ValueError(
-            f"La ProduitLine #{produit_line.pk} "
-            "ne possède pas d'UUID."
-        )
-
-    qr_content = (
-        f"PL:{produit_line.uuid}"
-    )
-
-    # ========================================================
-    # 4. CODE ÉTIQUETTE
+    # 4. RÉFÉRENCE COMMERCIALE
     # ========================================================
 
     code_etiquette = build_code_etiquette(
@@ -691,86 +777,74 @@ def build_etiquette_produit_png(
     )
 
     # ========================================================
-    # 8. ZONES D'IMPRESSION
+    # 8. DÉLIMITATION DES DEUX FACES
     # ========================================================
 
-    fold_x = mm_to_px(COLUMN_WIDTH_MM)
-    fold_margin = mm_to_px(0.75)
+    fold_x = mm_to_px(
+        COLUMN_WIDTH_MM
+    )
 
-    # Face gauche : QR code et référence.
+    # Face gauche : QR Code et référence.
     left_x1 = margin_left
-    left_x2 = fold_x - fold_margin
 
-    left_width = left_x2 - left_x1
+    left_x2 = (
+        fold_x - fold_margin
+    )
+
+    left_width = (
+        left_x2 - left_x1
+    )
 
     # Face droite : informations du bijou.
-    right_x1 = fold_x + fold_margin
-    right_x2 = width - margin_right
+    right_x1 = (
+        fold_x + fold_margin
+    )
+
+    right_x2 = (
+        width - margin_right
+    )
+
+    right_width = (
+        right_x2 - right_x1
+    )
 
     # Limites verticales.
     top = margin_top
-    bottom = height - margin_bottom
 
-    code_height = 16
-    code_gap = mm_to_px(1)
-
-    # ========================================================
-    # 9. GÉNÉRATION DU QR CODE
-    # ========================================================
-
-    qr = qrcode.QRCode(
-        version=None,
-        error_correction=qrcode.constants.ERROR_CORRECT_M,
-        box_size=1,
-        border=4,
+    bottom = (
+        height - margin_bottom
     )
 
-    qr.add_data(qr_content)
-    qr.make(fit=True)
-
-    modules = (
-        qr.modules_count
-        + 2 * qr.border
-    )
-
-    max_qr_size = min(
-        mm_to_px(QR_MAX_SIZE_MM),
-        left_width,
-        content_height
-        - code_height
-        - code_gap,
-    )
-
-    box_size = (
-        max_qr_size // modules
-    )
-
-    if box_size < 2:
+    if (
+        left_width <= 0
+        or right_width <= 0
+    ):
 
         raise ValueError(
-            "Surface insuffisante pour générer "
-            "un QR code lisible."
+            "Les faces de l'étiquette "
+            "possèdent des dimensions invalides."
         )
 
-    qr.box_size = box_size
+    code_height = mm_to_px(
+        CODE_HEIGHT_MM
+    )
 
-    qr_img = qr.make_image(
-        fill_color="black",
-        back_color="white",
-    ).convert("RGB")
-
-    qr_size = qr_img.width
+    code_gap = mm_to_px(
+        CODE_GAP_MM
+    )
 
     # ========================================================
-    # 10. CENTRAGE DU QR CODE ET DE SA RÉFÉRENCE
+    # 9. AJUSTEMENT DE LA RÉFÉRENCE COMMERCIALE
     # ========================================================
 
-    # Ajustement de la police de la référence.
+    # La référence utilise toute la largeur de la face gauche,
+    # et non uniquement la largeur du QR Code.
+
     font_code, code_bbox = _fit_font(
         draw=draw,
         text=code_etiquette,
         font=font_code,
-        max_width=qr_size,
+        max_width=left_width,
         max_height=code_height,
     )
 
@@ -778,17 +852,36 @@ def build_etiquette_produit_png(
         code_bbox[3] - code_bbox[1]
     )
 
-    # Hauteur totale du QR code et de sa référence.
+    # ========================================================
+    # 10. GÉNÉRATION DU QR CODE
+    # ========================================================
+
+    max_qr_size = min(
+        mm_to_px(QR_MAX_SIZE_MM),
+        left_width,
+        content_height
+        - actual_code_height
+        - code_gap,
+    )
+
+    qr_img = _build_qr_image(
+        qr_content=qr_content,
+        max_size_px=max_qr_size,
+    )
+
+    qr_size = qr_img.width
+
+    # ========================================================
+    # 11. CENTRAGE DU QR CODE ET DE SA RÉFÉRENCE
+    # ========================================================
+
     block_height = (
         qr_size
         + code_gap
         + actual_code_height
     )
 
-    # ========================================================
-    # CENTRAGE HORIZONTAL
-    # ========================================================
-
+    # Centrage horizontal.
     qr_offset_x = mm_to_px(
         QR_OFFSET_X_MM
     )
@@ -798,7 +891,6 @@ def build_etiquette_produit_png(
         + (left_width - qr_size) // 2
     )
 
-    # Décalage vers la droite sans dépasser la colonne.
     qr_x = max(
         left_x1,
         min(
@@ -807,10 +899,7 @@ def build_etiquette_produit_png(
         ),
     )
 
-    # ========================================================
-    # CENTRAGE VERTICAL
-    # ========================================================
-
+    # Centrage vertical.
     qr_y = (
         top
         + (
@@ -820,7 +909,7 @@ def build_etiquette_produit_png(
     )
 
     # ========================================================
-    # VÉRIFICATION DES LIMITES
+    # 12. VÉRIFICATION DES LIMITES D'IMPRESSION
     # ========================================================
 
     if (
@@ -831,27 +920,24 @@ def build_etiquette_produit_png(
     ):
 
         raise ValueError(
-            "Le QR code dépasse "
+            "Le QR Code dépasse "
             "la zone d'impression."
         )
 
-    # ========================================================
-    # INSERTION DU QR CODE
-    # ========================================================
-
+    # Insertion sans redimensionnement.
     img.paste(
         qr_img,
         (qr_x, qr_y),
     )
 
     # ========================================================
-    # 11. RÉFÉRENCE CENTRÉE SOUS LE QR CODE
+    # 13. RÉFÉRENCE SOUS LE QR CODE
     # ========================================================
 
     _center_text(
         draw=draw,
-        x1=qr_x,
-        x2=qr_x + qr_size,
+        x1=left_x1,
+        x2=left_x2,
         y=qr_y + qr_size + code_gap,
         text=code_etiquette,
         font=font_code,
@@ -859,7 +945,7 @@ def build_etiquette_produit_png(
     )
 
     # ========================================================
-    # 12. INFORMATIONS DU PRODUIT
+    # 14. INFORMATIONS DU PRODUIT
     # ========================================================
 
     informations = [
@@ -896,7 +982,7 @@ def build_etiquette_produit_png(
     ]
 
     # ========================================================
-    # 13. CENTRAGE DES INFORMATIONS DU PRODUIT
+    # 15. CENTRAGE DES INFORMATIONS DU PRODUIT
     # ========================================================
 
     _center_text_block(
@@ -910,7 +996,7 @@ def build_etiquette_produit_png(
     )
 
     # ========================================================
-    # 14. ORIENTATION
+    # 16. ORIENTATION
     # ========================================================
 
     if ROTATE_LABEL:
@@ -920,7 +1006,7 @@ def build_etiquette_produit_png(
         )
 
     # ========================================================
-    # 15. SORTIE PNG MONOCHROME — PHOMEMO M221
+    # 17. CONVERSION MONOCHROME
     # ========================================================
 
     img = img.convert("L")
@@ -929,6 +1015,10 @@ def build_etiquette_produit_png(
         lambda pixel: 0 if pixel < 128 else 255,
         mode="1",
     )
+
+    # ========================================================
+    # 18. SORTIE PNG — PHOMEMO M221
+    # ========================================================
 
     output = BytesIO()
 
@@ -941,4 +1031,3 @@ def build_etiquette_produit_png(
     output.seek(0)
 
     return output
-

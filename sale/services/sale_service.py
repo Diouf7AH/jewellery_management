@@ -13,6 +13,8 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 
 from purchase.models import ProduitLine
+from purchase.services.qr_code_service import (decode_qr_content,
+                                               validate_produit_line_id)
 from sale.models import Client, Facture, Vente, VenteAutre, VenteProduit
 from sale.services.client_bijouterie_service import verifier_client_associe
 from sale.services.client_service import recuperer_ou_creer_client
@@ -20,7 +22,6 @@ from sale.services.sale_context_service import \
     resolve_vendor_and_bijouterie_for_sale
 from sale.services.vendor_stock_service import ensure_vendor_stock_available
 from store.models import MarquePurete
-from vendor.services.qr_scan_service import decode_etiquette_qr
 
 ZERO = Decimal("0.00")
 TWOPLACES = Decimal("0.01")
@@ -361,7 +362,6 @@ def upsert_client_for_payment(
 
     return client
 
-
 # ============================================================
 # 6. RECHERCHE PRODUITLINE PAR ID OU QR
 # ============================================================
@@ -372,30 +372,64 @@ def resolve_produit_line_for_sale(
     index,
 ):
     """
-    Résout une ProduitLine.
+    Résout une ProduitLine pour la création d'une vente.
 
-    Accepte :
-        produit_line_id
-    OU :
-        qr = PL:<uuid>
+    Deux modes d'identification sont autorisés :
 
-    Ne modifie jamais le stock.
+    1. Recherche manuelle :
+        produit_line_id = 1254
+
+    2. Recherche automatique par QR Code :
+        qr = PL:1254
+
+    Un seul mode d'identification doit être fourni.
+
+    Les deux modes utilisent l'identifiant entier
+    de ProduitLine.
+
+    L'UUID reste conservé dans la base de données.
+
+    Ce service :
+        - Ne réserve aucun stock.
+        - Ne consomme aucun stock.
+        - Ne crée aucun mouvement d'inventaire.
+        - Ne modifie aucune quantité.
+
+    Les permissions, la bijouterie et la disponibilité
+    du stock vendeur sont vérifiées dans
+    create_sale_one_vendor().
     """
 
+    # ========================================================
+    # 6.1. VALIDATION DE L'OBJET
+    # ========================================================
+
     if not isinstance(item, dict):
+
         raise ValidationError({
             f"produits[{index}]": (
                 "Un objet JSON est attendu."
             )
         })
 
+    # ========================================================
+    # 6.2. RÉCUPÉRATION DES IDENTIFIANTS
+    # ========================================================
+
     line_id = item.get("produit_line_id")
+
     qr = item.get("qr")
 
     has_id = line_id not in (None, "")
+
     has_qr = qr not in (None, "")
 
+    # ========================================================
+    # 6.3. UN SEUL MODE D'IDENTIFICATION
+    # ========================================================
+
     if has_id == has_qr:
+
         raise ValidationError({
             f"produits[{index}]": (
                 "Fournissez exactement "
@@ -403,47 +437,83 @@ def resolve_produit_line_for_sale(
             )
         })
 
+    # ========================================================
+    # 6.4. RECHERCHE MANUELLE PAR IDENTIFIANT
+    # ========================================================
+
     if has_id:
 
-        pk = sale_positive_int(
+        produit_line_id = sale_positive_int(
             line_id,
             field=(
                 f"produits[{index}].produit_line_id"
             ),
         )
 
-        ligne = (
-            ProduitLine.objects
-            .filter(pk=pk)
-            .first()
-        )
+        try:
+
+            produit_line_id = validate_produit_line_id(
+                produit_line_id
+            )
+
+        except ValueError as exc:
+
+            raise ValidationError({
+                f"produits[{index}].produit_line_id": (
+                    str(exc)
+                )
+            }) from exc
+
+    # ========================================================
+    # 6.5. RECHERCHE AUTOMATIQUE PAR QR CODE
+    # ========================================================
 
     else:
 
         try:
-            line_uuid = decode_etiquette_qr(qr)
 
-        except (
-            ValueError,
-            TypeError,
-            AttributeError,
-        ) as exc:
+            # Exemple :
+            # PL:1254 -> 1254
+
+            produit_line_id = decode_qr_content(
+                qr
+            )
+
+        except ValueError as exc:
+
             raise ValidationError({
-                f"produits[{index}].qr": str(exc)
+                f"produits[{index}].qr": (
+                    str(exc)
+                )
             }) from exc
 
-        ligne = (
-            ProduitLine.objects
-            .filter(uuid=line_uuid)
-            .first()
+    # ========================================================
+    # 6.6. RECHERCHE UNIQUE DE PRODUITLINE
+    # ========================================================
+
+    ligne = (
+        ProduitLine.objects
+        .filter(
+            pk=produit_line_id
         )
+        .first()
+    )
+
+    # ========================================================
+    # 6.7. VÉRIFICATION DE L'EXISTENCE
+    # ========================================================
 
     if ligne is None:
+
         raise ValidationError({
             f"produits[{index}]": (
                 "Ligne de produit introuvable."
             )
         })
+
+    # ========================================================
+    # 6.8. RETOUR DE LA PRODUITLINE
+    # ========================================================
 
     return ligne
 
@@ -459,28 +529,47 @@ def create_sale_one_vendor(
     payload: Dict,
 ) -> tuple[Vente, Facture | None, int]:
     """
-    Crée une vente Rio-Gold pour un seul vendeur.
+    Crée une vente RIO-GOLD pour un seul vendeur.
 
-    Bijoux seuls :
+    TYPES DE VENTES AUTORISÉS
+    -------------------------
+
+    1. Bijoux uniquement :
         Vente + VenteProduit + Facture proforma.
 
-    Vente mixte :
-        Vente + VenteProduit + VenteAutre
-        + Facture proforma.
-
-    Prestations seules :
+    2. Prestations uniquement :
         Vente + VenteAutre.
         Aucune facture.
+        Reçu après paiement.
 
-    Règles de stock :
-        - Vérification de la disponibilité.
-        - Aucune réservation.
-        - Aucune consommation à la création.
-        - Aucun mouvement SALE_OUT à la création.
-        - Consommation uniquement après paiement intégral.
+    VENTES MIXTES
+    -------------
 
-    Retour :
-        (vente, facture_ou_none, 0)
+    La création de nouvelles ventes mixtes
+    (bijoux + prestations) est interdite.
+
+    Les anciennes ventes mixtes restent conservées
+    dans la base de données.
+
+    IDENTIFICATION DES BIJOUX
+    -------------------------
+
+    - Recherche manuelle : produit_line_id.
+    - Recherche automatique : qr = PL:<id ProduitLine>.
+
+    RÈGLES DE STOCK
+    ---------------
+
+    - Vérification de la disponibilité.
+    - Aucune réservation.
+    - Aucune consommation à la création.
+    - Aucun mouvement SALE_OUT à la création.
+    - Consommation uniquement après paiement intégral.
+
+    RETOUR
+    ------
+
+    (vente, facture_ou_none, 0)
     """
 
     # ========================================================
@@ -511,11 +600,28 @@ def create_sale_one_vendor(
             "client": "Un objet JSON est attendu."
         })
 
+    # --------------------------------------------------------
+    # INTERDICTION DES VENTES VIDES
+    # --------------------------------------------------------
+
     if not produits_in and not autres_in:
         raise ValidationError({
             "vente": (
                 "Au moins un bijou ou une prestation "
                 "est obligatoire."
+            )
+        })
+
+    # --------------------------------------------------------
+    # INTERDICTION DES NOUVELLES VENTES MIXTES
+    # --------------------------------------------------------
+
+    if produits_in and autres_in:
+        raise ValidationError({
+            "vente": (
+                "Les ventes mixtes ne sont plus autorisées. "
+                "Veuillez créer une vente de bijoux et "
+                "une vente de prestations séparément."
             )
         })
 
@@ -561,6 +667,10 @@ def create_sale_one_vendor(
 
     for index, item in enumerate(produits_in):
 
+        # Identification par :
+        # - produit_line_id
+        # - QR Code PL:<id ProduitLine>
+
         produit_line = resolve_produit_line_for_sale(
             item,
             index=index,
@@ -593,6 +703,10 @@ def create_sale_one_vendor(
                     "ne peuvent pas être négatifs."
                 )
             })
+
+        # ----------------------------------------------------
+        # REGROUPEMENT PAR PRODUITLINE
+        # ----------------------------------------------------
 
         if line_id in grouped:
 
@@ -700,12 +814,20 @@ def create_sale_one_vendor(
         produit_line = produit_lines[line_id]
         produit = produit_line.produit
 
+        # ----------------------------------------------------
+        # VÉRIFICATION DU LOT
+        # ----------------------------------------------------
+
         if not produit_line.lot_id:
             raise ValidationError({
                 f"produit_line_{line_id}": (
                     "Lot manquant."
                 )
             })
+
+        # ----------------------------------------------------
+        # VÉRIFICATION DE LA BIJOUTERIE
+        # ----------------------------------------------------
 
         if (
             produit_line.lot.achat.bijouterie_id
@@ -762,6 +884,10 @@ def create_sale_one_vendor(
                     "supérieur à zéro."
                 )
             })
+
+        # ----------------------------------------------------
+        # POURCENTAGE OCCASION
+        # ----------------------------------------------------
 
         pourcentage = sale_decimal(
             produit_line.pourcentage_occasion,
@@ -835,6 +961,10 @@ def create_sale_one_vendor(
                 )
             })
 
+        # ----------------------------------------------------
+        # AJOUT DU BIJOU PRÉPARÉ
+        # ----------------------------------------------------
+
         lignes_preparees.append({
             "produit_line": produit_line,
             "quantite": quantite,
@@ -845,6 +975,9 @@ def create_sale_one_vendor(
     # ========================================================
     # 7. PRÉPARATION DES PRESTATIONS
     # ========================================================
+
+    # Cette section est utilisée uniquement lorsque
+    # la vente ne contient aucun bijou.
 
     types_autorises = {
         choice[0]
@@ -862,6 +995,10 @@ def create_sale_one_vendor(
                 )
             })
 
+        # ----------------------------------------------------
+        # TYPE DE PRESTATION
+        # ----------------------------------------------------
+
         type_autre = item.get("type_autre")
 
         if type_autre not in types_autorises:
@@ -871,10 +1008,18 @@ def create_sale_one_vendor(
                 )
             })
 
+        # ----------------------------------------------------
+        # QUANTITÉ
+        # ----------------------------------------------------
+
         quantite = sale_positive_int(
             item.get("quantite", 1),
             field=f"autres[{index}].quantite",
         )
+
+        # ----------------------------------------------------
+        # PRIX UNITAIRE
+        # ----------------------------------------------------
 
         prix_unitaire = sale_decimal(
             item.get("prix_unitaire"),
@@ -887,6 +1032,10 @@ def create_sale_one_vendor(
                     "Le prix ne peut pas être négatif."
                 )
             })
+
+        # ----------------------------------------------------
+        # AJOUT DE LA PRESTATION PRÉPARÉE
+        # ----------------------------------------------------
 
         prestations_preparees.append({
             "type_autre": type_autre,
@@ -950,8 +1099,13 @@ def create_sale_one_vendor(
             bijouterie=bijouterie,
         )
 
+    # --------------------------------------------------------
+    # CLIENT DES PRESTATIONS
+    # --------------------------------------------------------
+
     # Les prestations seules ne demandent pas
     # les informations du client à la création.
+    #
     # Elles seront demandées au paiement.
 
     if not lignes_preparees and client is not None:
@@ -1015,12 +1169,17 @@ def create_sale_one_vendor(
         #
         # Aucun changement de quantite_vendue.
         #
+        # Aucun changement de ProduitLine.quantite.
+        #
         # Le stock reste disponible jusqu'au
         # paiement intégral de la facture.
 
     # ========================================================
     # 12. CRÉATION DES PRESTATIONS
     # ========================================================
+
+    # Les prestations sont créées uniquement
+    # dans une vente sans bijoux.
 
     for data in prestations_preparees:
 
@@ -1043,11 +1202,22 @@ def create_sale_one_vendor(
 
     if not lignes_preparees:
 
+        # Vente de prestations uniquement.
+        #
+        # Aucune facture proforma.
+        # Aucune facture finale.
+        #
+        # Le reçu sera généré après paiement
+        # par le circuit d'encaissement des prestations.
+
         return vente, None, 0
 
     # ========================================================
     # 15. CONFIGURATION TVA
     # ========================================================
+
+    # Cette section concerne uniquement
+    # les ventes de bijoux.
 
     appliquer_tva = bool(
         bijouterie.appliquer_tva
@@ -1101,6 +1271,7 @@ def create_sale_one_vendor(
     # ========================================================
 
     # Aucun mouvement d'inventaire créé.
+    #
     # Le troisième élément reste à zéro pour
     # conserver la compatibilité avec les vues.
 
