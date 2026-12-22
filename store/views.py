@@ -2204,6 +2204,143 @@ class ProduitRechercheView(APIView):
         )
 
 
+# class ProduitListAPIView(APIView):
+#     """
+#     Liste paginée des produits du catalogue.
+
+#     Accessible uniquement aux administrateurs
+#     et aux managers.
+#     """
+
+#     renderer_classes = [UserRenderer]
+
+#     permission_classes = [
+#         IsStaffAuthenticated,
+#         IsAdminOrManager,
+#     ]
+
+#     @swagger_auto_schema(
+#         operation_summary="Lister les produits",
+#         operation_description="""
+#         Liste paginée des produits du catalogue.
+
+#         Fonctionnalités :
+#         - Recherche facultative par SKU
+#         - Recherche insensible à la casse
+#         - 20 produits par page par défaut
+#         - Maximum 100 produits par page
+
+#         Permissions :
+#         - Admin
+#         - Manager
+#         """,
+#         manual_parameters=[
+#             openapi.Parameter(
+#                 "search",
+#                 openapi.IN_QUERY,
+#                 description="Rechercher par SKU",
+#                 type=openapi.TYPE_STRING,
+#                 required=False,
+#             ),
+#             openapi.Parameter(
+#                 "page",
+#                 openapi.IN_QUERY,
+#                 description="Numéro de page",
+#                 type=openapi.TYPE_INTEGER,
+#                 required=False,
+#             ),
+#             openapi.Parameter(
+#                 "page_size",
+#                 openapi.IN_QUERY,
+#                 description="Nombre de produits par page (max 100)",
+#                 type=openapi.TYPE_INTEGER,
+#                 required=False,
+#             ),
+#         ],
+#         responses={
+#             200: openapi.Response(
+#                 description="Liste paginée des produits"
+#             ),
+#             403: openapi.Response(
+#                 description="Accès refusé"
+#             ),
+#             404: openapi.Response(
+#                 description="Page introuvable"
+#             ),
+#         },
+#         tags=["Produit"],
+#     )
+#     def get(self, request):
+
+#         # ==========================================
+#         # 1. RECHERCHE PAR SKU
+#         # ==========================================
+
+#         search = (
+#             request.query_params.get("search") or ""
+#         ).strip()
+
+#         # ==========================================
+#         # 2. QUERYSET OPTIMISÉ
+#         # ==========================================
+
+#         queryset = (
+#             Produit.objects
+#             .select_related(
+#                 "categorie",
+#                 "purete",
+#                 "marque",
+#                 "modele",
+#             )
+#         )
+
+#         # ==========================================
+#         # 3. FILTRE SKU
+#         # ==========================================
+
+#         if search:
+#             queryset = queryset.filter(
+#                 sku__icontains=search
+#             )
+
+#         # ==========================================
+#         # 4. TRI STABLE
+#         # ==========================================
+
+#         queryset = queryset.order_by("-pk")
+
+#         # ==========================================
+#         # 5. PAGINATION
+#         # ==========================================
+
+#         paginator = ProduitPagination()
+
+#         page = paginator.paginate_queryset(
+#             queryset,
+#             request,
+#             view=self,
+#         )
+
+#         # ==========================================
+#         # 6. SERIALIZER
+#         # ==========================================
+
+#         serializer = ProduitSerializer(
+#             page,
+#             many=True,
+#             context={
+#                 "request": request,
+#             },
+#         )
+
+#         # ==========================================
+#         # 7. RÉPONSE
+#         # ==========================================
+
+#         return paginator.get_paginated_response(
+#             serializer.data
+#         )
+
 class ProduitListAPIView(APIView):
     """
     Liste paginée des produits du catalogue.
@@ -2340,6 +2477,7 @@ class ProduitListAPIView(APIView):
         return paginator.get_paginated_response(
             serializer.data
         )
+
 
 class ProduitCreateAPIView(APIView):
     """

@@ -31,7 +31,7 @@ TEXT_GAP_MM = 1.5
 
 # QR code.
 QR_MAX_SIZE_MM = 14.5
-QR_OFFSET_X_MM = -2.5
+QR_OFFSET_X_MM = -3
 
 # Orientation.
 ROTATE_LABEL = False
