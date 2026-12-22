@@ -15,7 +15,6 @@ from purchase.services.qr_code_service import build_qr_content
 # CONFIGURATION ÉTIQUETTE RIO-GOLD
 # Imprimante : Phomemo M221
 # ============================================================
-
 DPI = 203
 
 LABEL_WIDTH_MM = 30
@@ -33,7 +32,7 @@ MARGIN_BOTTOM_MM = 2
 FOLD_MARGIN_MM = 0.5
 
 # Espacement des informations.
-TEXT_GAP_MM = 1.5
+TEXT_GAP_MM = 0.8
 
 # Configuration QR Code.
 QR_MAX_SIZE_MM = 14
@@ -41,13 +40,12 @@ QR_MIN_BOX_SIZE = 3
 QR_BORDER = 4
 QR_OFFSET_X_MM = 0
 
-# Référence commerciale sous le QR Code.
+# Référence commerciale.
 CODE_HEIGHT_MM = 2.5
 CODE_GAP_MM = 1
 
-# Orientation de l'étiquette.
+# Orientation.
 ROTATE_LABEL = False
-
 
 # ============================================================
 # CONVERSION MILLIMÈTRES / PIXELS
@@ -687,17 +685,17 @@ def build_etiquette_produit_png(
     # 3. POLICES EN GRAS
     # ========================================================
 
-    font_title = _load_font(26)
+    font_title = _load_font(20)
 
-    font_label = _load_font(22)
+    font_label = _load_font(16)
 
-    font_purete = _load_font(36)
+    font_purete = _load_font(26)
 
-    font_marque = _load_font(28)
+    font_marque = _load_font(22)
 
-    font_poids = _load_font(36)
+    font_poids = _load_font(26)
 
-    font_code = _load_font(19)
+    font_code = _load_font(15)
 
     # ========================================================
     # 4. RÉFÉRENCE COMMERCIALE
