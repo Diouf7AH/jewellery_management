@@ -1,5 +1,3 @@
-# vendor/services/sku_search_service.py
-
 from __future__ import annotations
 
 from django.core.exceptions import ValidationError
@@ -53,7 +51,6 @@ def rechercher_lots_par_sku(
     qr = str(qr or "").strip()
 
     if not sku and not qr:
-
         raise ValidationError({
             "recherche": (
                 "Le SKU ou le QR code est obligatoire."
@@ -61,7 +58,6 @@ def rechercher_lots_par_sku(
         })
 
     if sku and qr:
-
         raise ValidationError({
             "recherche": (
                 "Fournissez soit le SKU, soit le QR code, "
@@ -93,14 +89,14 @@ def rechercher_lots_par_sku(
             produit_line__lot__achat__bijouterie=bijouterie,
         )
         .annotate(
-            quantite_disponible=ExpressionWrapper(
+            stock_disponible_calcule=ExpressionWrapper(
                 F("quantite_allouee")
                 - F("quantite_vendue"),
                 output_field=IntegerField(),
             )
         )
         .filter(
-            quantite_disponible__gt=0
+            stock_disponible_calcule__gt=0
         )
     )
 
@@ -110,7 +106,6 @@ def rechercher_lots_par_sku(
 
     if sku:
 
-        # Recherche manuelle par SKU.
         stocks = stocks.filter(
             produit_line__produit__sku__iexact=sku
         )
@@ -119,18 +114,14 @@ def rechercher_lots_par_sku(
 
     else:
 
-        # Décodage du QR Base36 vers un ID numérique.
         try:
-
             produit_line_id = decode_qr_content(qr)
 
         except InvalidQRCodeError as exc:
-
             raise ValidationError({
                 "qr": str(exc)
             }) from exc
 
-        # Recherche directe par clé primaire.
         stocks = stocks.filter(
             produit_line_id=produit_line_id
         )
@@ -158,7 +149,6 @@ def rechercher_lots_par_sku(
     lignes = list(stocks)
 
     if not lignes:
-
         raise ValidationError({
             "recherche": (
                 "Aucune ligne de lot disponible "
@@ -200,7 +190,7 @@ def rechercher_lots_par_sku(
             ),
 
             "quantite_disponible": (
-                stock.quantite_disponible
+                stock.stock_disponible_calcule
             ),
         })
 
