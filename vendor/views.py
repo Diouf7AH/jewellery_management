@@ -1309,12 +1309,95 @@ class VendorScanQRCodeAPIView(APIView):
             status=status.HTTP_200_OK,
         )
         
-
 class RechercheLotsParSKUAPIView(APIView):
-    permission_classes = [IsStaffAuthenticated]
+    """
+    Recherche les lignes de lots disponibles
+    dans le stock du vendeur.
 
+    Recherche manuelle par SKU ou automatique
+    par QR code Base36.
+    """
+
+    permission_classes = [
+        IsStaffAuthenticated,
+    ]
+
+    @swagger_auto_schema(
+        operation_summary="Rechercher les lots par SKU ou QR code",
+
+        operation_description=(
+            "Recherche les lignes de lots disponibles "
+            "dans le stock du vendeur autorisé.\n\n"
+            "- Fournir soit le SKU, soit le QR code.\n"
+            "- Ne pas fournir les deux simultanément.\n"
+            "- Format QR : PL:<ID_BASE36>.\n"
+            "- Exemple QR : PL:1 ou PL:2S.\n"
+            "- Administrateur ou manager : "
+            "vendor_email obligatoire.\n"
+            "- Vendeur : utilise son propre stock.\n"
+            "- Aucun stock n'est modifié."
+        ),
+
+        tags=["Vendor"],
+
+        manual_parameters=[
+            openapi.Parameter(
+                name="sku",
+                in_=openapi.IN_QUERY,
+                type=openapi.TYPE_STRING,
+                required=False,
+                description=(
+                    "SKU du produit pour une recherche manuelle. "
+                    "Laisser vide pour une recherche QR."
+                ),
+            ),
+
+            openapi.Parameter(
+                name="qr",
+                in_=openapi.IN_QUERY,
+                type=openapi.TYPE_STRING,
+                required=False,
+                description=(
+                    "QR code de la ProduitLine au format "
+                    "Base36. Exemple : PL:1."
+                ),
+            ),
+
+            openapi.Parameter(
+                name="vendor_email",
+                in_=openapi.IN_QUERY,
+                type=openapi.TYPE_STRING,
+                format="email",
+                required=False,
+                description=(
+                    "Email du vendeur. Obligatoire pour "
+                    "un administrateur ou un manager."
+                ),
+            ),
+        ],
+
+        responses={
+            200: openapi.Response(
+                description="Lignes de lots disponibles."
+            ),
+            400: openapi.Response(
+                description=(
+                    "Paramètres invalides, QR incorrect "
+                    "ou aucun stock disponible."
+                )
+            ),
+            401: openapi.Response(
+                description="Authentification requise."
+            ),
+            403: openapi.Response(
+                description="Accès non autorisé."
+            ),
+        },
+    )
     def get(self, request):
+
         try:
+
             resultat = rechercher_lots_par_sku(
                 user=request.user,
                 role=get_role_name(request.user),
@@ -1331,6 +1414,7 @@ class RechercheLotsParSKUAPIView(APIView):
             )
 
         except ValidationError as exc:
+
             return Response(
                 {
                     "errors": (
@@ -1341,6 +1425,7 @@ class RechercheLotsParSKUAPIView(APIView):
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
 
 class VendorDashboardView(APIView):
     """
