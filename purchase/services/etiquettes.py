@@ -16,24 +16,19 @@ DPI = 203
 LABEL_WIDTH_MM = 30
 LABEL_HEIGHT_MM = 40
 
-# Largeur de chaque colonne.
 COLUMN_WIDTH_MM = 15
 
-# Marges de sécurité.
-MARGIN_LEFT_MM = 0.25
-MARGIN_RIGHT_MM = 0.25
+MARGIN_LEFT_MM = 0.75
+MARGIN_RIGHT_MM = 0.75
 MARGIN_TOP_MM = 2
 MARGIN_BOTTOM_MM = 2
 
-# Espacements.
 GAP_MM = 0.5
 TEXT_GAP_MM = 1.5
 
-# QR code.
-QR_MAX_SIZE_MM = 19
+QR_MAX_SIZE_MM = 13
 QR_OFFSET_X_MM = 0
 
-# Orientation.
 ROTATE_LABEL = False
 
 def mm_to_px(mm):
@@ -699,27 +694,23 @@ def build_etiquette_produit_png(
     # 8. ZONES D'IMPRESSION
     # ========================================================
 
-    available_width = content_width - gap
+    fold_x = mm_to_px(COLUMN_WIDTH_MM)
+    fold_margin = mm_to_px(0.75)
 
-    # Répartition équilibrée des deux colonnes.
-    left_width = mm_to_px(19)
-
-    # Colonne gauche : QR code et référence.
+    # Face gauche : QR code et référence.
     left_x1 = margin_left
+    left_x2 = fold_x - fold_margin
 
-    left_x2 = left_x1 + left_width
+    left_width = left_x2 - left_x1
 
-    # Colonne droite : informations du bijou.
-    right_x1 = left_x2 + gap
-
+    # Face droite : informations du bijou.
+    right_x1 = fold_x + fold_margin
     right_x2 = width - margin_right
 
     # Limites verticales.
     top = margin_top
-
     bottom = height - margin_bottom
 
-    # Dimensions de la référence.
     code_height = 16
     code_gap = mm_to_px(1)
 
@@ -729,20 +720,13 @@ def build_etiquette_produit_png(
 
     qr = qrcode.QRCode(
         version=None,
-        error_correction=(
-            qrcode.constants.ERROR_CORRECT_L
-        ),
+        error_correction=qrcode.constants.ERROR_CORRECT_M,
         box_size=1,
         border=4,
     )
 
-    qr.add_data(
-        qr_content
-    )
-
-    qr.make(
-        fit=True
-    )
+    qr.add_data(qr_content)
+    qr.make(fit=True)
 
     modules = (
         qr.modules_count
