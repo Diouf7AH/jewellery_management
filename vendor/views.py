@@ -30,7 +30,10 @@ from backend.roles import ROLE_ADMIN, ROLE_MANAGER, ROLE_VENDOR, get_role_name
 from inventory.models import Bucket, InventoryMovement, MovementType
 from purchase.models import Lot, ProduitLine
 from purchase.services.etiquettes import build_code_etiquette
-from purchase.services.qr_code_service import QR_PREFIX, build_qr_content
+from purchase.services.qr_code_service import (QR_PREFIX, InvalidQRCodeError,
+                                               build_qr_content,
+                                               build_qr_content_from_id,
+                                               decode_qr_content)
 from sale.models import Facture, VenteProduit
 from staff.models import Manager
 from stock.models import Stock, VendorStock
@@ -966,7 +969,7 @@ class VendorScanQRCodeAPIView(APIView):
                 # Exemple :
                 # PL:1254 -> 1254
 
-                produit_line_id = decode_etiquette_qr(
+                produit_line_id = decode_qr_content(
                     qr_code
                 )
 
@@ -974,7 +977,7 @@ class VendorScanQRCodeAPIView(APIView):
                     produit_line_id
                 )
 
-            except ValueError as exc:
+            except InvalidQRCodeError as exc:
 
                 erreurs_validation.append(
                     {
@@ -1101,9 +1104,18 @@ class VendorScanQRCodeAPIView(APIView):
             quantite_demandee,
         ) in compteurs.items():
 
-            qr_code = (
-                f"{QR_PREFIX}{produit_line_id}"
+            qr_code = build_qr_content_from_id(
+                produit_line_id
             )
+
+            # ------------------------------------------------
+            # 9.1. RÉCUPÉRER LA PRODUITLINE
+            # ------------------------------------------------
+
+            produit_line = produit_lines_map.get(
+                produit_line_id
+            )
+
 
             # ------------------------------------------------
             # 9.1. RÉCUPÉRER LA PRODUITLINE
