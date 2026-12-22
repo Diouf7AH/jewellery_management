@@ -31,7 +31,7 @@ TEXT_GAP_MM = 1.5
 
 # QR code.
 QR_MAX_SIZE_MM = 14.5
-QR_OFFSET_X_MM = -3
+QR_OFFSET_X_MM = 0
 
 # Orientation.
 ROTATE_LABEL = False
@@ -721,8 +721,7 @@ def build_etiquette_produit_png(
 
     # Dimensions de la référence.
     code_height = 16
-
-    code_gap = 2
+    code_gap = mm_to_px(1)
 
     # ========================================================
     # 9. GÉNÉRATION DU QR CODE
@@ -937,8 +936,15 @@ def build_etiquette_produit_png(
         )
 
     # ========================================================
-    # 15. SORTIE PNG
+    # 15. SORTIE PNG MONOCHROME — PHOMEMO M221
     # ========================================================
+
+    img = img.convert("L")
+
+    img = img.point(
+        lambda pixel: 0 if pixel < 128 else 255,
+        mode="1",
+    )
 
     output = BytesIO()
 
