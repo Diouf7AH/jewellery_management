@@ -6,6 +6,7 @@ from decimal import Decimal
 from django.core.exceptions import ValidationError
 from rest_framework import serializers
 
+from purchase.services.qr_code_service import build_qr_content
 from stock.models import Stock, VendorStock
 from store.serializers import ProduitSerializer
 
@@ -502,16 +503,38 @@ class StockDisponiblePourVendeurSerializer(
         return str(marque)
     
     
+# ============================================================
+# STOCK VENDEUR
+# ============================================================
 
 class VendorStockSerializer(serializers.ModelSerializer):
+    """
+    Représentation du stock affecté à un vendeur.
 
-    # 1. Informations complètes du produit
+    Le QR code identifie la ProduitLine et non :
+    - le produit du catalogue ;
+    - le VendorStock ;
+    - le lot.
+
+    Format QR : PL:<ID_BASE36>.
+
+    Le QR code est généré par le service central
+    utilisé également pour les étiquettes physiques.
+    """
+
+    # ========================================================
+    # 1. INFORMATIONS COMPLETES DU PRODUIT
+    # ========================================================
+
     produit = ProduitSerializer(
         source="produit_line.produit",
         read_only=True,
     )
 
-    # 2. Traçabilité
+    # ========================================================
+    # 2. TRACABILITE
+    # ========================================================
+
     produit_line_id = serializers.IntegerField(
         source="produit_line.id",
         read_only=True,
@@ -531,9 +554,17 @@ class VendorStockSerializer(serializers.ModelSerializer):
         allow_null=True,
     )
 
-    # 3. Stock vendeur
+    # ========================================================
+    # 3. STOCK VENDEUR
+    # ========================================================
+
     quantite_disponible = serializers.SerializerMethodField()
+
     poids_disponible = serializers.SerializerMethodField()
+
+    # ========================================================
+    # 4. META
+    # ========================================================
 
     class Meta:
         model = VendorStock
@@ -555,22 +586,46 @@ class VendorStockSerializer(serializers.ModelSerializer):
 
         read_only_fields = fields
 
+    # ========================================================
+    # 5. QR CODE CENTRALISE — BASE36
+    # ========================================================
+
     def get_qr(self, obj):
+        """
+        Retourne exactement le même contenu QR
+        que celui imprimé sur l'étiquette physique.
+
+        Exemples :
+            ProduitLine ID 1   -> PL:1
+            ProduitLine ID 10  -> PL:A
+            ProduitLine ID 100 -> PL:2S
+        """
+
         produit_line = obj.produit_line
 
-        if not produit_line or not produit_line.uuid:
+        if produit_line is None:
             return None
 
-        return f"PL:{produit_line.uuid}"
+        return build_qr_content(produit_line)
+
+    # ========================================================
+    # 6. QUANTITE DISPONIBLE
+    # ========================================================
 
     def get_quantite_disponible(self, obj):
+
         return max(
             (obj.quantite_allouee or 0)
             - (obj.quantite_vendue or 0),
             0,
         )
 
+    # ========================================================
+    # 7. POIDS DISPONIBLE
+    # ========================================================
+
     def get_poids_disponible(self, obj):
+
         produit_line = obj.produit_line
 
         if not produit_line or not produit_line.produit:
@@ -585,6 +640,4 @@ class VendorStockSerializer(serializers.ModelSerializer):
             Decimal(str(produit.poids))
             * Decimal(str(self.get_quantite_disponible(obj)))
         )
-        
-        
 
