@@ -2,44 +2,36 @@
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict
-from datetime import date
-from datetime import date as ddate
-from datetime import datetime, time, timedelta
+from collections import Counter
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.core.paginator import EmptyPage, Paginator
-from django.db.models import (Avg, Case, Count, DecimalField,
-                              ExpressionWrapper, F, IntegerField, OuterRef, Q,
-                              Subquery, Sum, Value, When)
-from django.db.models.functions import (Coalesce, TruncDate, TruncDay,
-                                        TruncMonth, TruncWeek)
+from django.db.models import (Case, Count, DecimalField, ExpressionWrapper, F,
+                              IntegerField, Sum, Value, When)
+from django.db.models.functions import Coalesce, TruncDate, TruncMonth
 from django.utils import timezone
 from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
-from rest_framework import generics, permissions, status
-from rest_framework.permissions import IsAuthenticated
+from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from backend.permissions import IsStaffAuthenticated
 from backend.query_scopes import scope_bijouterie_q
 from backend.roles import ROLE_ADMIN, ROLE_MANAGER, ROLE_VENDOR, get_role_name
-from inventory.models import Bucket, InventoryMovement, MovementType
-from purchase.models import Lot, ProduitLine
+from purchase.models import ProduitLine
 from purchase.services.etiquettes import build_code_etiquette
-from purchase.services.qr_code_service import (QR_PREFIX, InvalidQRCodeError,
+from purchase.services.qr_code_service import (InvalidQRCodeError,
                                                build_qr_content,
                                                build_qr_content_from_id,
                                                decode_qr_content)
-from sale.models import Facture, VenteProduit
-from staff.models import Manager
-from stock.models import Stock, VendorStock
+from sale.models import VenteProduit
+from stock.models import VendorStock
 from stock.serializers import VendorStockSerializer
-from vendor.services.qr_scan_service import (decode_etiquette_qr,
-                                             resolve_scan_vendor)
+from vendor.services.qr_scan_service import resolve_scan_vendor
 from vendor.services.sku_search_service import rechercher_lots_par_sku
 from vendor.services.vendor_service import get_connected_vendor
 

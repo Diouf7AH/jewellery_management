@@ -4,6 +4,7 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from rest_framework import serializers
 
+from purchase.services.qr_code_service import build_qr_content
 from store.models import Produit
 
 from .models import Achat, Fournisseur, Lot, ProduitLine
@@ -77,14 +78,17 @@ class ProduitLineOutSerializer(serializers.ModelSerializer):
     - etat : ProduitLine.etat
     - pourcentage_occasion : ProduitLine.pourcentage_occasion
     - poids_unitaire_achat : snapshot historique
+    - qr_code : identifiant ProduitLine encodé en Base36
 
-    L'UUID identifie de manière stable la ProduitLine
-    pour les étiquettes et QR codes.
+    L'UUID reste un identifiant technique stable.
+    Le QR code utilise le format PL:<ID_BASE36>.
     """
 
     produit = ProduitMiniSerializer(
         read_only=True,
     )
+
+    qr_code = serializers.SerializerMethodField()
 
     poids_unitaire_achat = serializers.DecimalField(
         max_digits=12,
@@ -115,6 +119,7 @@ class ProduitLineOutSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "uuid",
+            "qr_code",
             "numero_ligne_lot",
             "etat",
             "pourcentage_occasion",
@@ -127,8 +132,10 @@ class ProduitLineOutSerializer(serializers.ModelSerializer):
         ]
 
         read_only_fields = fields
-        
 
+    def get_qr_code(self, obj):
+        return build_qr_content(obj)
+    
 
 class ProduitLineMiniSerializer(serializers.ModelSerializer):
     """
@@ -158,6 +165,7 @@ class ProduitLineMiniSerializer(serializers.ModelSerializer):
         read_only=True,
     )
 
+    qr_code = serializers.SerializerMethodField()
     # ========================================================
     # ACHAT
     # ========================================================
@@ -325,6 +333,7 @@ class ProduitLineMiniSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "produit_line_uuid",
+            "qr_code",
             "numero_ligne_lot",
 
             # Achat
@@ -370,6 +379,9 @@ class ProduitLineMiniSerializer(serializers.ModelSerializer):
 
         read_only_fields = fields
         
+    
+    def get_qr_code(self, obj):
+        return build_qr_content(obj)
 
 
 class AchatBaseOutSerializer(serializers.ModelSerializer):
@@ -441,9 +453,10 @@ class LotOutSerializer(serializers.ModelSerializer):
     """
     Lot avec ses lignes produit.
 
-    Chaque ligne expose son UUID ProduitLine,
-    utilisé notamment pour l'identification
-    par QR code / étiquette.
+    Chaque ligne expose :
+    - son identifiant ;
+    - son UUID technique ;
+    - son QR code au format PL:<ID_BASE36>.
     """
 
     lignes = ProduitLineOutSerializer(
