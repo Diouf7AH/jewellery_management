@@ -10,11 +10,31 @@ from purchase.services.qr_code_service import build_qr_content
 from stock.models import Stock, VendorStock
 from store.serializers import ProduitSerializer
 
+# ============================================================
+# MIXIN QR CODE PRODUITLINE — BASE36
+# ============================================================
+
+class ProduitLineQRMixin(serializers.Serializer):
+    """
+    Génération centralisée du QR code d'une ProduitLine.
+
+    Format : PL:<ID_BASE36>.
+    """
+
+    qr = serializers.SerializerMethodField()
+
+    def get_qr(self, obj):
+        produit_line = obj.produit_line
+
+        if produit_line is None:
+            return None
+
+        return build_qr_content(produit_line)
 
 # ============================================================
 # Stock disponible dans une bijouterie
 # ============================================================
-class MagasinProduitDisponibleSerializer(
+class MagasinProduitDisponibleSerializer(ProduitLineQRMixin,
     serializers.ModelSerializer
 ):
     produit_line_id = serializers.IntegerField(
@@ -87,6 +107,7 @@ class MagasinProduitDisponibleSerializer(
             "id",
 
             "produit_line_id",
+            "qr",
             "produit_id",
             "produit_nom",
             "sku",
@@ -107,11 +128,11 @@ class MagasinProduitDisponibleSerializer(
         ]
 
         read_only_fields = fields
-        
+    
 # ============================================================
 # Serializer général du stock magasin
 # ============================================================
-class StockSerializer(serializers.ModelSerializer):
+class StockSerializer(ProduitLineQRMixin,serializers.ModelSerializer):
     bijouterie_id = serializers.IntegerField(
         source="bijouterie.id",
         read_only=True,
@@ -176,6 +197,7 @@ class StockSerializer(serializers.ModelSerializer):
             "stock_key",
 
             "produit_line_id",
+            "qr",
             "produit_id",
             "produit_nom",
             "sku",
@@ -188,7 +210,7 @@ class StockSerializer(serializers.ModelSerializer):
 
             "en_stock",
 
-            # Alias frontend explicites.
+            # Quantités de stock
             "quantite_recue",
             "quantite_magasin_disponible",
             "quantite_affectee_ou_sortie",
@@ -374,7 +396,7 @@ class StockToVendorAssignmentOutSerializer(
     )
 
 
-class StockDisponiblePourVendeurSerializer(
+class StockDisponiblePourVendeurSerializer(ProduitLineQRMixin,
     serializers.ModelSerializer
 ):
     stock_id = serializers.IntegerField(
@@ -459,6 +481,7 @@ class StockDisponiblePourVendeurSerializer(
             "stock_id",
 
             "produit_line_id",
+            "qr",
             "produit_id",
             "produit_nom",
             "sku",
@@ -502,12 +525,12 @@ class StockDisponiblePourVendeurSerializer(
 
         return str(marque)
     
-    
+
 # ============================================================
 # STOCK VENDEUR
 # ============================================================
 
-class VendorStockSerializer(serializers.ModelSerializer):
+class VendorStockSerializer(ProduitLineQRMixin,serializers.ModelSerializer):
     """
     Représentation du stock affecté à un vendeur.
 
@@ -539,8 +562,6 @@ class VendorStockSerializer(serializers.ModelSerializer):
         source="produit_line.id",
         read_only=True,
     )
-
-    qr = serializers.SerializerMethodField()
 
     lot_id = serializers.IntegerField(
         source="produit_line.lot.id",
@@ -590,24 +611,6 @@ class VendorStockSerializer(serializers.ModelSerializer):
     # 5. QR CODE CENTRALISE — BASE36
     # ========================================================
 
-    def get_qr(self, obj):
-        """
-        Retourne exactement le même contenu QR
-        que celui imprimé sur l'étiquette physique.
-
-        Exemples :
-            ProduitLine ID 1   -> PL:1
-            ProduitLine ID 10  -> PL:A
-            ProduitLine ID 100 -> PL:2S
-        """
-
-        produit_line = obj.produit_line
-
-        if produit_line is None:
-            return None
-
-        return build_qr_content(produit_line)
-
     # ========================================================
     # 6. QUANTITE DISPONIBLE
     # ========================================================
@@ -640,4 +643,6 @@ class VendorStockSerializer(serializers.ModelSerializer):
             Decimal(str(produit.poids))
             * Decimal(str(self.get_quantite_disponible(obj)))
         )
+        
+
 

@@ -8,9 +8,12 @@ from io import BytesIO
 from django.core.exceptions import ValidationError
 from django.core.files.base import ContentFile
 from django.db import transaction
+from pypdf import PdfReader
+from pypdf.errors import PdfReadError
 
 from sale.models import Facture, VenteProduit
 from sale.pdf.facture_A5_portrait import build_facture_a5_portrait_pdf
+from sale.pdf.facture_A5_portrait.theme import PAGE_SIZE
 from sale.services.facture_hash_service import verify_facture_hash
 from sale.services.facture_pdf_data_service import build_facture_pdf_data
 
@@ -229,29 +232,86 @@ def _nom_fichier_pdf(
         f"{facture.pk}.pdf"
     )
 
+
+def _valider_format_pdf_a5(
+    pdf_content: bytes,
+) -> None:
+    """
+    Vérifie que toutes les pages du PDF
+    respectent le format A5 portrait.
+
+    Dimensions :
+        148 x 210 mm.
+
+    Aucune modification du document PDF.
+    """
+
+    expected_width, expected_height = PAGE_SIZE
+
+    # Tolérance exprimée en points PDF.
+    tolerance = 0.5
+
+    try:
+        reader = PdfReader(
+            BytesIO(pdf_content)
+        )
+
+        if not reader.pages:
+            raise ValidationError({
+                "facture_pdf": (
+                    "Le PDF ne contient aucune page."
+                )
+            })
+
+        for index, page in enumerate(
+            reader.pages,
+            start=1,
+        ):
+
+            width = float(page.mediabox.width)
+            height = float(page.mediabox.height)
+
+            rotation = int(page.rotation or 0) % 360
+
+            if (
+                abs(width - expected_width) > tolerance
+                or abs(height - expected_height) > tolerance
+                or rotation != 0
+            ):
+                raise ValidationError({
+                    "facture_pdf": (
+                        f"La page {index} ne respecte pas "
+                        "le format A5 portrait."
+                    )
+                })
+
+    except PdfReadError as exc:
+        raise ValidationError({
+            "facture_pdf": (
+                "Le document PDF généré est illisible."
+            )
+        }) from exc
+
+
 # ============================================================
 # 4. GÉNÉRATION DU PDF
 # ============================================================
-
 def _generer_pdf_a5(data: dict) -> bytes:
     """
-    Génère le PDF A5 portrait en mémoire.
+    Génère et contrôle le PDF A5 portrait
+    en mémoire.
 
     Ne modifie aucune donnée Django.
     """
 
-    buffer = BytesIO()
+    with BytesIO() as buffer:
 
-    try:
         build_facture_a5_portrait_pdf(
             buffer,
             data,
         )
 
         pdf_content = buffer.getvalue()
-
-    finally:
-        buffer.close()
 
     if not pdf_content:
         raise ValidationError({
@@ -268,6 +328,11 @@ def _generer_pdf_a5(data: dict) -> bytes:
                 "un fichier PDF valide."
             )
         })
+
+    # Contrôle physique de toutes les pages.
+    _valider_format_pdf_a5(
+        pdf_content
+    )
 
     return pdf_content
 

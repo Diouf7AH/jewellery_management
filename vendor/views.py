@@ -649,7 +649,7 @@ class VendorScanQRCodeAPIView(APIView):
         ADMIN   : stock d'un vendeur de toute bijouterie.
 
     Format QR :
-        PL:<id ProduitLine>
+        PL:<ID_BASE36>
 
     Exemples :
         PL:1254
@@ -694,7 +694,7 @@ class VendorScanQRCodeAPIView(APIView):
             "- `vendor_email` : obligatoire pour manager et admin.\n\n"
 
             "**Règles :**\n"
-            "- Format QR : `PL:<id ProduitLine>`.\n"
+            "- Format QR : `PL:<ID_BASE36>`.\n"
             "- Exemple : `PL:1254`.\n"
             "- Maximum 100 scans par requête.\n"
             "- Les QR identiques sont regroupés.\n"
@@ -726,7 +726,7 @@ class VendorScanQRCodeAPIView(APIView):
                     maxItems=100,
                     description=(
                         "Liste des QR Codes au format "
-                        "PL:<id ProduitLine>. "
+                        "PL:<ID_BASE36>. "
                         "Les doublons sont autorisés."
                     ),
                     items=openapi.Items(
@@ -1099,15 +1099,6 @@ class VendorScanQRCodeAPIView(APIView):
             qr_code = build_qr_content_from_id(
                 produit_line_id
             )
-
-            # ------------------------------------------------
-            # 9.1. RÉCUPÉRER LA PRODUITLINE
-            # ------------------------------------------------
-
-            produit_line = produit_lines_map.get(
-                produit_line_id
-            )
-
 
             # ------------------------------------------------
             # 9.1. RÉCUPÉRER LA PRODUITLINE
