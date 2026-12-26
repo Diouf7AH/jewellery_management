@@ -9,10 +9,9 @@ from reportlab.pdfbase.pdfmetrics import stringWidth
 
 from sale.services.pdf_amount_validation import validate_pdf_amount
 
-from .header import _invoice_title, draw_header
 from .helpers import etat_label, format_purete
 from .theme import (BRAND_BLACK, CONTENT_BOTTOM, CONTENT_LEFT, CONTENT_RIGHT,
-                    CONTENT_WIDTH, DARK, GOLD_DARK, IVORY, LINE,
+                    CONTENT_WIDTH, DARK, GOLD, GOLD_DARK, IVORY, LINE,
                     RECAP_TITLE_OFFSET, SECTION_GAP, TABLE_HEADER_HEIGHT,
                     TABLE_ROW_DETAIL_HEIGHT, TABLE_ROW_HEIGHT, WHITE,
                     money_fcfa, safe)
@@ -20,10 +19,6 @@ from .theme import (BRAND_BLACK, CONTENT_BOTTOM, CONTENT_LEFT, CONTENT_RIGHT,
 # ============================================================
 # 1. DIMENSIONS DU TABLEAU
 # ============================================================
-
-FIRST_TABLE_OFFSET = 88 * mm
-
-CONTINUATION_TABLE_OFFSET = 55 * mm
 
 CELL_PADDING = 1 * mm
 
@@ -43,7 +38,6 @@ COLUMN_WIDTHS = {
 }
 
 ZERO = Decimal("0")
-
 
 # ============================================================
 # 2. VALIDATION DES VALEURS NUMÉRIQUES
@@ -367,24 +361,25 @@ def _draw_cell(
             text,
         )
 
-
 # ============================================================
 # 7. PRÉPARATION DES DONNÉES D'UNE LIGNE
 # ============================================================
 
 def _prepare_row(line, columns):
     """
-    Prépare les valeurs et calcule la hauteur
-    nécessaire avant le dessin.
+    Prépare une ligne de facture.
 
-    Compatible avec les bijoux et les anciennes
-    prestations des ventes mixtes.
+    Les montants sont récupérés depuis
+    facture_pdf_data_service.py.
+
+    Aucun calcul financier supplémentaire.
     """
 
     if not isinstance(line, dict):
 
         raise ValueError(
-            "Une ligne de facture doit être un dictionnaire."
+            "Une ligne de facture doit être "
+            "un dictionnaire."
         )
 
     line_type = safe(
@@ -400,6 +395,10 @@ def _prepare_row(line, columns):
             f"Type de ligne inconnu : {line_type}"
         )
 
+    # ========================================================
+    # DÉSIGNATION
+    # ========================================================
+
     label = safe(
         line.get("label")
     ).strip()
@@ -410,11 +409,25 @@ def _prepare_row(line, columns):
             "La désignation est obligatoire."
         )
 
+    # ========================================================
+    # QUANTITÉ
+    # ========================================================
+
     qty = _decimal_value(
         line.get("qty"),
         "quantite",
         strictly_positive=True,
     )
+
+    if qty != qty.to_integral_value():
+
+        raise ValueError(
+            "La quantité doit être entière."
+        )
+
+    # ========================================================
+    # TOTAL HISTORIQUE
+    # ========================================================
 
     total = validate_pdf_amount(
         line.get("total"),
@@ -423,13 +436,23 @@ def _prepare_row(line, columns):
 
     details = []
 
-    reduction = ZERO
+    remise_neuf = ZERO
 
-    # --------------------------------------------------------
+    reduction_occasion = ZERO
+
+    pourcentage = ZERO
+
+    reduction_lines = []
+
+    # ========================================================
     # BIJOU
-    # --------------------------------------------------------
+    # ========================================================
 
     if line_type == "bijou":
+
+        # ----------------------------------------------------
+        # POIDS
+        # ----------------------------------------------------
 
         poids = _decimal_value(
             line.get("poids"),
@@ -437,14 +460,31 @@ def _prepare_row(line, columns):
             strictly_positive=True,
         )
 
+        if poids != poids.quantize(
+            Decimal("0.001")
+        ):
+
+            raise ValueError(
+                "Le poids ne peut pas dépasser "
+                "trois décimales."
+            )
+
         poids_txt = (
             f"{_format_decimal(poids)} g"
         )
+
+        # ----------------------------------------------------
+        # PRIX DU GRAMME
+        # ----------------------------------------------------
 
         prix = validate_pdf_amount(
             line.get("prix_gramme"),
             "prix_gramme",
         )
+
+        # ----------------------------------------------------
+        # PURETÉ ET ÉTAT
+        # ----------------------------------------------------
 
         purete = format_purete(
             line.get("purete")
@@ -453,6 +493,29 @@ def _prepare_row(line, columns):
         etat = etat_label(
             line.get("etat")
         )
+
+        etat_code = safe(
+            line.get("etat_code")
+        ).strip().upper()
+
+        if purete:
+            details.append(purete)
+
+        if etat:
+            details.append(etat)
+
+        # ----------------------------------------------------
+        # REMISE SUR BIJOU NEUF
+        # ----------------------------------------------------
+
+        remise_neuf = validate_pdf_amount(
+            line.get("remise_neuf", ZERO),
+            "remise_neuf",
+        )
+
+        # ----------------------------------------------------
+        # RÉDUCTION SUR BIJOU D'OCCASION
+        # ----------------------------------------------------
 
         pourcentage = _decimal_value(
             line.get(
@@ -465,10 +528,11 @@ def _prepare_row(line, columns):
         if pourcentage > Decimal("100"):
 
             raise ValueError(
-                "Pourcentage de réduction supérieur à 100."
+                "Pourcentage de réduction "
+                "supérieur à 100."
             )
 
-        reduction = validate_pdf_amount(
+        reduction_occasion = validate_pdf_amount(
             line.get(
                 "reduction_occasion",
                 ZERO,
@@ -476,24 +540,65 @@ def _prepare_row(line, columns):
             "reduction_occasion",
         )
 
-        if purete:
+        # ----------------------------------------------------
+        # COHÉRENCE DES RÉDUCTIONS
+        # ----------------------------------------------------
 
-            details.append(purete)
+        if remise_neuf > ZERO and (
+            reduction_occasion > ZERO
+            or pourcentage > ZERO
+        ):
 
-        if etat:
-
-            details.append(etat)
-
-        if pourcentage > ZERO:
-
-            details.append(
-                f"Réduction : "
-                f"{_format_decimal(pourcentage)} %"
+            raise ValueError(
+                "Une remise neuf et une réduction "
+                "occasion ne peuvent pas être cumulées."
             )
 
-    # --------------------------------------------------------
+        if etat_code == "N" and (
+            reduction_occasion > ZERO
+            or pourcentage > ZERO
+        ):
+
+            raise ValueError(
+                "Réduction occasion interdite "
+                "sur un bijou neuf."
+            )
+
+        if etat_code == "O" and remise_neuf > ZERO:
+
+            raise ValueError(
+                "Remise neuf interdite "
+                "sur un bijou d'occasion."
+            )
+
+        # ----------------------------------------------------
+        # AFFICHAGE CONDITIONNEL
+        # ----------------------------------------------------
+
+        if remise_neuf > ZERO:
+
+            reduction_lines.append(
+                "Remise neuf : -"
+                + _money_cell(remise_neuf)
+            )
+
+        if reduction_occasion > ZERO:
+
+            if pourcentage > ZERO:
+
+                details.append(
+                    f"Réduction : "
+                    f"{_format_decimal(pourcentage)} %"
+                )
+
+            reduction_lines.append(
+                "Réduction occasion : -"
+                + _money_cell(reduction_occasion)
+            )
+
+    # ========================================================
     # ANCIENNE PRESTATION
-    # --------------------------------------------------------
+    # ========================================================
 
     else:
 
@@ -506,9 +611,9 @@ def _prepare_row(line, columns):
 
         details.append("Prestation")
 
-    # --------------------------------------------------------
+    # ========================================================
     # LARGEUR DE LA DÉSIGNATION
-    # --------------------------------------------------------
+    # ========================================================
 
     label_width = (
         columns["label"]["width"]
@@ -529,17 +634,15 @@ def _prepare_row(line, columns):
         label_width,
     )
 
+    # ========================================================
+    # HAUTEUR DYNAMIQUE
+    # ========================================================
+
     text_line_count = (
         len(label_lines)
         + len(detail_lines)
+        + len(reduction_lines)
     )
-
-    # Une ligne supplémentaire est réservée
-    # pour le montant de la réduction.
-
-    if reduction > ZERO:
-
-        text_line_count += 1
 
     row_height = (
         2 * ROW_PADDING
@@ -557,19 +660,29 @@ def _prepare_row(line, columns):
         minimum_height,
     )
 
+    # ========================================================
+    # RÉSULTAT
+    # ========================================================
+
     return {
         "type_ligne": line_type,
         "label_lines": label_lines,
         "detail_lines": detail_lines,
+
         "poids": poids_txt,
         "qty": _format_decimal(qty),
+
         "prix": _money_cell(prix),
         "total": _money_cell(total),
-        "reduction": reduction,
+
+        "remise_neuf": remise_neuf,
+        "pourcentage_occasion": pourcentage,
+        "reduction_occasion": reduction_occasion,
+
+        "reduction_lines": reduction_lines,
+
         "height": row_height,
     }
-
-
 # ============================================================
 # 8. EN-TÊTE DU TABLEAU
 # ============================================================
@@ -583,9 +696,7 @@ def draw_table_header(
     has_services=False,
 ):
     """
-    Dessine l'en-tête du tableau.
-
-    La devise FCFA est indiquée une seule fois.
+    En-tête jaune doré avec texte noir.
     """
 
     columns = _build_columns(
@@ -597,7 +708,11 @@ def draw_table_header(
 
     try:
 
-        c.setFillColor(BRAND_BLACK)
+        # ====================================================
+        # FOND JAUNE DORÉ
+        # ====================================================
+
+        c.setFillColor(GOLD)
 
         c.roundRect(
             left,
@@ -609,6 +724,10 @@ def draw_table_header(
             fill=1,
         )
 
+        # ====================================================
+        # TITRES DES COLONNES
+        # ====================================================
+
         y = y_top - 3 * mm
 
         headings = {
@@ -616,11 +735,13 @@ def draw_table_header(
             "label": "DÉSIGNATION",
             "poids": "POIDS",
             "qty": "QTÉ",
+
             "prix_gramme": (
                 "PRIX/G OU U."
                 if has_services
                 else "PRIX/G"
             ),
+
             "total": "TOTAL",
         }
 
@@ -633,7 +754,7 @@ def draw_table_header(
                 title,
                 font_name="Helvetica-Bold",
                 font_size=7,
-                color=WHITE,
+                color=BRAND_BLACK,
                 align=(
                     "left"
                     if key == "label"
@@ -641,7 +762,11 @@ def draw_table_header(
                 ),
             )
 
-        c.setFillColor(WHITE)
+        # ====================================================
+        # DEVISE
+        # ====================================================
+
+        c.setFillColor(BRAND_BLACK)
 
         c.setFont(
             "Helvetica",
@@ -675,15 +800,15 @@ def _draw_prepared_row(
     prepared,
 ):
     """
-    Dessine une ligne dans un rectangle
-    dont la hauteur est déjà calculée.
+    Dessine une ligne de facture.
+
+    Affiche les remises et réductions
+    uniquement lorsqu'elles sont non nulles.
     """
 
     row_height = prepared["height"]
 
-    y_bottom = (
-        y_top - row_height
-    )
+    y_bottom = y_top - row_height
 
     first_y = (
         y_top
@@ -695,9 +820,9 @@ def _draw_prepared_row(
 
     try:
 
-        # ----------------------------------------------------
+        # ====================================================
         # FOND ALTERNÉ
-        # ----------------------------------------------------
+        # ====================================================
 
         c.setFillColor(
             IVORY
@@ -714,9 +839,9 @@ def _draw_prepared_row(
             fill=1,
         )
 
-        # ----------------------------------------------------
-        # NUMÉRO
-        # ----------------------------------------------------
+        # ====================================================
+        # NUMÉRO DE LIGNE
+        # ====================================================
 
         _draw_cell(
             c,
@@ -727,9 +852,9 @@ def _draw_prepared_row(
             align="center",
         )
 
-        # ----------------------------------------------------
+        # ====================================================
         # DÉSIGNATION
-        # ----------------------------------------------------
+        # ====================================================
 
         text_y = first_y
 
@@ -747,9 +872,9 @@ def _draw_prepared_row(
 
             text_y -= TEXT_LINE_HEIGHT
 
-        # ----------------------------------------------------
-        # PURETÉ / ÉTAT / RÉDUCTION
-        # ----------------------------------------------------
+        # ====================================================
+        # PURETÉ / ÉTAT / POURCENTAGE
+        # ====================================================
 
         for text in prepared["detail_lines"]:
 
@@ -765,9 +890,9 @@ def _draw_prepared_row(
 
             text_y -= TEXT_LINE_HEIGHT
 
-        # ----------------------------------------------------
+        # ====================================================
         # POIDS
-        # ----------------------------------------------------
+        # ====================================================
 
         _draw_cell(
             c,
@@ -776,20 +901,21 @@ def _draw_prepared_row(
             prepared["poids"],
         )
 
-        # ----------------------------------------------------
+        # ====================================================
         # QUANTITÉ
-        # ----------------------------------------------------
+        # ====================================================
 
         _draw_cell(
             c,
             columns["qty"],
             first_y,
             prepared["qty"],
+            align="center",
         )
 
-        # ----------------------------------------------------
+        # ====================================================
         # PRIX
-        # ----------------------------------------------------
+        # ====================================================
 
         _draw_cell(
             c,
@@ -798,9 +924,9 @@ def _draw_prepared_row(
             prepared["prix"],
         )
 
-        # ----------------------------------------------------
-        # TOTAL
-        # ----------------------------------------------------
+        # ====================================================
+        # TOTAL NET DE LA LIGNE
+        # ====================================================
 
         _draw_cell(
             c,
@@ -810,30 +936,26 @@ def _draw_prepared_row(
             font_name="Helvetica-Bold",
         )
 
-        # ----------------------------------------------------
-        # MONTANT DE LA RÉDUCTION
-        # ----------------------------------------------------
+        # ====================================================
+        # REMISES ET RÉDUCTIONS
+        # ====================================================
 
-        if prepared["reduction"] > ZERO:
+        available_width = (
+            right
+            - left
+            - 2 * CELL_PADDING
+        )
 
-            c.setFillColor(GOLD_DARK)
+        c.setFillColor(GOLD_DARK)
 
-            c.setFont(
-                "Helvetica",
-                6.5,
-            )
+        c.setFont(
+            "Helvetica",
+            6.5,
+        )
 
-            reduction_text = (
-                "Remise : "
-                + _money_cell(
-                    prepared["reduction"]
-                )
-            )
-
-            available_width = (
-                right - left
-                - 2 * CELL_PADDING
-            )
+        for reduction_text in prepared[
+            "reduction_lines"
+        ]:
 
             if stringWidth(
                 reduction_text,
@@ -842,7 +964,8 @@ def _draw_prepared_row(
             ) > available_width:
 
                 raise ValueError(
-                    "Montant de réduction trop large."
+                    "Montant de réduction "
+                    "trop large."
                 )
 
             c.drawRightString(
@@ -851,9 +974,11 @@ def _draw_prepared_row(
                 reduction_text,
             )
 
-        # ----------------------------------------------------
+            text_y -= TEXT_LINE_HEIGHT
+
+        # ====================================================
         # SÉPARATEUR
-        # ----------------------------------------------------
+        # ====================================================
 
         c.setStrokeColor(LINE)
 
@@ -886,12 +1011,6 @@ def draw_product_row(
     index,
     line,
 ):
-    """
-    Dessine une ligne de facture.
-
-    yrow représente désormais le bord supérieur
-    de la ligne.
-    """
 
     prepared = _prepare_row(
         line,
@@ -908,260 +1027,97 @@ def draw_product_row(
         prepared,
     )
 
-
 # ============================================================
-# 11. EN-TÊTE DES PAGES DE CONTINUATION
-# ============================================================
-
-def _draw_continuation_header(
-    c,
-    w,
-    h,
-    data,
-    page_number,
-):
-    """
-    Dessine une page de continuation.
-
-    Conserve le véritable type de document :
-    facture ou proforma.
-    """
-
-    draw_header(
-        c,
-        w,
-        h,
-        data,
-    )
-
-    title = _invoice_title(data)
-
-    invoice_no = safe(
-        data.get("invoice_no")
-    ).strip()
-
-    title = (
-        f"{title} {invoice_no} - SUITE"
-    ).strip()
-
-    page_label = (
-        f"Page {page_number}"
-    )
-
-    page_width = stringWidth(
-        page_label,
-        "Helvetica",
-        7.5,
-    )
-
-    title_width = (
-        CONTENT_WIDTH
-        - page_width
-        - SECTION_GAP
-    )
-
-    title_lines = _wrap_text(
-        title,
-        "Helvetica-Bold",
-        8,
-        title_width,
-    )
-
-    y = (
-        h - RECAP_TITLE_OFFSET
-    )
-
-    c.saveState()
-
-    try:
-
-        c.setFillColor(DARK)
-
-        c.setFont(
-            "Helvetica",
-            7.5,
-        )
-
-        c.drawRightString(
-            CONTENT_RIGHT,
-            y,
-            page_label,
-        )
-
-        c.setFont(
-            "Helvetica-Bold",
-            8,
-        )
-
-        for text in title_lines:
-
-            c.drawString(
-                CONTENT_LEFT,
-                y,
-                text,
-            )
-
-            y -= TEXT_LINE_HEIGHT
-
-    finally:
-
-        c.restoreState()
-
-    # Le tableau descend automatiquement
-    # si le titre occupe plusieurs lignes.
-
-    return min(
-        h - CONTINUATION_TABLE_OFFSET,
-        y - SECTION_GAP,
-    )
-
-
-# ============================================================
-# 12. PAGINATION AUTOMATIQUE
+# 11. PRÉPARATION DES LIGNES DE PRODUITS
 # ============================================================
 
-def draw_lines_paginated(
-    c,
-    w,
-    h,
-    data,
-):
+def prepare_product_rows(data):
     """
-    Dessine toutes les lignes de facture.
+    Prépare toutes les lignes avant la génération du PDF.
 
-    Retourne :
-        - la limite inférieure du tableau ;
-        - le numéro de la dernière page.
+    Chaque ligne possède :
+        - un numéro continu ;
+        - une hauteur réelle ;
+        - ses informations financières ;
+        - ses détails et réductions.
 
-    builder.py décide ensuite si les totaux
-    peuvent être placés sur la même page.
+    Aucune modification des montants.
     """
-
-    lines = data.get("lines") or []
-
-    if not isinstance(
-        lines,
-        (list, tuple),
-    ):
-
-        raise ValueError(
-            "Les lignes doivent être une liste."
-        )
-
-    left = CONTENT_LEFT
-
-    right = CONTENT_RIGHT
 
     columns = _build_columns(
-        left,
-        right,
+        CONTENT_LEFT,
+        CONTENT_RIGHT,
     )
 
-    # --------------------------------------------------------
-    # PRÉPARATION AVANT DESSIN
-    # --------------------------------------------------------
-
-    prepared_rows = [
-        _prepare_row(line, columns)
-        for line in lines
+    return [
+        (
+            index,
+            _prepare_row(line, columns),
+        )
+        for index, line in enumerate(
+            data["lines"],
+            start=1,
+        )
     ]
 
-    has_services = any(
-        row["type_ligne"] == "prestation"
-        for row in prepared_rows
-    )
 
-    # --------------------------------------------------------
-    # PREMIÈRE PAGE
-    # --------------------------------------------------------
+# ============================================================
+# 12. DESSIN DU TABLEAU D'UNE PAGE
+# ============================================================
 
-    page_number = 1
+def draw_product_page(
+    c,
+    y_top,
+    rows,
+    *,
+    has_services=False,
+):
+    """
+    Dessine uniquement les lignes attribuées
+    à la page actuelle.
 
-    y_table_top = (
-        h - FIRST_TABLE_OFFSET
-    )
+    La pagination est calculée dans builder.py.
 
-    minimum_y = (
-        CONTENT_BOTTOM
-        + SECTION_GAP
-    )
+    Aucune ligne de produit n'est coupée
+    entre deux pages.
+    """
+
+    if not rows:
+        return y_top
+
+    # ========================================================
+    # EN-TÊTE JAUNE DORÉ
+    # ========================================================
 
     columns = draw_table_header(
         c,
-        left,
-        right,
-        y_table_top,
+        CONTENT_LEFT,
+        CONTENT_RIGHT,
+        y_top,
         has_services=has_services,
     )
 
-    yrow = (
-        y_table_top
+    y = (
+        y_top
         - TABLE_HEADER_HEIGHT
     )
 
-    # --------------------------------------------------------
-    # DESSIN ET PAGINATION
-    # --------------------------------------------------------
+    # ========================================================
+    # DESSIN DES PRODUITS
+    # ========================================================
 
-    for index, prepared in enumerate(
-        prepared_rows,
-        start=1,
-    ):
-
-        row_height = prepared["height"]
-
-        if yrow - row_height < minimum_y:
-
-            c.showPage()
-
-            page_number += 1
-
-            y_table_top = (
-                _draw_continuation_header(
-                    c,
-                    w,
-                    h,
-                    data,
-                    page_number,
-                )
-            )
-
-            columns = draw_table_header(
-                c,
-                left,
-                right,
-                y_table_top,
-                has_services=has_services,
-            )
-
-            yrow = (
-                y_table_top
-                - TABLE_HEADER_HEIGHT
-            )
-
-        # Une ligne exceptionnellement longue
-        # ne doit jamais sortir de la page.
-
-        if yrow - row_height < minimum_y:
-
-            raise ValueError(
-                f"La ligne {index} dépasse "
-                "la hauteur disponible d'une page A5."
-            )
+    for index, prepared in rows:
 
         actual_height = _draw_prepared_row(
             c,
             columns,
-            left,
-            right,
-            yrow,
+            CONTENT_LEFT,
+            CONTENT_RIGHT,
+            y,
             index,
             prepared,
         )
 
-        yrow -= actual_height
+        y -= actual_height
 
-    return (
-        yrow,
-        page_number,
-    )
+    return y

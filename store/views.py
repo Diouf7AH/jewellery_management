@@ -1,6 +1,5 @@
 # from knox.auth import TokenAuthentication
 #Export to excel
-import uuid
 from decimal import Decimal, InvalidOperation
 
 from django.core.exceptions import ValidationError
@@ -10,6 +9,7 @@ from django.db.models import F, Q
 from django.db.models.deletion import ProtectedError, RestrictedError
 from django.http import Http404
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_yasg import openapi
@@ -26,9 +26,9 @@ from rest_framework.views import APIView
 
 from backend.bijouteries import get_user_bijouteries
 from backend.permissions import (CanManageBijouteries, CanManageReferentiel,
-                                 IsAdmin, IsAdminOrManager,
-                                 IsAdminOrManagerOrVendor, IsManager,
-                                 IsStaffAuthenticated)
+                                 IsAdmin, IsAdminManagerVendor,
+                                 IsAdminOrManager, IsAdminOrManagerOrVendor,
+                                 IsManager, IsStaffAuthenticated)
 from backend.renderers import UserRenderer
 from backend.roles import ROLE_ADMIN, ROLE_MANAGER, ROLE_VENDOR, get_role_name
 from purchase.models import ProduitLine
@@ -43,8 +43,13 @@ from store.serializers import (BijouterieSerializer, CategorieSerializer,
                                MarquePuretePrixHistory,
                                MarquePuretePrixHistorySerializer,
                                MarquePureteSerializer, ModeleSerializer,
-                               ProduitSerializer, ProduitSwaggerSerializer,
-                               PureteConflictError, PureteSerializer)
+                               ProduitListFilterSerializer,
+                               ProduitListSerializer, ProduitSerializer,
+                               ProduitSwaggerSerializer, PureteConflictError,
+                               PureteSerializer)
+from store.services.produit_stock_service import (annoter_stocks_produits,
+                                                  annoter_stocks_vendeur,
+                                                  calculer_totaux_produits)
 
 from .serializers import (MarquePuretePrixHistorySerializer,
                           ProduitRechercheSerializer)
@@ -2276,175 +2281,80 @@ class ProduitRechercheView(APIView):
             serializer.data
         )
 
-
-# class ProduitListAPIView(APIView):
-#     """
-#     Liste paginée des produits du catalogue.
-
-#     Accessible uniquement aux administrateurs
-#     et aux managers.
-#     """
-
-#     renderer_classes = [UserRenderer]
-
-#     permission_classes = [
-#         IsStaffAuthenticated,
-#         IsAdminOrManager,
-#     ]
-
-#     @swagger_auto_schema(
-#         operation_summary="Lister les produits",
-#         operation_description="""
-#         Liste paginée des produits du catalogue.
-
-#         Fonctionnalités :
-#         - Recherche facultative par SKU
-#         - Recherche insensible à la casse
-#         - 20 produits par page par défaut
-#         - Maximum 100 produits par page
-
-#         Permissions :
-#         - Admin
-#         - Manager
-#         """,
-#         manual_parameters=[
-#             openapi.Parameter(
-#                 "search",
-#                 openapi.IN_QUERY,
-#                 description="Rechercher par SKU",
-#                 type=openapi.TYPE_STRING,
-#                 required=False,
-#             ),
-#             openapi.Parameter(
-#                 "page",
-#                 openapi.IN_QUERY,
-#                 description="Numéro de page",
-#                 type=openapi.TYPE_INTEGER,
-#                 required=False,
-#             ),
-#             openapi.Parameter(
-#                 "page_size",
-#                 openapi.IN_QUERY,
-#                 description="Nombre de produits par page (max 100)",
-#                 type=openapi.TYPE_INTEGER,
-#                 required=False,
-#             ),
-#         ],
-#         responses={
-#             200: openapi.Response(
-#                 description="Liste paginée des produits"
-#             ),
-#             403: openapi.Response(
-#                 description="Accès refusé"
-#             ),
-#             404: openapi.Response(
-#                 description="Page introuvable"
-#             ),
-#         },
-#         tags=["Produit"],
-#     )
-#     def get(self, request):
-
-#         # ==========================================
-#         # 1. RECHERCHE PAR SKU
-#         # ==========================================
-
-#         search = (
-#             request.query_params.get("search") or ""
-#         ).strip()
-
-#         # ==========================================
-#         # 2. QUERYSET OPTIMISÉ
-#         # ==========================================
-
-#         queryset = (
-#             Produit.objects
-#             .select_related(
-#                 "categorie",
-#                 "purete",
-#                 "marque",
-#                 "modele",
-#             )
-#         )
-
-#         # ==========================================
-#         # 3. FILTRE SKU
-#         # ==========================================
-
-#         if search:
-#             queryset = queryset.filter(
-#                 sku__icontains=search
-#             )
-
-#         # ==========================================
-#         # 4. TRI STABLE
-#         # ==========================================
-
-#         queryset = queryset.order_by("-pk")
-
-#         # ==========================================
-#         # 5. PAGINATION
-#         # ==========================================
-
-#         paginator = ProduitPagination()
-
-#         page = paginator.paginate_queryset(
-#             queryset,
-#             request,
-#             view=self,
-#         )
-
-#         # ==========================================
-#         # 6. SERIALIZER
-#         # ==========================================
-
-#         serializer = ProduitSerializer(
-#             page,
-#             many=True,
-#             context={
-#                 "request": request,
-#             },
-#         )
-
-#         # ==========================================
-#         # 7. RÉPONSE
-#         # ==========================================
-
-#         return paginator.get_paginated_response(
-#             serializer.data
-#         )
+# ============================================================
+# LISTE DES PRODUITS — ADMIN / MANAGER / VENDEUR
+# ============================================================
 
 class ProduitListAPIView(APIView):
     """
-    Liste paginée des produits du catalogue.
+    Liste paginée des produits du catalogue RIO-GOLD.
 
-    Accessible uniquement aux administrateurs
-    et aux managers.
+    ADMINISTRATEUR PRINCIPAL :
+        - Stocks de toutes les bijouteries autorisées.
+        - Ventes par année.
+        - Filtre par bijouterie.
+        - Filtre par marque.
+
+    MANAGER :
+        - Stocks de ses bijouteries.
+        - Ventes par année.
+        - Filtre par bijouterie autorisée.
+        - Filtre par marque.
+
+    VENDEUR :
+        - Stock personnel uniquement.
+        - Ventes personnelles de l'année en cours.
+        - Filtre par marque.
+        - Aucun accès aux stocks des autres vendeurs.
+
+    COMMUN :
+        - Images et galerie.
+        - Recherche par SKU.
+        - Caractéristiques des produits.
+        - Pagination.
+        - Totaux avant pagination.
     """
 
-    renderer_classes = [UserRenderer]
+    renderer_classes = [
+        UserRenderer,
+    ]
 
     permission_classes = [
         IsStaffAuthenticated,
-        IsAdminOrManager,
+        IsAdminManagerVendor,
     ]
 
     @swagger_auto_schema(
-        operation_summary="Lister les produits",
+        operation_summary=(
+            "Lister les produits avec stocks "
+            "et ventes annuelles"
+        ),
         operation_description="""
-        Liste paginée des produits du catalogue.
+        Liste paginée des produits selon le rôle connecté.
 
-        Fonctionnalités :
-        - Recherche facultative par SKU
-        - Recherche insensible à la casse
-        - 20 produits par page par défaut
-        - Maximum 100 produits par page
+        Administrateur principal et manager :
+        - Stocks magasin, vendeurs et e-commerce.
+        - Stock total.
+        - Quantités vendues par année.
+        - Filtre par bijouterie et par marque.
 
-        Permissions :
-        - Admin
-        - Manager
+        Vendeur :
+        - Stock personnel disponible.
+        - Quantités vendues pendant l'année en cours.
+        - Filtre par marque.
+
+        Les stocks restent actuels quelle que soit
+        l'année sélectionnée.
+
+        Les images et les caractéristiques des produits
+        sont disponibles pour tous les rôles autorisés.
+
+        Pagination :
+        - 20 produits par page par défaut.
+        - Maximum 100 produits par page.
         """,
         manual_parameters=[
+
             openapi.Parameter(
                 "search",
                 openapi.IN_QUERY,
@@ -2452,6 +2362,37 @@ class ProduitListAPIView(APIView):
                 type=openapi.TYPE_STRING,
                 required=False,
             ),
+
+            openapi.Parameter(
+                "marque_id",
+                openapi.IN_QUERY,
+                description="Filtrer par marque",
+                type=openapi.TYPE_INTEGER,
+                required=False,
+            ),
+
+            openapi.Parameter(
+                "bijouterie_id",
+                openapi.IN_QUERY,
+                description=(
+                    "Filtrer par bijouterie autorisée. "
+                    "Admin et manager uniquement."
+                ),
+                type=openapi.TYPE_INTEGER,
+                required=False,
+            ),
+
+            openapi.Parameter(
+                "annee",
+                openapi.IN_QUERY,
+                description=(
+                    "Année des ventes. "
+                    "Admin et manager uniquement."
+                ),
+                type=openapi.TYPE_INTEGER,
+                required=False,
+            ),
+
             openapi.Parameter(
                 "page",
                 openapi.IN_QUERY,
@@ -2459,10 +2400,14 @@ class ProduitListAPIView(APIView):
                 type=openapi.TYPE_INTEGER,
                 required=False,
             ),
+
             openapi.Parameter(
                 "page_size",
                 openapi.IN_QUERY,
-                description="Nombre de produits par page (max 100)",
+                description=(
+                    "Nombre de produits par page "
+                    "(maximum 100)"
+                ),
                 type=openapi.TYPE_INTEGER,
                 required=False,
             ),
@@ -2470,6 +2415,12 @@ class ProduitListAPIView(APIView):
         responses={
             200: openapi.Response(
                 description="Liste paginée des produits"
+            ),
+            400: openapi.Response(
+                description="Paramètres invalides"
+            ),
+            401: openapi.Response(
+                description="Authentification requise"
             ),
             403: openapi.Response(
                 description="Accès refusé"
@@ -2482,17 +2433,103 @@ class ProduitListAPIView(APIView):
     )
     def get(self, request):
 
-        # ==========================================
-        # 1. RECHERCHE PAR SKU
-        # ==========================================
+        # ====================================================
+        # 1. UTILISATEUR ET RÔLE CONNECTÉ
+        # ====================================================
 
-        search = (
-            request.query_params.get("search") or ""
+        user = request.user
+
+        role = get_role_name(user)
+
+        is_vendor = role == ROLE_VENDOR
+
+        is_manager_view = role in (
+            ROLE_ADMIN,
+            ROLE_MANAGER,
+        )
+
+        if not is_vendor and not is_manager_view:
+
+            raise PermissionDenied(
+                "Vous n'êtes pas autorisé à consulter "
+                "cette liste de produits."
+            )
+
+        # ====================================================
+        # 2. PROTECTION DES FILTRES
+        # ====================================================
+
+        if (
+            "vendor_id" in request.query_params
+            or "vendor_email" in request.query_params
+        ):
+
+            raise PermissionDenied(
+                "Le filtre par vendeur n'est pas autorisé."
+            )
+
+        if is_vendor:
+
+            if (
+                "bijouterie_id" in request.query_params
+                or "annee" in request.query_params
+            ):
+
+                raise PermissionDenied(
+                    "Le vendeur ne peut pas modifier "
+                    "sa bijouterie ni l'année des ventes."
+                )
+
+        # ====================================================
+        # 3. VALIDATION DES PARAMÈTRES
+        # ====================================================
+
+        filter_serializer = ProduitListFilterSerializer(
+            data=request.query_params,
+        )
+
+        filter_serializer.is_valid(
+            raise_exception=True,
+        )
+
+        filtres = filter_serializer.validated_data
+
+        search = filtres.get(
+            "search",
+            "",
         ).strip()
 
-        # ==========================================
-        # 2. QUERYSET OPTIMISÉ
-        # ==========================================
+        marque_id = filtres.get(
+            "marque_id",
+        )
+
+        bijouterie_id = filtres.get(
+            "bijouterie_id",
+        )
+
+        annee_actuelle = timezone.localdate().year
+
+        annee = filtres.get(
+            "annee",
+            annee_actuelle,
+        )
+
+        # ====================================================
+        # 4. BIJOUTERIES AUTORISÉES
+        # ====================================================
+
+        bijouteries = get_user_bijouteries(user)
+
+        if not bijouteries.exists():
+
+            raise PermissionDenied(
+                "Vous ne disposez d'aucun accès "
+                "aux stocks des bijouteries."
+            )
+
+        # ====================================================
+        # 5. QUERYSET DES PRODUITS
+        # ====================================================
 
         queryset = (
             Produit.objects
@@ -2502,26 +2539,128 @@ class ProduitListAPIView(APIView):
                 "marque",
                 "modele",
             )
+            .prefetch_related(
+                "produit_gallery",
+            )
         )
 
-        # ==========================================
-        # 3. FILTRE SKU
-        # ==========================================
+        # ====================================================
+        # 6. RECHERCHE PAR SKU
+        # ====================================================
 
         if search:
+
             queryset = queryset.filter(
-                sku__icontains=search
+                sku__icontains=search,
             )
 
-        # ==========================================
-        # 4. TRI STABLE
-        # ==========================================
+        # ====================================================
+        # 7. FILTRE PAR MARQUE
+        # ====================================================
+
+        if marque_id is not None:
+
+            queryset = queryset.filter(
+                marque_id=marque_id,
+            )
+
+        # ====================================================
+        # 8. ESPACE VENDEUR
+        # ====================================================
+
+        if is_vendor:
+
+            vendor = getattr(
+                user,
+                "staff_vendor_profile",
+                None,
+            )
+
+            if (
+                vendor is None
+                or not vendor.verifie
+                or not vendor.bijouterie_id
+            ):
+
+                raise PermissionDenied(
+                    "Profil vendeur invalide "
+                    "ou non vérifié."
+                )
+
+            if not bijouteries.filter(
+                pk=vendor.bijouterie_id,
+            ).exists():
+
+                raise PermissionDenied(
+                    "Vous n'avez pas accès "
+                    "à cette bijouterie."
+                )
+
+            # Année imposée par le serveur.
+
+            annee = annee_actuelle
+
+            queryset = annoter_stocks_vendeur(
+                queryset,
+                vendor_id=vendor.pk,
+                bijouterie_id=vendor.bijouterie_id,
+                annee=annee,
+            )
+
+        # ====================================================
+        # 9. ESPACE ADMINISTRATEUR / MANAGER
+        # ====================================================
+
+        else:
+
+            # Filtre facultatif par bijouterie.
+
+            if bijouterie_id is not None:
+
+                bijouteries = bijouteries.filter(
+                    pk=bijouterie_id,
+                )
+
+                if not bijouteries.exists():
+
+                    raise PermissionDenied(
+                        "Vous n'avez pas accès "
+                        "à cette bijouterie."
+                    )
+
+            bijouterie_ids = (
+                bijouteries
+                .order_by()
+                .values_list(
+                    "pk",
+                    flat=True,
+                )
+            )
+
+            queryset = annoter_stocks_produits(
+                queryset,
+                bijouterie_ids=bijouterie_ids,
+                annee=annee,
+            )
+
+        # ====================================================
+        # 10. TOTAUX AVANT PAGINATION
+        # ====================================================
+
+        totaux = calculer_totaux_produits(
+            queryset,
+            is_vendor=is_vendor,
+        )
+
+        # ====================================================
+        # 11. TRI STABLE
+        # ====================================================
 
         queryset = queryset.order_by("-pk")
 
-        # ==========================================
-        # 5. PAGINATION
-        # ==========================================
+        # ====================================================
+        # 12. PAGINATION
+        # ====================================================
 
         paginator = ProduitPagination()
 
@@ -2531,25 +2670,37 @@ class ProduitListAPIView(APIView):
             view=self,
         )
 
-        # ==========================================
-        # 6. SERIALIZER
-        # ==========================================
+        # ====================================================
+        # 13. SERIALIZER SELON LE RÔLE
+        # ====================================================
 
-        serializer = ProduitSerializer(
+        serializer = ProduitListSerializer(
             page,
             many=True,
             context={
                 "request": request,
+                "is_manager_view": is_manager_view,
             },
         )
 
-        # ==========================================
-        # 7. RÉPONSE
-        # ==========================================
+        # ====================================================
+        # 14. RÉPONSE PAGINÉE
+        # ====================================================
 
-        return paginator.get_paginated_response(
-            serializer.data
+        response = paginator.get_paginated_response(
+            serializer.data,
         )
+
+        response.data["annee"] = annee
+
+        response.data["totaux"] = totaux
+
+        # Empêcher la mise en cache des données de stock.
+
+        response["Cache-Control"] = "no-store"
+
+        return response
+    
 
 
 class ProduitCreateAPIView(APIView):

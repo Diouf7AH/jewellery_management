@@ -1,0 +1,940 @@
+class Facture(models.Model):
+    """
+    Facture liée à une vente contenant au moins un bijou.
+
+    Types de ventes facturables :
+    - bijoux uniquement ;
+    - bijoux + prestations.
+
+    Prestations uniquement :
+    - pas de proforma ;
+    - pas de facture ;
+    - paiement direct avec reçu.
+
+    Le montant HT est figé lors de la création.
+    """
+
+    # =========================================================
+    # TYPES
+    # =========================================================
+
+    TYPE_PROFORMA = "proforma"
+    TYPE_FACTURE = "facture"
+    TYPE_ACOMPTE = "acompte"
+    TYPE_FINALE = "finale"
+
+    TYPES_FACTURE = (
+        (TYPE_PROFORMA, "Proforma"),
+        (TYPE_FACTURE, "Facture"),
+        (TYPE_ACOMPTE, "Facture d'acompte"),
+        (TYPE_FINALE, "Facture finale"),
+    )
+
+    # =========================================================
+    # STATUTS
+    # =========================================================
+
+    STAT_NON_PAYE = "non_paye"
+    STAT_PARTIEL = "partiel"
+    STAT_PAYE = "paye"
+
+    STATUS = (
+        (STAT_NON_PAYE, "Non payé"),
+        (STAT_PARTIEL, "Partiellement payé"),
+        (STAT_PAYE, "Payé"),
+    )
+
+    # =========================================================
+    # IDENTIFICATION
+    # =========================================================
+
+    uuid = models.UUIDField(
+        default=uuid.uuid4,
+        editable=False,
+        unique=True,
+    )
+
+    numero_proforma = models.CharField(
+        max_length=50,
+        editable=False,
+        null=True,
+        blank=True,
+    )
+
+    numero_facture = models.CharField(
+        max_length=50,
+        editable=False,
+        null=True,
+        blank=True,
+    )
+
+    signature_version = models.PositiveSmallIntegerField(
+        default=1,
+        editable=False,
+    )
+
+    # =========================================================
+    # VENTE / BIJOUTERIE
+    # =========================================================
+
+    vente = models.OneToOneField(
+        "sale.Vente",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="facture_vente",
+    )
+
+    bijouterie = models.ForeignKey(
+        "store.Bijouterie",
+        on_delete=models.PROTECT,
+        related_name="factures",
+    )
+
+    date_creation = models.DateTimeField(
+        auto_now_add=True,
+    )
+    
+    date_emission = models.DateTimeField(
+        null=True,
+        blank=True,
+        editable=False,
+        verbose_name="Date d'émission",
+    )
+
+    # =========================================================
+    # MONTANTS
+    # =========================================================
+
+    montant_ht = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=ZERO,
+    )
+
+    appliquer_tva = models.BooleanField(
+        default=False,
+    )
+
+    taux_tva = models.DecimalField(
+        max_digits=5,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        default=None,
+    )
+
+    montant_tva = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        default=None,
+    )
+
+    frais_transaction = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=ZERO,
+    )
+
+    montant_total = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=ZERO,
+    )
+
+    # =========================================================
+    # STATUT / TYPE
+    # =========================================================
+
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS,
+        default=STAT_NON_PAYE,
+        db_index=True,
+    )
+
+    type_facture = models.CharField(
+        max_length=20,
+        choices=TYPES_FACTURE,
+        default=TYPE_PROFORMA,
+        db_index=True,
+    )
+
+    # =========================================================
+    # PDF / INTÉGRITÉ / QR
+    # =========================================================
+
+    facture_pdf = models.FileField(
+        upload_to="factures/",
+        null=True,
+        blank=True,
+    )
+
+    integrity_hash = models.CharField(
+        max_length=128,
+        null=True,
+        blank=True,
+        db_index=True,
+    )
+
+    qr_code_image = models.ImageField(
+        upload_to="factures/qr/",
+        null=True,
+        blank=True,
+    )
+
+    signed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    # =========================================================
+    # VERROUILLAGE
+    # =========================================================
+
+    is_locked = models.BooleanField(
+        default=False,
+        db_index=True,
+    )
+
+    locked_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    # =========================================================
+    # COMMANDE CLIENT
+    # =========================================================
+
+    commande_client = models.ForeignKey(
+        "order.CommandeClient",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="factures",
+    )
+
+    # =========================================================
+    # CONSOMMATION STOCK
+    # =========================================================
+
+    stock_consumed = models.BooleanField(
+        default=False,
+        db_index=True,
+    )
+
+    # =========================================================
+    # META
+    # =========================================================
+
+    class Meta:
+        ordering = ["-id"]
+
+        indexes = [
+            models.Index(
+                fields=["numero_facture"],
+            ),
+            models.Index(
+                fields=["date_creation"],
+            ),
+            models.Index(
+                fields=["status"],
+            ),
+            models.Index(
+                fields=["type_facture"],
+            ),
+            models.Index(
+                fields=["bijouterie", "date_creation"],
+            ),
+            models.Index(
+                fields=["commande_client"],
+            ),
+            models.Index(
+                fields=["bijouterie", "date_emission"],
+            ),
+        ]
+
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(montant_ht__gte=0),
+                name="facture_montant_ht_gte_0",
+            ),
+            models.CheckConstraint(
+                condition=Q(frais_transaction__gte=0),
+                name="facture_frais_transaction_gte_0",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(taux_tva__isnull=True)
+                    | (
+                        Q(taux_tva__gte=0)
+                        & Q(taux_tva__lte=100)
+                    )
+                ),
+                name="facture_taux_tva_range",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(montant_tva__isnull=True)
+                    | Q(montant_tva__gte=0)
+                ),
+                name="facture_montant_tva_gte_0",
+            ),
+            models.CheckConstraint(
+                condition=Q(montant_total__gte=0),
+                name="facture_montant_total_gte_0",
+            ),
+            models.UniqueConstraint(
+                fields=["bijouterie", "numero_facture"],
+                name="uniq_invoice_per_shop",
+            ),
+            models.UniqueConstraint(
+                fields=[
+                    "bijouterie",
+                    "numero_proforma",
+                ],
+                name="uniq_proforma_per_shop",
+            ),
+        ]
+
+    # =========================================================
+    # STRING
+    # =========================================================
+
+    def __str__(self):
+        return (
+            self.numero_document
+            or f"Facture #{self.pk or 'N/A'}"
+        )
+
+    # =========================================================
+    # VALIDATION
+    # =========================================================
+
+    def clean(self):
+        super().clean()
+
+        if (
+            self.vente_id
+            and self.bijouterie_id
+            and self.vente.bijouterie_id != self.bijouterie_id
+        ):
+            raise ValidationError({
+                "bijouterie": (
+                    "La bijouterie de la facture doit être "
+                    "identique à celle de la vente."
+                )
+            })
+
+        if self.appliquer_tva and self.taux_tva is None:
+            raise ValidationError({
+                "taux_tva": (
+                    "Le taux de TVA est obligatoire "
+                    "lorsque la TVA est appliquée."
+                )
+            })
+
+        if self.taux_tva is not None:
+            if not (
+                Decimal("0.00")
+                <= self.taux_tva
+                <= Decimal("100.00")
+            ):
+                raise ValidationError({
+                    "taux_tva": (
+                        "Le taux de TVA doit être compris "
+                        "entre 0 et 100."
+                    )
+                })
+
+        # Les ventes de prestations seules ne sont pas
+        # facturables dans ce circuit.
+        #
+        # La présence d'une vente est facultative pour
+        # préserver les factures indépendantes existantes.
+
+        if self.vente_id:
+            VenteProduit = apps.get_model(
+                "sale",
+                "VenteProduit",
+            )
+
+            contient_bijoux = (
+                VenteProduit.objects
+                .filter(vente_id=self.vente_id)
+                .exists()
+            )
+
+            if not contient_bijoux:
+                raise ValidationError({
+                    "vente": (
+                        "Une vente contenant uniquement "
+                        "des prestations ne nécessite "
+                        "pas de facture. Utilisez le "
+                        "paiement direct avec reçu."
+                    )
+                })
+
+    # =========================================================
+    # NUMÉROTATION
+    # =========================================================
+
+    # =========================================================
+    # NUMÉROTATION CHRONOLOGIQUE ET CONTINUE
+    # =========================================================
+
+    @staticmethod
+    def generer_numero_unique(
+        bijouterie,
+        document_type,
+        date_document=None,
+    ) -> str:
+        """
+        Génère un numéro continu par bijouterie
+        et par type de document.
+
+        PRO-RUF-20261225-000001
+        FAC-RUF-20261225-000001
+
+        À appeler dans la transaction métier principale.
+        """
+
+        if not bijouterie or not bijouterie.pk:
+            raise ValidationError({
+                "bijouterie": (
+                    "Une bijouterie enregistrée "
+                    "est obligatoire."
+                )
+            })
+
+        prefixes = {
+            InvoiceCounter.TYPE_PROFORMA: "PRO",
+            InvoiceCounter.TYPE_FACTURE: "FAC",
+        }
+
+        if document_type not in prefixes:
+            raise ValidationError({
+                "document_type": (
+                    "Type de document invalide."
+                )
+            })
+
+        with transaction.atomic():
+
+            bijouterie = (
+                type(bijouterie).objects
+                .select_for_update()
+                .get(pk=bijouterie.pk)
+            )
+
+            if not bijouterie.code:
+                raise ValidationError({
+                    "bijouterie": (
+                        "La bijouterie ne possède pas "
+                        "de code permanent."
+                    )
+                })
+
+            seq = InvoiceCounter.next_number(
+                bijouterie=bijouterie,
+                document_type=document_type,
+            )
+
+            if date_document is None:
+                date_document = timezone.localdate()
+
+            day = date_document.strftime("%Y%m%d")
+
+            prefixe = prefixes[document_type]
+
+            return (
+                f"{prefixe}-"
+                f"{bijouterie.code}-"
+                f"{day}-"
+                f"{seq:06d}"
+            )
+
+    # =========================================================
+    # CALCUL HT DE LA VENTE
+    # =========================================================
+
+    def calculer_montant_ht_vente(self) -> Decimal:
+        """
+        Calcule le montant HT des bijoux et prestations.
+
+        Utilisation uniquement lors de la préparation
+        d'une nouvelle facture.
+
+        Ne modifie pas le montant HT déjà figé.
+        """
+
+        if not self.vente_id:
+            return ZERO
+
+        total_produits = (
+            self.vente.lignes.aggregate(
+                total=Sum("montant_total")
+            )["total"]
+            or ZERO
+        )
+
+        total_autres = (
+            self.vente.autres.aggregate(
+                total=Sum("montant_total")
+            )["total"]
+            or ZERO
+        )
+
+        return (
+            Decimal(str(total_produits))
+            + Decimal(str(total_autres))
+        ).quantize(
+            TWOPLACES,
+            rounding=ROUND_HALF_UP,
+        )
+
+    # =========================================================
+    # CALCUL DES TOTAUX
+    # =========================================================
+
+    def recalculer_totaux(self):
+        """
+        Calcule les montants d'une nouvelle facture
+        à partir du taux de TVA déjà sélectionné.
+
+        Ne récupère jamais automatiquement le taux
+        actuel de la bijouterie.
+        """
+
+        ht = Decimal(str(self.montant_ht or ZERO))
+        frais = Decimal(str(self.frais_transaction or ZERO))
+
+        if self.appliquer_tva:
+            if self.taux_tva is None:
+                raise ValidationError({
+                    "taux_tva": (
+                        "Le taux de TVA est obligatoire "
+                        "lorsque la TVA est appliquée."
+                    )
+                })
+
+            taux = Decimal(str(self.taux_tva))
+        else:
+            taux = ZERO
+
+        if not ZERO <= taux <= Decimal("100.00"):
+            raise ValidationError({
+                "taux_tva": (
+                    "Le taux de TVA doit être compris "
+                    "entre 0 et 100."
+                )
+            })
+
+        self.taux_tva = taux.quantize(
+            TWOPLACES,
+            rounding=ROUND_HALF_UP,
+        )
+
+        self.montant_tva = (
+            ht * self.taux_tva / Decimal("100")
+        ).quantize(
+            TWOPLACES,
+            rounding=ROUND_HALF_UP,
+        )
+
+        self.montant_total = (
+            ht + self.montant_tva + frais
+        ).quantize(
+            TWOPLACES,
+            rounding=ROUND_HALF_UP,
+        )
+
+
+    # =========================================================
+    # STATUT DE PAIEMENT
+    # =========================================================
+
+    # =========================================================
+    # SAVE
+    # =========================================================
+
+    @transaction.atomic
+    def save(self, *args, **kwargs):
+        """
+        Sauvegarde sécurisée des documents RIO-GOLD.
+
+        - Numérotation continue par bijouterie.
+        - Compteurs proforma et facture indépendants.
+        - Calcul de la TVA uniquement à la création.
+        - Conservation des montants historiques.
+        - Conversion sécurisée après paiement intégral.
+        - Protection des documents verrouillés.
+        """
+
+        update_fields = kwargs.get("update_fields")
+
+        if update_fields is not None:
+            update_fields = set(update_fields)
+
+            if not update_fields:
+                return
+
+        # =====================================================
+        # 1. CRÉATION
+        # =====================================================
+
+        if self._state.adding:
+
+            if not self.bijouterie_id:
+                raise ValidationError({
+                    "bijouterie": (
+                        "La bijouterie est obligatoire."
+                    )
+                })
+
+            if self.type_facture != self.TYPE_PROFORMA:
+                raise ValidationError({
+                    "type_facture": (
+                        "Un nouveau document doit être "
+                        "créé sous forme de proforma."
+                    )
+                })
+
+            if (
+                self.numero_proforma
+                or self.numero_facture
+                or self.date_emission
+            ):
+                raise ValidationError({
+                    "facture": (
+                        "La numérotation est exclusivement "
+                        "gérée par le serveur."
+                    )
+                })
+
+            if (
+                self.status != self.STAT_NON_PAYE
+                or self.stock_consumed
+                or self.is_locked
+                or self.integrity_hash
+                or self.signed_at
+                or self.locked_at
+                or self.qr_code_image
+                or self.facture_pdf
+            ):
+                raise ValidationError({
+                    "facture": (
+                        "État initial de la proforma invalide."
+                    )
+                })
+
+            # Calcul financier uniquement à la création.
+            self.recalculer_totaux()
+
+            # Génération du numéro proforma.
+            self.numero_proforma = (
+                self.generer_numero_unique(
+                    bijouterie=self.bijouterie,
+                    document_type=InvoiceCounter.TYPE_PROFORMA,
+                )
+            )
+
+            self.numero_facture = None
+            self.date_emission = None
+
+            self.full_clean()
+
+            return super().save(*args, **kwargs)
+
+        # =====================================================
+        # 2. VERROUILLAGE DE L'ENREGISTREMENT EXISTANT
+        # =====================================================
+
+        old = (
+            Facture.objects
+            .select_for_update()
+            .get(pk=self.pk)
+        )
+
+        # =====================================================
+        # 3. PROTECTION DES FACTURES VERROUILLÉES
+        # =====================================================
+
+        if old.is_locked:
+            raise ValidationError(
+                "Cette facture est définitivement verrouillée."
+            )
+
+        # =====================================================
+        # 4. PROTECTION DES DONNÉES HISTORIQUES
+        # =====================================================
+
+        champs_figes = {
+            "uuid",
+            "bijouterie_id",
+            "vente_id",
+            "date_creation",
+            "numero_proforma",
+            "montant_ht",
+            "appliquer_tva",
+            "taux_tva",
+            "montant_tva",
+            "frais_transaction",
+            "montant_total",
+        }
+
+        for champ in champs_figes:
+
+            if getattr(self, champ) != getattr(old, champ):
+
+                raise ValidationError({
+                    champ: (
+                        "Ce champ ne peut plus être modifié "
+                        "après la création du document."
+                    )
+                })
+
+        # =====================================================
+        # 5. IDENTIFICATION DE LA TRANSITION
+        # =====================================================
+
+        transition_finale = (
+            old.type_facture == self.TYPE_PROFORMA
+            and self.type_facture == self.TYPE_FACTURE
+        )
+
+        # =====================================================
+        # 6. CONVERSION PROFORMA VERS FACTURE
+        # =====================================================
+
+        if transition_finale:
+
+            champs_conversion = {
+                "numero_facture",
+                "date_emission",
+                "type_facture",
+                "signature_version",
+            }
+
+            if update_fields != champs_conversion:
+                raise ValidationError({
+                    "facture": (
+                        "Les champs de conversion sont invalides."
+                    )
+                })
+
+            if (
+                old.status != self.STAT_PAYE
+                or not old.est_reglee()
+            ):
+                raise ValidationError({
+                    "paiement": (
+                        "Le paiement intégral est obligatoire."
+                    )
+                })
+
+            if not old.stock_consumed:
+                raise ValidationError({
+                    "stock": (
+                        "La consommation du stock "
+                        "doit être confirmée."
+                    )
+                })
+
+            if not old.numero_proforma:
+                raise ValidationError({
+                    "numero_proforma": (
+                        "Le numéro proforma est obligatoire."
+                    )
+                })
+
+            if (
+                old.numero_facture
+                or old.date_emission
+                or old.integrity_hash
+                or old.signed_at
+                or old.qr_code_image
+                or old.facture_pdf
+            ):
+                raise ValidationError({
+                    "facture": (
+                        "Le document possède déjà "
+                        "des données de finalisation."
+                    )
+                })
+
+            if not self.numero_facture:
+                raise ValidationError({
+                    "numero_facture": (
+                        "Le numéro définitif est obligatoire."
+                    )
+                })
+
+            if not self.date_emission:
+                raise ValidationError({
+                    "date_emission": (
+                        "La date d'émission est obligatoire."
+                    )
+                })
+
+            if self.signature_version != 2:
+                raise ValidationError({
+                    "signature_version": (
+                        "Version de signature invalide."
+                    )
+                })
+
+        # =====================================================
+        # 7. MISE À JOUR ORDINAIRE
+        # =====================================================
+
+        else:
+
+            champs_proteges = {
+                "numero_facture",
+                "date_emission",
+                "type_facture",
+                "signature_version",
+            }
+
+            for champ in champs_proteges:
+
+                if getattr(self, champ) != getattr(old, champ):
+
+                    raise ValidationError({
+                        champ: (
+                            "Modification du document interdite."
+                        )
+                    })
+
+        # =====================================================
+        # 8. VALIDATION ET ENREGISTREMENT
+        # =====================================================
+
+        self.full_clean()
+
+        if update_fields is not None:
+            kwargs["update_fields"] = update_fields
+
+        return super().save(*args, **kwargs)
+
+
+    # =========================================================
+    # TOTAL PAYÉ
+    # =========================================================
+
+    @property
+    def total_paye(self) -> Decimal:
+        """
+        Somme des paiements réellement enregistrés
+        pour cette facture.
+        """
+
+        if not self.pk:
+            return ZERO
+
+        total = (
+            PaiementLigne.objects
+            .filter(
+                paiement__facture_id=self.pk
+            )
+            .aggregate(
+                total=Sum("montant_paye")
+            )["total"]
+        )
+
+        return money_strict(
+            total if total is not None else ZERO,
+            field="total_paye",
+        )
+
+
+    # =========================================================
+    # RESTE À PAYER
+    # =========================================================
+
+    @property
+    def reste_a_payer(self) -> Decimal:
+        """
+        Calcule le montant restant à payer.
+
+        Utilise le service financier centralisé.
+        Ne modifie aucune donnée.
+        """
+
+        return calculer_solde_paiement(
+            montant_total=self.montant_total,
+            total_paye=self.total_paye,
+        )
+        
+    @property
+    def numero_document(self):
+        """
+        Retourne le numéro du document courant.
+
+        Proforma : numéro proforma.
+        Facture définitive : numéro facture.
+
+        Compatibilité avec les anciennes proformas.
+        """
+
+        if self.type_facture == self.TYPE_PROFORMA:
+            return (
+                self.numero_proforma
+                or self.numero_facture
+            )
+
+        return self.numero_facture
+
+    @staticmethod
+    def recompute_facture_status(facture):
+        """
+        Recalcule le statut à partir des paiements.
+
+        Cette opération ne modifie pas les montants
+        et fonctionne même pour une facture verrouillée.
+        """
+        if not facture.pk:
+            raise ValidationError({
+                "facture": "La facture doit être enregistrée."
+            })
+
+        total_paye = facture.total_paye
+        reste = facture.reste_a_payer
+
+        if reste == ZERO:
+            nouveau_statut = Facture.STAT_PAYE
+
+        elif total_paye == ZERO:
+            nouveau_statut = Facture.STAT_NON_PAYE
+
+        else:
+            nouveau_statut = Facture.STAT_PARTIEL
+
+        if facture.status != nouveau_statut:
+            Facture.objects.filter(
+                pk=facture.pk
+            ).update(
+                status=nouveau_statut
+            )
+
+            facture.status = nouveau_statut
+
+        return nouveau_statut
+
+    def est_reglee(self):
+        """
+        Vérifie le paiement effectif, sans dépendre
+        uniquement du statut enregistré.
+        """
+        return (
+            self.pk is not None
+            and self.reste_a_payer == ZERO
+            and self.total_paye > ZERO
+        )
+
+
+
+class Paiement(models.Model):

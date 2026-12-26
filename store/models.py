@@ -71,11 +71,27 @@ GENRE = (
     ("U", "Unisexe")
 )
 
-
 class Bijouterie(models.Model):
+
+    # ============================================================
+    # IDENTIFICATION
+    # ============================================================
+
     nom = models.CharField(
         max_length=100,
         unique=True,
+    )
+
+    code = models.CharField(
+        max_length=10,
+        unique=True,
+        null=True,
+        blank=True,
+        verbose_name="Code bijouterie",
+        help_text=(
+            "Code unique et permanent utilisé "
+            "pour la numérotation des documents."
+        ),
     )
 
     # ============================================================
@@ -124,7 +140,7 @@ class Bijouterie(models.Model):
         blank=True,
     )
 
-    # ============================================================
+        # ============================================================
     # INFORMATIONS LÉGALES
     # ============================================================
 
@@ -137,6 +153,28 @@ class Bijouterie(models.Model):
         help_text="Numéro NINEA de la bijouterie",
     )
 
+    rccm = models.CharField(
+        max_length=100,
+        null=True,
+        blank=True,
+        verbose_name="Numéro RCCM",
+        help_text=(
+            "Numéro d'immatriculation au Registre "
+            "du Commerce et du Crédit Mobilier."
+        ),
+    )
+
+    lieu_immatriculation_rccm = models.CharField(
+        max_length=100,
+        null=True,
+        blank=True,
+        verbose_name="Lieu d'immatriculation RCCM",
+        help_text=(
+            "Lieu d'immatriculation figurant "
+            "sur le registre du commerce."
+        ),
+    )
+    
     # ============================================================
     # TVA
     # ============================================================
@@ -202,7 +240,7 @@ class Bijouterie(models.Model):
         null=True,
         blank=True,
     )
-    
+
     whatsapp = models.CharField(
         max_length=30,
         null=True,
@@ -226,23 +264,6 @@ class Bijouterie(models.Model):
     updated_at = models.DateTimeField(
         auto_now=True,
     )
-    
-    # ==========================================
-    # TAUX DE TVA EFFECTIF
-    # ==========================================
-
-    @property
-    def taux_tva_effectif(self):
-        """
-        Retourne le taux de TVA applicable.
-
-        TVA désactivée : 0 %
-        TVA activée : taux configuré
-        """
-        if not self.appliquer_tva:
-            return Decimal("0.00")
-
-        return self.taux_tva or Decimal("0.00")
 
     # ============================================================
     # META
@@ -257,11 +278,64 @@ class Bijouterie(models.Model):
         return self.nom or f"Bijouterie #{self.pk}"
 
     # ============================================================
+    # TAUX DE TVA EFFECTIF
+    # ============================================================
+
+    @property
+    def taux_tva_effectif(self):
+        """
+        Retourne le taux de TVA applicable.
+
+        TVA désactivée : 0 %
+        TVA activée : taux configuré
+        """
+
+        if not self.appliquer_tva:
+            return Decimal("0.00")
+
+        return self.taux_tva or Decimal("0.00")
+
+        # ============================================================
+    # NORMALISATION
+    # ============================================================
+
+    def _normaliser_donnees(self):
+        """
+        Normalise les données avant validation.
+        """
+
+        self.nom = (
+            self.nom or ""
+        ).strip()
+
+        self.code = (
+            (self.code or "").strip().upper()
+            or None
+        )
+
+        self.ninea = (
+            (self.ninea or "").strip().upper()
+            or None
+        )
+
+        self.rccm = (
+            (self.rccm or "").strip().upper()
+            or None
+        )
+
+        self.lieu_immatriculation_rccm = (
+            (self.lieu_immatriculation_rccm or "").strip()
+            or None
+        )
+
+    # ============================================================
     # VALIDATION
     # ============================================================
 
     def clean(self):
         super().clean()
+
+        self._normaliser_donnees()
 
         errors = {}
 
@@ -269,42 +343,107 @@ class Bijouterie(models.Model):
         # NOM
         # ========================================================
 
-        self.nom = (self.nom or "").strip()
-
         if not self.nom:
             errors["nom"] = (
                 "Le nom de la bijouterie est obligatoire."
             )
 
         # ========================================================
+        # CODE BIJOUTERIE
+        # ========================================================
+
+        if self.code is not None:
+
+            if not re.fullmatch(
+                r"[A-Z0-9]{1,10}",
+                self.code,
+            ):
+                errors["code"] = (
+                    "Le code doit contenir entre "
+                    "1 et 10 caractères, uniquement "
+                    "des lettres et des chiffres."
+                )
+
+        # ========================================================
+        # PROTECTION DU CODE EXISTANT
+        # ========================================================
+
+        if self.pk is not None:
+
+            ancienne_bijouterie = (
+                type(self).objects
+                .filter(pk=self.pk)
+                .values("code")
+                .first()
+            )
+
+            if ancienne_bijouterie is not None:
+
+                ancien_code = ancienne_bijouterie["code"]
+
+                if (
+                    ancien_code
+                    and self.code != ancien_code
+                ):
+                    errors["code"] = (
+                        "Le code de la bijouterie est "
+                        "permanent. Sa modification ou "
+                        "sa suppression est interdite."
+                    )
+
+        # ========================================================
         # NINEA
         # ========================================================
 
-        self.ninea = (
-            (self.ninea or "").strip().upper() or None
-        )
-
         if self.ninea:
-            if not re.fullmatch(r"[A-Z0-9]+", self.ninea):
+
+            if not re.fullmatch(
+                r"[A-Z0-9]+",
+                self.ninea,
+            ):
                 errors["ninea"] = (
                     "Le NINEA doit contenir uniquement "
                     "des lettres et des chiffres."
                 )
 
         # ========================================================
+        # RCCM
+        # ========================================================
+
+        if (
+            self.rccm
+            and not self.lieu_immatriculation_rccm
+        ):
+            errors["lieu_immatriculation_rccm"] = (
+                "Le lieu d'immatriculation est obligatoire "
+                "lorsque le numéro RCCM est renseigné."
+            )
+
+        if (
+            self.lieu_immatriculation_rccm
+            and not self.rccm
+        ):
+            errors["rccm"] = (
+                "Le numéro RCCM est obligatoire "
+                "lorsque le lieu d'immatriculation "
+                "est renseigné."
+            )
+
+        # ========================================================
         # TVA
         # ========================================================
 
-        # Si la TVA est activée, un taux est obligatoire.
-        if self.appliquer_tva and self.taux_tva is None:
+        if (
+            self.appliquer_tva
+            and self.taux_tva is None
+        ):
             errors["taux_tva"] = (
                 "Le taux de TVA est obligatoire "
                 "lorsque la TVA est activée."
             )
 
-        # Vérifier le taux configuré, même si la TVA
-        # est désactivée.
         if self.taux_tva is not None:
+
             if not (
                 Decimal("0.00")
                 <= self.taux_tva
@@ -316,7 +455,11 @@ class Bijouterie(models.Model):
                 )
 
         # Ne jamais remettre taux_tva à None
-        # simplement parce que la TVA est désactivée.
+        # lorsque la TVA est désactivée.
+
+        # ========================================================
+        # DÉCLENCHEMENT DES ERREURS
+        # ========================================================
 
         if errors:
             raise ValidationError(errors)
@@ -325,24 +468,80 @@ class Bijouterie(models.Model):
     # SAVE
     # ============================================================
 
+    @transaction.atomic
     def save(self, *args, **kwargs):
+
         update_fields = kwargs.get("update_fields")
 
         if update_fields is not None:
+
             update_fields = set(update_fields)
 
             if not update_fields:
                 return super().save(*args, **kwargs)
 
-        # Valider et normaliser les données.
+        # ========================================================
+        # VERROUILLAGE DE LA BIJOUTERIE EXISTANTE
+        # ========================================================
+
+        if self.pk is not None:
+
+            ancienne_bijouterie = (
+                type(self).objects
+                .select_for_update()
+                .filter(pk=self.pk)
+                .values("code")
+                .first()
+            )
+
+            # Protection contre deux modifications
+            # concurrentes du code.
+
+            if ancienne_bijouterie is not None:
+
+                ancien_code = ancienne_bijouterie["code"]
+
+                nouveau_code = (
+                    (self.code or "").strip().upper()
+                    or None
+                )
+
+                if (
+                    ancien_code
+                    and nouveau_code != ancien_code
+                ):
+                    raise ValidationError({
+                        "code": (
+                            "Le code de la bijouterie "
+                            "ne peut plus être modifié "
+                            "ni supprimé."
+                        )
+                    })
+
+        # ========================================================
+        # NORMALISATION AVANT VALIDATION
+        # ========================================================
+
+        self._normaliser_donnees()
+
+        # ========================================================
+        # VALIDATION COMPLÈTE
+        # ========================================================
+
         self.full_clean()
+
+        # ========================================================
+        # RESPECT DES CHAMPS À MODIFIER
+        # ========================================================
 
         if update_fields is not None:
             kwargs["update_fields"] = update_fields
 
-        return super().save(*args, **kwargs)
+        # ========================================================
+        # ENREGISTREMENT
+        # ========================================================
 
-    
+        return super().save(*args, **kwargs)
     
 # Model for Produit Categories
 class Categorie(models.Model):

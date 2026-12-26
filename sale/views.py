@@ -33,7 +33,8 @@ from backend.roles import (ROLE_ADMIN, ROLE_CASHIER, ROLE_MANAGER, ROLE_VENDOR,
 from backend.swagger_auto_schema import PDFSwaggerAutoSchema
 from sale.models import Facture, PaiementLigne, Vente, VenteAutre, VenteProduit
 from sale.serializers import (OperationAPayerSerializer,
-                              VenteCreateResponseSerializer)
+                              VenteCreateResponseSerializer,
+                              get_numero_document)
 from sale.services.client_service import recuperer_ou_creer_client
 from sale.services.paiement_service import effectuer_paiement_vente
 from staff.models import Manager
@@ -920,7 +921,7 @@ class VenteProduitCreateView(APIView):
         facture_response = {
             "facture_id": facture.pk,
             "uuid": str(facture.uuid),
-            "numero_facture": facture.numero_facture,
+            "numero_facture": get_numero_document(facture),
             "type_facture": facture.type_facture,
             "status_facture": facture.status,
             "montant_ht": str(facture.montant_ht),
@@ -4327,13 +4328,9 @@ class ListOperationsAPayerView(APIView):
 
                     "type_operation": "facture",
 
-                    "numero_operation": (
-                        facture.numero_facture
-                    ),
+                    "numero_operation": get_numero_document(facture),
 
-                    "numero_facture": (
-                        facture.numero_facture
-                    ),
+                    "numero_facture": get_numero_document(facture),
 
                     "numero_prestation": None,
 
@@ -4674,6 +4671,10 @@ class ListOperationsAPayerView(APIView):
             factures = factures.filter(
 
                 Q(
+                    numero_proforma__icontains=search
+                )
+
+                | Q(
                     numero_facture__icontains=search
                 )
 
@@ -4693,7 +4694,7 @@ class ListOperationsAPayerView(APIView):
                     vente__client__telephone__icontains=search
                 )
             )
-
+    
         return factures
 
     # ========================================================
@@ -5329,11 +5330,11 @@ class ListOperationsPayeesView(APIView):
                     "type_operation": "facture",
 
                     "numero_operation": (
-                        facture.numero_facture
+                        facture.numero_document
                     ),
 
                     "numero_facture": (
-                        facture.numero_facture
+                        facture.numero_document
                     ),
 
                     "numero_prestation": None,
@@ -6203,11 +6204,11 @@ class PaiementFactureMultiModeView(APIView):
                 "uuid": facture.uuid,
 
                 "numero_facture": (
-                    facture.numero_facture
+                    facture.numero_document
                 ),
 
                 "type_facture": (
-                    facture.type_facture
+                    facture.type_document
                 ),
 
                 "status": facture.status,
@@ -6751,29 +6752,52 @@ class TicketProforma58mmView(APIView):
             request.user.pk,
         )
 
-        # ====================================================
+        # ========================================================
         # 2. RECHERCHE DE LA FACTURE
-        # ====================================================
+        # ========================================================
 
-        facture = (
-            Facture.objects
-            .select_related(
-                "vente",
-                "vente__client",
-                "vente__vendor",
-                "bijouterie",
-            )
-            .filter(
-                numero_facture__iexact=numero_facture,
-            )
-            .first()
-        )
+        try:
 
-        if facture is None:
+            facture = (
+                Facture.objects
+                .select_related(
+                    "vente",
+                    "vente__client",
+                    "vente__vendor",
+                    "bijouterie",
+                )
+                .get(
+
+                    Q(
+                        numero_proforma__iexact=numero_facture
+                    )
+
+                    |
+
+                    Q(
+                        numero_facture__iexact=numero_facture
+                    )
+                )
+            )
+
+        except Facture.DoesNotExist:
+
             return self._error(
                 "FACTURE_NOT_FOUND",
+
                 f"Facture introuvable : {numero_facture}.",
+
                 status.HTTP_404_NOT_FOUND,
+            )
+
+        except Facture.MultipleObjectsReturned:
+
+            return self._error(
+                "INVOICE_NUMBER_NOT_UNIQUE",
+
+                "Le numéro du document n'est pas unique.",
+
+                status.HTTP_409_CONFLICT,
             )
 
         # ====================================================
@@ -6859,6 +6883,22 @@ class TicketProforma58mmView(APIView):
                 ),
                 status.HTTP_400_BAD_REQUEST,
             )
+        
+        # ========================================================
+        # NUMÉRO DU DOCUMENT À IMPRIMER
+        # ========================================================
+
+        numero_document = facture.numero_document
+
+        if not numero_document:
+
+            return self._error(
+                "INVALID_DOCUMENT_NUMBER",
+
+                "La proforma ne possède aucun numéro valide.",
+
+                status.HTTP_400_BAD_REQUEST,
+            )
 
         # ====================================================
         # 8. INFORMATIONS BIJOUTERIE
@@ -6940,7 +6980,7 @@ class TicketProforma58mmView(APIView):
         ):
             logger.exception(
                 "Solde invalide facture=%s",
-                facture.numero_facture,
+                numero_document,
             )
 
             return self._error(
@@ -6952,7 +6992,7 @@ class TicketProforma58mmView(APIView):
         except Exception:
             logger.exception(
                 "Erreur calcul du solde facture=%s",
-                facture.numero_facture,
+                numero_document,
             )
 
             return self._error(
@@ -6979,7 +7019,7 @@ class TicketProforma58mmView(APIView):
             debug_text += (
                 f"{separator}\n"
                 "FACTURE PROFORMA\n"
-                f"N° {facture.numero_facture}\n"
+                f"N° {numero_document}\n"
                 f"{separator}\n"
                 f"DATE : {date_txt}\n"
                 f"ETAT : {statut_txt}\n"
@@ -7010,7 +7050,7 @@ class TicketProforma58mmView(APIView):
             escpos_bytes = build_escpos_ticket_proforma_58mm(
                 shop_name=shop_name,
                 shop_phone=shop_phone,
-                numero_facture=facture.numero_facture,
+                numero_facture=numero_document,
                 date_txt=date_txt,
                 montant_a_payer=montant_a_payer,
                 statut_txt=statut_txt,
@@ -7020,7 +7060,7 @@ class TicketProforma58mmView(APIView):
         except Exception:
             logger.exception(
                 "Erreur génération ticket ESC/POS facture=%s",
-                facture.numero_facture,
+                numero_document,
             )
 
             return self._error(
@@ -7039,7 +7079,7 @@ class TicketProforma58mmView(APIView):
         ):
             logger.error(
                 "Ticket ESC/POS non binaire facture=%s",
-                facture.numero_facture,
+                numero_document,
             )
 
             return self._error(
@@ -7060,7 +7100,7 @@ class TicketProforma58mmView(APIView):
         # ====================================================
 
         safe_numero = get_valid_filename(
-            str(facture.numero_facture)
+            str(facture.numero_document)
         )
 
         filename = (
@@ -7138,7 +7178,7 @@ class TicketPaiement80mmESCPosView(APIView):
             in_=openapi.IN_PATH,
             description=(
                 "Numéro de la facture. "
-                "Exemple : FAC-20260509-0001."
+                "numéro de facture définitive."
             ),
             required=True,
             type=openapi.TYPE_STRING,
@@ -7176,27 +7216,76 @@ class TicketPaiement80mmESCPosView(APIView):
         # 1. RECHERCHE DE LA FACTURE
         # =====================================================
 
-        facture = (
-            Facture.objects
-            .select_related(
-                "vente",
-                "vente__client",
-                "vente__vendor",
-                "bijouterie",
-            )
-            .filter(
-                numero_facture__iexact=numero_facture
-            )
-            .first()
-        )
+        numero_facture = (
+            numero_facture
+            or ""
+        ).strip()
 
-        if facture is None:
+        if not numero_facture:
+
             return error_response(
+
+                code="INVALID_INVOICE_NUMBER",
+
+                message=(
+                    "Le numéro de proforma ou de facture "
+                    "est obligatoire."
+                ),
+
+                status_code=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+
+            facture = (
+                Facture.objects
+
+                .select_related(
+                    "vente",
+                    "vente__client",
+                    "vente__vendor",
+                    "bijouterie",
+                )
+
+                .get(
+
+                    Q(
+                        numero_proforma__iexact=numero_facture
+                    )
+
+                    |
+
+                    Q(
+                        numero_facture__iexact=numero_facture
+                    )
+                )
+            )
+
+        except Facture.DoesNotExist:
+
+            return error_response(
+
                 code="FACTURE_NOT_FOUND",
+
                 message=(
                     f"Facture introuvable : {numero_facture}."
                 ),
+
                 status_code=status.HTTP_404_NOT_FOUND,
+            )
+
+        except Facture.MultipleObjectsReturned:
+
+            return error_response(
+
+                code="INVOICE_NUMBER_NOT_UNIQUE",
+
+                message=(
+                    "Le numéro du document "
+                    "n'est pas unique."
+                ),
+
+                status_code=status.HTTP_409_CONFLICT,
             )
 
         # =====================================================
@@ -7277,7 +7366,7 @@ class TicketPaiement80mmESCPosView(APIView):
             )
             or getattr(
                 bijouterie,
-                "telephone_fix",
+                "telephone_fixe",
                 None,
             )
             or ""
@@ -7410,7 +7499,7 @@ class TicketPaiement80mmESCPosView(APIView):
                 f"Tel : {shop_phone}\n"
                 f"{separator}\n"
                 f"RECU DE PAIEMENT\n"
-                f"Facture : {facture.numero_facture}\n"
+                f"Facture : {facture.numero_document}\n"
                 f"Paiement ID : {paiement.pk}\n"
                 f"Date : {date_txt}\n"
                 f"{separator}\n"
@@ -7438,7 +7527,7 @@ class TicketPaiement80mmESCPosView(APIView):
             escpos_bytes = build_escpos_recu_paiement_80mm(
                 shop_name=shop_name,
                 shop_phone=shop_phone,
-                numero_facture=facture.numero_facture,
+                numero_facture=facture.numero_document,
                 date_paiement=paiement.date_paiement,
                 montant_paye=montant_paye,
                 reste_a_payer=reste_a_payer,
@@ -7448,7 +7537,7 @@ class TicketPaiement80mmESCPosView(APIView):
             logger.exception(
                 "Erreur génération reçu ESC/POS 80 mm. "
                 "Facture=%s Paiement=%s",
-                facture.numero_facture,
+                facture.numero_document,
                 paiement.pk,
             )
 
@@ -7495,7 +7584,7 @@ class TicketPaiement80mmESCPosView(APIView):
         # =====================================================
 
         safe_numero = get_valid_filename(
-            str(facture.numero_facture)
+            str(facture.numero_document)
         )
 
         filename = (
@@ -7933,7 +8022,7 @@ Téléchargement sécurisé d'une facture définitive Rio-Gold.
         try:
 
             safe_numero = get_valid_filename(
-                str(facture.numero_facture)
+                str(facture.numero_document)
             )
 
         except ValueError:

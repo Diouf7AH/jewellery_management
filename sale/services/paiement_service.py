@@ -12,7 +12,7 @@ from decimal import Decimal
 from django.core.exceptions import ValidationError
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import IntegrityError, transaction
-from django.db.models import F, Sum
+from django.db.models import F, Q, Sum
 from django.utils import timezone
 
 from backend.roles import ROLE_ADMIN, ROLE_CASHIER, ROLE_MANAGER, get_role_name
@@ -20,6 +20,7 @@ from backend.utils.helpers import user_can_access_bijouterie
 from compte_depot.models import ClientDepot, CompteDepot
 from compte_depot.notifications import send_compte_depot_facture_notification
 from compte_depot.services.depot_retrait_services import effectuer_retrait
+from sale.counters import InvoiceCounter
 from sale.models import (Facture, ModePaiement, Paiement, PaiementLigne, Vente,
                          VenteAutre, VenteProduit)
 from sale.services.client_bijouterie_service import verifier_client_associe
@@ -32,6 +33,7 @@ from sale.services.montant_service import ZERO, money
 from sale.services.sale_service import (upsert_client_for_payment,
                                         validate_facture_payable)
 from staff.models import Cashier
+from store.models import Bijouterie
 
 logger = logging.getLogger(__name__)
 
@@ -277,7 +279,8 @@ def _resolve_sale(
             facture_initiale = (
                 Facture.objects
                 .get(
-                    numero_facture__iexact=numero_facture
+                    Q(numero_proforma__iexact=numero_facture)
+                    | Q(numero_facture__iexact=numero_facture)
                 )
             )
         except Facture.DoesNotExist as exc:
@@ -885,10 +888,17 @@ def _create_payment_lines(
             compte = comptes[item["numero_compte"]]
 
             reference_operation = (
-                f"FACTURE-{facture.numero_facture}"
+                facture.numero_document
                 if facture is not None
                 else f"VENTE-{vente.numero_vente}"
             )
+
+            if not reference_operation:
+                raise ValidationError({
+                    "reference": (
+                        "La référence du document est obligatoire."
+                    )
+                })
 
             tx = effectuer_retrait(
                 compte_id=compte.pk,
@@ -943,6 +953,149 @@ def _create_payment_lines(
 # 8. DOCUMENTS DE FACTURE
 # ============================================================
 
+# ============================================================
+# ATTRIBUTION DU NUMÉRO DE FACTURE DÉFINITIVE
+# ============================================================
+
+@transaction.atomic
+def _attribuer_numero_facture_definitive(
+    facture,
+):
+    """
+    Transforme une proforma intégralement payée
+    en facture définitive.
+
+    - Compteur indépendant par bijouterie.
+    - Numérotation chronologique et continue.
+    - Conservation du numéro proforma.
+    - Aucun nouveau paiement.
+    - Aucune consommation supplémentaire du stock.
+    """
+
+    facture = (
+        Facture.objects
+        .select_for_update()
+        .get(pk=facture.pk)
+    )
+
+    # ========================================================
+    # 1. VALIDATION DU PAIEMENT
+    # ========================================================
+
+    if (
+        facture.status != Facture.STAT_PAYE
+        or not facture.est_reglee()
+    ):
+        raise ValidationError({
+            "facture": (
+                "Le paiement intégral est obligatoire."
+            )
+        })
+
+    # ========================================================
+    # 2. VALIDATION DU STOCK
+    # ========================================================
+
+    if not facture.stock_consumed:
+        raise ValidationError({
+            "stock": (
+                "La consommation du stock "
+                "doit être confirmée."
+            )
+        })
+
+    # ========================================================
+    # 3. FACTURE DÉJÀ DÉFINITIVE
+    # ========================================================
+
+    if facture.type_facture == Facture.TYPE_FACTURE:
+
+        if not facture.numero_facture:
+            raise ValidationError({
+                "numero_facture": (
+                    "Facture définitive sans numéro."
+                )
+            })
+
+        return facture
+
+    # ========================================================
+    # 4. VALIDATION DE LA PROFORMA
+    # ========================================================
+
+    if facture.type_facture != Facture.TYPE_PROFORMA:
+        raise ValidationError({
+            "type_facture": (
+                "Seule une proforma peut être convertie."
+            )
+        })
+
+    if not facture.numero_proforma:
+        raise ValidationError({
+            "numero_proforma": (
+                "Le numéro proforma est obligatoire."
+            )
+        })
+
+    if (
+        facture.numero_facture
+        or facture.date_emission
+        or facture.is_locked
+        or facture.integrity_hash
+        or facture.signed_at
+        or facture.qr_code_image
+        or facture.facture_pdf
+    ):
+        raise ValidationError({
+            "facture": (
+                "La proforma possède déjà des "
+                "données de finalisation."
+            )
+        })
+
+    # ========================================================
+    # 5. VERROUILLAGE ET DATE D'ÉMISSION
+    # ========================================================
+
+    bijouterie = (
+        Bijouterie.objects
+        .select_for_update()
+        .get(pk=facture.bijouterie_id)
+    )
+
+    date_emission = timezone.now()
+
+    # ========================================================
+    # 6. NUMÉRO DÉFINITIF
+    # ========================================================
+
+    numero_facture = Facture.generer_numero_unique(
+        bijouterie=bijouterie,
+        document_type=InvoiceCounter.TYPE_FACTURE,
+        date_document=timezone.localdate(
+            date_emission
+        ),
+    )
+    
+    # ========================================================
+    # 7. CONVERSION DE LA PROFORMA EN FACTURE
+    # ========================================================
+
+    facture.numero_facture = numero_facture
+    facture.date_emission = date_emission
+    facture.type_facture = Facture.TYPE_FACTURE
+
+    facture.save(
+        update_fields=[
+            "numero_facture",
+            "date_emission",
+            "type_facture",
+        ]
+    )
+
+    return facture
+
+
 def _generate_final_invoice(
     facture_id,
 ):
@@ -996,6 +1149,36 @@ def _generate_final_invoice(
                         "La facture doit être définitive."
                     )
                 })
+                
+            # =================================================
+            # VALIDATION DE LA NUMÉROTATION
+            # =================================================
+
+            if not facture.numero_facture:
+                raise ValidationError({
+                    "numero_facture": (
+                        "Le numéro définitif est obligatoire."
+                    )
+                })
+
+            # Nouvelles factures uniquement.
+            # Préservation des factures historiques.
+
+            if facture.numero_proforma or facture.date_emission:
+
+                if not facture.numero_proforma:
+                    raise ValidationError({
+                        "numero_proforma": (
+                            "Le numéro proforma est obligatoire."
+                        )
+                    })
+
+                if not facture.date_emission:
+                    raise ValidationError({
+                        "date_emission": (
+                            "La date d'émission est obligatoire."
+                        )
+                    })
 
             # =================================================
             # 3. VALIDATION DU PAIEMENT
@@ -1206,6 +1389,8 @@ def _generate_final_invoice(
                     )
                 })
 
+
+            
             # =================================================
             # 11. VERROUILLAGE DÉFINITIF
             # =================================================
@@ -1221,7 +1406,7 @@ def _generate_final_invoice(
                     "locked_at",
                 ]
             )
-
+            
         # =====================================================
         # 12. JOURNALISATION APRÈS COMMIT DOCUMENTAIRE
         # =====================================================
@@ -1852,23 +2037,9 @@ def effectuer_paiement_vente(
             # 12.5. CONVERSION DE LA PROFORMA
             # ================================================
 
-            # La facture définitive ne doit être
-            # créée qu'après confirmation du stock.
-
-            if (
-                facture.type_facture
-                == Facture.TYPE_PROFORMA
-            ):
-
-                facture.type_facture = (
-                    Facture.TYPE_FACTURE
-                )
-
-                facture.save(
-                    update_fields=[
-                        "type_facture",
-                    ]
-                )
+            facture = _attribuer_numero_facture_definitive(
+                facture
+            )
 
             facture_payee = True
 
@@ -1943,12 +2114,6 @@ def effectuer_paiement_vente(
             vente.numero_vente
         ),
 
-        "numero_facture": (
-            facture.numero_facture
-            if facture is not None
-            else None
-        ),
-
         "type_vente": type_vente,
 
         "montant_paiement": str(
@@ -1999,6 +2164,31 @@ def effectuer_paiement_vente(
         "recu_paiement_id": None,
 
         "facture_pdf_url": None,
+        
+        "numero_proforma": (
+            facture.numero_proforma
+            if facture is not None
+            else None
+        ),
+
+        "numero_facture": (
+            facture.numero_facture
+            if facture is not None
+            else None
+        ),
+
+        "numero_document": (
+            facture.numero_document
+            if facture is not None
+            else None
+        ),
+
+        "date_emission": (
+            facture.date_emission.isoformat()
+            if facture is not None
+            and facture.date_emission
+            else None
+        ),
     }
 
     # ========================================================

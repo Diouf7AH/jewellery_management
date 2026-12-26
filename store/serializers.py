@@ -3,9 +3,11 @@ from decimal import Decimal
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
+from django.utils import timezone
 from rest_framework import serializers, status
 from rest_framework.exceptions import APIException
 
+from backend.permissions import ROLE_VENDOR
 from store.models import (Bijouterie, Categorie, Gallery, Marque, MarquePurete,
                           MarquePuretePrixHistory, Modele, Produit, Purete,
                           PureteProtectedError)
@@ -13,14 +15,14 @@ from store.models import (Bijouterie, Categorie, Gallery, Marque, MarquePurete,
 
 class BijouterieSerializer(serializers.ModelSerializer):
     """
-    Serializer de gestion des bijouteries Rio-Gold.
+    Serializer de gestion des bijouteries RIO-GOLD.
 
-    Règles métier :
     - Nom obligatoire et unique.
+    - Code unique et permanent.
     - NINEA facultatif et unique.
+    - RCCM et lieu d'immatriculation associés.
     - TVA configurable par bijouterie.
-    - Conservation du taux configuré.
-    - Taux effectif de 0 % si TVA désactivée.
+    - Conservation du taux de TVA configuré.
     """
 
     taux_tva_effectif = serializers.DecimalField(
@@ -29,6 +31,10 @@ class BijouterieSerializer(serializers.ModelSerializer):
         read_only=True,
     )
 
+    # ========================================================
+    # META
+    # ========================================================
+
     class Meta:
         model = Bijouterie
 
@@ -36,6 +42,7 @@ class BijouterieSerializer(serializers.ModelSerializer):
             # Identification
             "id",
             "nom",
+            "code",
 
             # Contacts
             "telephone_portable_1",
@@ -48,6 +55,8 @@ class BijouterieSerializer(serializers.ModelSerializer):
 
             # Informations légales
             "ninea",
+            "rccm",
+            "lieu_immatriculation_rccm",
 
             # TVA
             "appliquer_tva",
@@ -81,11 +90,27 @@ class BijouterieSerializer(serializers.ModelSerializer):
                 "required": True,
                 "allow_blank": False,
             },
+            "code": {
+                "required": False,
+                "allow_null": True,
+                "allow_blank": True,
+                "validators": [],
+            },
             "ninea": {
                 "required": False,
                 "allow_null": True,
                 "allow_blank": True,
                 "validators": [],
+            },
+            "rccm": {
+                "required": False,
+                "allow_null": True,
+                "allow_blank": True,
+            },
+            "lieu_immatriculation_rccm": {
+                "required": False,
+                "allow_null": True,
+                "allow_blank": True,
             },
             "taux_tva": {
                 "required": False,
@@ -98,6 +123,7 @@ class BijouterieSerializer(serializers.ModelSerializer):
     # ========================================================
 
     def validate_nom(self, value):
+
         nom = value.strip()
 
         if not nom:
@@ -122,16 +148,75 @@ class BijouterieSerializer(serializers.ModelSerializer):
         return nom
 
     # ========================================================
+    # VALIDATION DU CODE
+    # ========================================================
+
+    def validate_code(self, value):
+
+        code = (
+            (value or "").strip().upper()
+            or None
+        )
+
+        if self.instance is not None:
+
+            ancien_code = self.instance.code
+
+            if ancien_code and code != ancien_code:
+                raise serializers.ValidationError(
+                    "Le code de la bijouterie est permanent. "
+                    "Sa modification ou sa suppression "
+                    "est interdite."
+                )
+
+        if code is None:
+            return None
+
+        if not re.fullmatch(
+            r"[A-Z0-9]{1,10}",
+            code,
+        ):
+            raise serializers.ValidationError(
+                "Le code doit contenir entre 1 et 10 "
+                "caractères, uniquement des lettres "
+                "et des chiffres."
+            )
+
+        queryset = Bijouterie.objects.filter(
+            code__iexact=code
+        )
+
+        if self.instance is not None:
+            queryset = queryset.exclude(
+                pk=self.instance.pk
+            )
+
+        if queryset.exists():
+            raise serializers.ValidationError(
+                "Ce code est déjà utilisé "
+                "par une autre bijouterie."
+            )
+
+        return code
+
+    # ========================================================
     # VALIDATION DU NINEA
     # ========================================================
 
     def validate_ninea(self, value):
-        ninea = (value or "").strip().upper()
 
-        if not ninea:
+        ninea = (
+            (value or "").strip().upper()
+            or None
+        )
+
+        if ninea is None:
             return None
 
-        if not re.fullmatch(r"[A-Z0-9]+", ninea):
+        if not re.fullmatch(
+            r"[A-Z0-9]+",
+            ninea,
+        ):
             raise serializers.ValidationError(
                 "Le NINEA doit contenir uniquement "
                 "des lettres et des chiffres."
@@ -155,49 +240,194 @@ class BijouterieSerializer(serializers.ModelSerializer):
         return ninea
 
     # ========================================================
+    # NORMALISATION DU RCCM
+    # ========================================================
+
+    def validate_rccm(self, value):
+
+        return (
+            (value or "").strip().upper()
+            or None
+        )
+
+    # ========================================================
+    # NORMALISATION DU LIEU D'IMMATRICULATION
+    # ========================================================
+
+    def validate_lieu_immatriculation_rccm(
+        self,
+        value,
+    ):
+
+        return (
+            (value or "").strip()
+            or None
+        )
+
+    # ========================================================
     # VALIDATION GLOBALE
     # ========================================================
 
     def validate(self, attrs):
+
         attrs = super().validate(attrs)
+
+        instance = self.instance
+
+        errors = {}
+
+        # ====================================================
+        # RCCM
+        # ====================================================
+
+        rccm = attrs.get(
+            "rccm",
+            getattr(instance, "rccm", None),
+        )
+
+        lieu_immatriculation_rccm = attrs.get(
+            "lieu_immatriculation_rccm",
+            getattr(
+                instance,
+                "lieu_immatriculation_rccm",
+                None,
+            ),
+        )
+
+        if rccm and not lieu_immatriculation_rccm:
+
+            errors["lieu_immatriculation_rccm"] = (
+                "Le lieu d'immatriculation est obligatoire "
+                "lorsque le numéro RCCM est renseigné."
+            )
+
+        if lieu_immatriculation_rccm and not rccm:
+
+            errors["rccm"] = (
+                "Le numéro RCCM est obligatoire "
+                "lorsque le lieu d'immatriculation "
+                "est renseigné."
+            )
+
+        # ====================================================
+        # TVA
+        # ====================================================
 
         appliquer_tva = attrs.get(
             "appliquer_tva",
-            getattr(self.instance, "appliquer_tva", False),
+            getattr(
+                instance,
+                "appliquer_tva",
+                False,
+            ),
         )
 
         taux_tva = attrs.get(
             "taux_tva",
-            getattr(self.instance, "taux_tva", None),
+            getattr(
+                instance,
+                "taux_tva",
+                None,
+            ),
         )
 
-        # TVA activée : taux obligatoire.
         if appliquer_tva and taux_tva is None:
-            raise serializers.ValidationError({
-                "taux_tva": (
-                    "Le taux de TVA est obligatoire "
-                    "lorsque la TVA est activée."
-                )
-            })
 
-        # Vérifier le taux, même si la TVA est désactivée.
+            errors["taux_tva"] = (
+                "Le taux de TVA est obligatoire "
+                "lorsque la TVA est activée."
+            )
+
         if taux_tva is not None:
+
             if not (
                 Decimal("0.00")
                 <= taux_tva
                 <= Decimal("100.00")
             ):
-                raise serializers.ValidationError({
-                    "taux_tva": (
-                        "Le taux de TVA doit être compris "
-                        "entre 0 et 100."
-                    )
-                })
+                errors["taux_tva"] = (
+                    "Le taux de TVA doit être compris "
+                    "entre 0 et 100."
+                )
 
-        # Ne jamais effacer le taux configuré.
+        # ====================================================
+        # DÉCLENCHEMENT DES ERREURS
+        # ====================================================
+
+        if errors:
+            raise serializers.ValidationError(errors)
+
         return attrs
 
+    # ========================================================
+    # CRÉATION
+    # ========================================================
 
+    def create(self, validated_data):
+
+        try:
+
+            with transaction.atomic():
+
+                return super().create(
+                    validated_data
+                )
+
+        except DjangoValidationError as exc:
+
+            raise serializers.ValidationError(
+                exc.message_dict
+                if hasattr(exc, "message_dict")
+                else exc.messages
+            ) from exc
+
+        except IntegrityError as exc:
+
+            raise serializers.ValidationError({
+                "bijouterie": (
+                    "Impossible de créer la bijouterie "
+                    "en raison d'un conflit de données."
+                )
+            }) from exc
+
+    # ========================================================
+    # MODIFICATION
+    # ========================================================
+
+    def update(self, instance, validated_data):
+
+        try:
+
+            with transaction.atomic():
+
+                instance = (
+                    Bijouterie.objects
+                    .select_for_update()
+                    .get(pk=instance.pk)
+                )
+
+                return super().update(
+                    instance,
+                    validated_data,
+                )
+
+        except DjangoValidationError as exc:
+
+            raise serializers.ValidationError(
+                exc.message_dict
+                if hasattr(exc, "message_dict")
+                else exc.messages
+            ) from exc
+
+        except IntegrityError as exc:
+
+            raise serializers.ValidationError({
+                "bijouterie": (
+                    "Impossible de modifier la bijouterie "
+                    "en raison d'un conflit de données."
+                )
+            }) from exc
+            
 
 class CategorieSerializer(serializers.ModelSerializer):
     class Meta:
@@ -1403,3 +1633,190 @@ class BijouterieMiniSerializer(serializers.ModelSerializer):
             "nom",
         ]
         read_only_fields = fields
+        
+        
+# ============================================================
+# LISTE DES PRODUITS — STOCKS ET VENTES ANNUELLES
+# ============================================================
+
+class ProduitListSerializer(ProduitSerializer):
+    """
+    Serializer de consultation des produits.
+
+    Admin / Manager :
+        - stock_magasin
+        - stock_vendeur
+        - stock_ecommerce
+        - stock_total
+        - quantite_vendue_annee
+        - annee
+
+    Vendeur :
+        - stock_disponible
+        - quantite_vendue_annee
+        - annee
+
+    Les images et les caractéristiques du produit
+    sont héritées de ProduitSerializer.
+    """
+
+    # ========================================================
+    # STOCKS ADMINISTRATEUR / MANAGER
+    # ========================================================
+
+    stock_magasin = serializers.IntegerField(
+        read_only=True,
+    )
+
+    stock_vendeur = serializers.IntegerField(
+        read_only=True,
+    )
+
+    stock_ecommerce = serializers.IntegerField(
+        read_only=True,
+    )
+
+    stock_total = serializers.IntegerField(
+        read_only=True,
+    )
+
+    # ========================================================
+    # STOCK PERSONNEL DU VENDEUR
+    # ========================================================
+
+    stock_disponible = serializers.IntegerField(
+        read_only=True,
+    )
+
+    # ========================================================
+    # VENTES ANNUELLES
+    # ========================================================
+
+    quantite_vendue_annee = serializers.IntegerField(
+        read_only=True,
+    )
+
+    annee = serializers.IntegerField(
+        read_only=True,
+    )
+
+    # ========================================================
+    # EXCLUSION DES CHAMPS D'ÉCRITURE
+    # ========================================================
+
+    gallery_images = None
+
+    # ========================================================
+    # META
+    # ========================================================
+
+    class Meta(ProduitSerializer.Meta):
+
+        fields = tuple(
+            field
+            for field in ProduitSerializer.Meta.fields
+            if field != "gallery_images"
+        ) + (
+            "stock_magasin",
+            "stock_vendeur",
+            "stock_ecommerce",
+            "stock_total",
+            "stock_disponible",
+            "quantite_vendue_annee",
+            "annee",
+        )
+
+        read_only_fields = fields
+
+    # ========================================================
+    # AFFICHAGE SELON LE RÔLE
+    # ========================================================
+
+    def get_fields(self):
+
+        fields = super().get_fields()
+
+        is_manager_view = self.context.get(
+            "is_manager_view",
+            False,
+        )
+
+        if is_manager_view is True:
+
+            fields.pop(
+                "stock_disponible",
+                None,
+            )
+
+        else:
+
+            for field in (
+                "stock_magasin",
+                "stock_vendeur",
+                "stock_ecommerce",
+                "stock_total",
+            ):
+                fields.pop(field, None)
+
+        return fields
+    
+    
+
+# ============================================================
+# VALIDATION DES FILTRES DE LA LISTE DES PRODUITS
+# ============================================================
+
+class ProduitListFilterSerializer(serializers.Serializer):
+    """
+    Validation des paramètres de consultation
+    de la liste des produits.
+
+    Filtres disponibles :
+        - search
+        - marque_id
+        - bijouterie_id
+        - annee
+
+    Les restrictions liées aux rôles et aux bijouteries
+    autorisées sont contrôlées dans ProduitListAPIView.
+    """
+
+    search = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        max_length=255,
+        trim_whitespace=True,
+    )
+
+    marque_id = serializers.IntegerField(
+        required=False,
+        min_value=1,
+        max_value=9223372036854775807,
+    )
+
+    bijouterie_id = serializers.IntegerField(
+        required=False,
+        min_value=1,
+        max_value=9223372036854775807,
+    )
+
+    annee = serializers.IntegerField(
+        required=False,
+        min_value=1,
+    )
+
+    # ========================================================
+    # VALIDATION DE L'ANNÉE
+    # ========================================================
+
+    def validate_annee(self, value):
+
+        annee_actuelle = timezone.localdate().year
+
+        if value > annee_actuelle:
+            raise serializers.ValidationError(
+                "L'année ne peut pas être supérieure "
+                "à l'année en cours."
+            )
+
+        return value

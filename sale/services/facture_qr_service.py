@@ -171,23 +171,36 @@ def _construire_payload_qr(
     facture: Facture,
 ) -> dict:
     """
-    Construit le contenu JSON du QR code.
+    Construit le contenu JSON du QR code RIO-GOLD.
 
     Le QR contient :
-        - numéro de facture ;
-        - date de création ;
+        - numéro définitif de la facture ;
+        - date d'émission ;
         - NINEA de la bijouterie ;
         - montant TTC ;
         - signature HMAC-SHA256.
 
+    Pour les anciennes factures, la date de création
+    est utilisée en l'absence de date d'émission.
+
     La clé secrète n'est jamais incluse.
     """
 
-    date_creation = facture.date_creation
+    date_document = (
+        facture.date_emission
+        or facture.date_creation
+    )
 
-    if timezone.is_aware(date_creation):
-        date_creation = timezone.localtime(
-            date_creation
+    if not date_document:
+        raise ValidationError({
+            "date": (
+                "La date du document est obligatoire."
+            )
+        })
+
+    if timezone.is_aware(date_document):
+        date_document = timezone.localtime(
+            date_document
         )
 
     return {
@@ -195,7 +208,7 @@ def _construire_payload_qr(
             facture.numero_facture
         ),
 
-        "date": date_creation.strftime(
+        "date": date_document.strftime(
             "%Y-%m-%d"
         ),
 
@@ -215,7 +228,7 @@ def _construire_payload_qr(
             facture.integrity_hash
         ),
     }
-
+    
 
 # ============================================================
 # 4. GÉNÉRATION PNG
@@ -379,6 +392,17 @@ def generate_facture_qr(
     # ========================================================
 
     if facture.qr_code_image:
+
+        if not facture.qr_code_image.storage.exists(
+            facture.qr_code_image.name
+        ):
+            raise ValidationError({
+                "qr_code_image": (
+                    "Le fichier QR code original "
+                    "est introuvable."
+                )
+            })
+
         return _facture_qr_url(facture)
 
     # ========================================================

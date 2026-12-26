@@ -26,6 +26,9 @@ CLIENT_VENDOR_GAP = 6 * mm
 
 CONTACT_LINE_HEIGHT = 4.3 * mm
 
+HEADER_GAP = 5 * mm
+
+CLIENT_LINE_HEIGHT = 4 * mm
 
 # ============================================================
 # 2. HELPERS D'AFFICHAGE
@@ -159,7 +162,282 @@ def _draw_fitted_text(
             display_text,
         )
 
+def _wrap_header_text(
+    text,
+    font_name,
+    font_size,
+    max_width,
+):
+    """
+    Retour automatique à la ligne sans troncature.
+    """
 
+    text = " ".join(safe(text).split())
+
+    if not text:
+        return []
+
+    if max_width <= 0:
+        raise ValueError(
+            "Largeur de texte invalide."
+        )
+
+    lines = []
+    current = ""
+
+    for word in text.split():
+
+        candidate = (
+            f"{current} {word}"
+            if current
+            else word
+        )
+
+        if stringWidth(
+            candidate,
+            font_name,
+            font_size,
+        ) <= max_width:
+
+            current = candidate
+            continue
+
+        if current:
+            lines.append(current)
+            current = ""
+
+        for character in word:
+
+            candidate = current + character
+
+            if stringWidth(
+                candidate,
+                font_name,
+                font_size,
+            ) > max_width:
+
+                if not current:
+                    raise ValueError(
+                        "Largeur insuffisante."
+                    )
+
+                lines.append(current)
+                current = character
+
+            else:
+                current = candidate
+
+    if current:
+        lines.append(current)
+
+    return lines
+
+
+def _shop_contacts(data):
+    """
+    Informations légales et coordonnées.
+    """
+
+    return [
+        (
+            "Tél. :",
+            _phone_display(data.get("shop_phone")),
+        ),
+        (
+            "Adresse :",
+            data.get("shop_address"),
+        ),
+        (
+            "NINEA :",
+            data.get("shop_ninea"),
+        ),
+        (
+            "RCCM :",
+            data.get("shop_rccm"),
+        ),
+        (
+            "Lieu d'immatriculation :",
+            data.get("shop_rccm_location"),
+        ),
+    ]
+
+
+def _contact_lines(label, value, max_width):
+
+    value = safe(value).strip()
+
+    if not value:
+        return []
+
+    return _wrap_header_text(
+        f"{label} {value}",
+        "Helvetica",
+        8,
+        max_width,
+    )
+
+
+def header_bottom(data):
+    """
+    Calcule la limite inférieure de l'en-tête.
+    """
+
+    info_width = (
+        CONTENT_WIDTH
+        - LOGO_WIDTH
+        - SECTION_GAP
+    )
+
+    y = CONTENT_TOP - 13 * mm
+
+    for label, value in _shop_contacts(data):
+
+        lines = _contact_lines(
+            label,
+            value,
+            info_width,
+        )
+
+        y -= len(lines) * CONTACT_LINE_HEIGHT
+
+    return min(
+        CONTENT_TOP - LOGO_HEIGHT,
+        y,
+    )
+
+
+def invoice_title_y(data):
+
+    return header_bottom(data) - HEADER_GAP
+
+
+def _invoice_number_lines(data):
+
+    invoice_no = safe(
+        data.get("invoice_no")
+    ).strip()
+
+    if not invoice_no:
+        return []
+
+    return _wrap_header_text(
+        f"N° {invoice_no}",
+        "Helvetica-Bold",
+        9,
+        (CONTENT_WIDTH - SECTION_GAP) * 0.60,
+    )
+
+
+def invoice_date_y(data):
+
+    number_lines = _invoice_number_lines(data)
+
+    extra_height = (
+        max(0, len(number_lines) - 1)
+        * CONTACT_LINE_HEIGHT
+    )
+
+    return (
+        invoice_title_y(data)
+        - INVOICE_DATE_OFFSET
+        - extra_height
+    )
+
+
+def client_vendor_title_y(data):
+
+    return invoice_date_y(data) - 8 * mm
+
+
+def _client_vendor_lines(data):
+
+    available_width = (
+        CONTENT_WIDTH - CLIENT_VENDOR_GAP
+    )
+
+    left_width = available_width * 0.55
+
+    right_width = available_width - left_width
+
+    client_name = safe(
+        data.get("client_name")
+        or "Client non renseigné"
+    )
+
+    client_phone = _phone_display(
+        data.get("client_phone")
+    )
+
+    client_address = safe(
+        data.get("client_address")
+    ).strip()
+
+    vendor_name = safe(
+        data.get("vendor")
+        or "Non renseigné"
+    )
+
+    client_lines = _wrap_header_text(
+        client_name,
+        "Helvetica-Bold",
+        9,
+        left_width,
+    )
+
+    if client_phone:
+
+        client_lines.extend(
+            _wrap_header_text(
+                f"Tél. : {client_phone}",
+                "Helvetica",
+                8,
+                left_width,
+            )
+        )
+
+    if client_address:
+
+        client_lines.extend(
+            _wrap_header_text(
+                f"Adresse : {client_address}",
+                "Helvetica",
+                8,
+                left_width,
+            )
+        )
+
+    vendor_lines = _wrap_header_text(
+        vendor_name,
+        "Helvetica-Bold",
+        9,
+        right_width,
+    )
+
+    return client_lines, vendor_lines
+
+
+def first_table_top(data):
+    """
+    Position dynamique du tableau des produits.
+    """
+
+    client_lines, vendor_lines = (
+        _client_vendor_lines(data)
+    )
+
+    line_count = max(
+        len(client_lines),
+        len(vendor_lines),
+        1,
+    )
+
+    return (
+        client_vendor_title_y(data)
+        - 6 * mm
+        - (line_count - 1) * CLIENT_LINE_HEIGHT
+        - SECTION_GAP
+    )
+    
 # ============================================================
 # 3. FORMATAGE DU TÉLÉPHONE
 # ============================================================
@@ -253,7 +531,6 @@ def _invoice_title(data):
 
     return "FACTURE"
 
-
 # ============================================================
 # 5. AFFICHAGE DES COORDONNÉES
 # ============================================================
@@ -267,94 +544,54 @@ def _draw_contact_line(
     max_width,
 ):
     """
-    Dessine une coordonnée avec son libellé.
-
-    Exemple :
-        Tél. : +221 77 806 05 05
+    Affiche les coordonnées sans supprimer
+    les informations légales.
     """
 
-    value = safe(value).strip()
-
-    if not value:
-        return y
-
-    label_font = "Helvetica-Bold"
-
-    label_size = 8
-
-    label_width = stringWidth(
+    lines = _contact_lines(
         label,
-        label_font,
-        label_size,
+        value,
+        max_width,
     )
-
-    gap = 2 * mm
-
-    value_x = (
-        x
-        + label_width
-        + gap
-    )
-
-    value_width = (
-        max_width
-        - label_width
-        - gap
-    )
-
-    if value_width <= 0:
-        return y
 
     c.setFillColor(DARK)
+    c.setFont("Helvetica", 8)
 
-    c.setFont(
-        label_font,
-        label_size,
-    )
+    for text in lines:
 
-    c.drawString(
-        x,
-        y,
-        label,
-    )
+        c.drawString(
+            x,
+            y,
+            text,
+        )
 
-    _draw_fitted_text(
-        c,
-        value,
-        value_x,
-        y,
-        value_width,
-        font_size=8,
-        min_font_size=7,
-    )
+        y -= CONTACT_LINE_HEIGHT
 
-    return y - CONTACT_LINE_HEIGHT
-
-
+    return y
 # ============================================================
 # 6. EN-TÊTE DE LA BIJOUTERIE
 # ============================================================
 
 def draw_header(c, w, h, data):
     """
-    Dessine :
-        - fond blanc ;
-        - logo Rio-Gold ;
-        - nom de la bijouterie ;
-        - téléphone ;
-        - adresse ;
-        - NINEA.
+    En-tête officiel RIO-GOLD.
 
-    Respecte les marges définies dans theme.py.
+    - Logo
+    - Nom de la bijouterie
+    - Téléphone
+    - Adresse
+    - NINEA
+    - RCCM
+    - Lieu d'immatriculation
     """
 
     c.saveState()
 
     try:
 
-        # ----------------------------------------------------
+        # ====================================================
         # FOND BLANC
-        # ----------------------------------------------------
+        # ====================================================
 
         c.setFillColor(WHITE)
 
@@ -367,15 +604,14 @@ def draw_header(c, w, h, data):
             fill=1,
         )
 
-        # ----------------------------------------------------
+        # ====================================================
         # LOGO
-        # ----------------------------------------------------
+        # ====================================================
 
         logo_x = CONTENT_LEFT
 
         logo_y = (
-            CONTENT_TOP
-            - LOGO_HEIGHT
+            CONTENT_TOP - LOGO_HEIGHT
         )
 
         logo_path = get_logo_gold()
@@ -395,9 +631,6 @@ def draw_header(c, w, h, data):
 
         else:
 
-            # Affichage de secours si le logo
-            # est absent du dossier MEDIA_ROOT.
-
             _draw_fitted_text(
                 c,
                 "RIO-GOLD",
@@ -410,9 +643,9 @@ def draw_header(c, w, h, data):
                 color=GOLD_DARK,
             )
 
-        # ----------------------------------------------------
+        # ====================================================
         # ZONE DES INFORMATIONS
-        # ----------------------------------------------------
+        # ====================================================
 
         info_x = (
             CONTENT_LEFT
@@ -421,8 +654,7 @@ def draw_header(c, w, h, data):
         )
 
         info_width = (
-            CONTENT_RIGHT
-            - info_x
+            CONTENT_RIGHT - info_x
         )
 
         shop_name = safe(
@@ -442,14 +674,11 @@ def draw_header(c, w, h, data):
                 f"Bijouterie {shop_name}"
             )
 
-        # ----------------------------------------------------
+        # ====================================================
         # NOM DE LA BIJOUTERIE
-        # ----------------------------------------------------
+        # ====================================================
 
-        name_y = (
-            CONTENT_TOP
-            - 5 * mm
-        )
+        name_y = CONTENT_TOP - 5 * mm
 
         _draw_fitted_text(
             c,
@@ -463,17 +692,13 @@ def draw_header(c, w, h, data):
             color=GOLD_DARK,
         )
 
-        # ----------------------------------------------------
+        # ====================================================
         # LIGNE DORÉE
-        # ----------------------------------------------------
+        # ====================================================
 
-        separator_y = (
-            name_y
-            - 3 * mm
-        )
+        separator_y = name_y - 3 * mm
 
         c.setStrokeColor(GOLD)
-
         c.setLineWidth(0.9)
 
         c.line(
@@ -483,48 +708,27 @@ def draw_header(c, w, h, data):
             separator_y,
         )
 
-        # ----------------------------------------------------
-        # COORDONNÉES
-        # ----------------------------------------------------
+        # ====================================================
+        # COORDONNÉES ET INFORMATIONS LÉGALES
+        # ====================================================
 
-        y = (
-            separator_y
-            - 5 * mm
-        )
+        y = separator_y - 5 * mm
 
-        y = _draw_contact_line(
-            c,
-            "Tél. :",
-            _phone_display(
-                data.get("shop_phone")
-            ),
-            info_x,
-            y,
-            info_width,
-        )
+        for label, value in _shop_contacts(data):
 
-        y = _draw_contact_line(
-            c,
-            "Adresse :",
-            data.get("shop_address"),
-            info_x,
-            y,
-            info_width,
-        )
-
-        _draw_contact_line(
-            c,
-            "NINEA :",
-            data.get("shop_ninea"),
-            info_x,
-            y,
-            info_width,
-        )
+            y = _draw_contact_line(
+                c,
+                label,
+                value,
+                info_x,
+                y,
+                info_width,
+            )
 
     finally:
 
         c.restoreState()
-
+        
 
 # ============================================================
 # 7. INFORMATIONS DE LA FACTURE
@@ -532,54 +736,37 @@ def draw_header(c, w, h, data):
 
 def draw_invoice_info(c, w, h, data):
     """
-    Affiche :
-        - type de facture ;
-        - numéro ;
-        - date ;
-        - séparateur.
+    Affiche le type de document,
+    le numéro complet et la date.
     """
 
     c.saveState()
 
     try:
 
-        top = (
-            h
-            - INVOICE_TITLE_OFFSET
-        )
+        top = invoice_title_y(data)
 
-        invoice_title = _invoice_title(
-            data
-        )
-
-        invoice_no = safe(
-            data.get("invoice_no")
-        ).strip()
+        invoice_title = _invoice_title(data)
 
         date_value = safe(
             data.get("date")
         ).strip()
 
-        # ----------------------------------------------------
-        # RÉPARTITION DE LA LARGEUR
-        # ----------------------------------------------------
+        # ====================================================
+        # LARGEURS DISPONIBLES
+        # ====================================================
 
         available_width = (
-            CONTENT_WIDTH
-            - SECTION_GAP
+            CONTENT_WIDTH - SECTION_GAP
         )
 
-        title_width = (
-            available_width * 0.52
-        )
+        title_width = available_width * 0.40
 
-        number_width = (
-            available_width - title_width
-        )
+        number_width = available_width * 0.60
 
-        # ----------------------------------------------------
+        # ====================================================
         # TITRE
-        # ----------------------------------------------------
+        # ====================================================
 
         title_size = (
             13
@@ -595,47 +782,44 @@ def draw_invoice_info(c, w, h, data):
             title_width,
             font_name="Helvetica-Bold",
             font_size=title_size,
-            min_font_size=10,
+            min_font_size=8,
             color=BRAND_BLACK,
         )
 
-        # ----------------------------------------------------
-        # NUMÉRO DE FACTURE
-        # ----------------------------------------------------
+        # ====================================================
+        # NUMÉRO COMPLET DE FACTURE
+        # ====================================================
 
-        if invoice_no:
+        c.setFillColor(DARK)
+        c.setFont("Helvetica-Bold", 9)
 
-            _draw_fitted_text(
-                c,
-                f"N° {invoice_no}",
+        number_y = top
+
+        for text in _invoice_number_lines(data):
+
+            c.drawRightString(
                 CONTENT_RIGHT,
-                top,
-                number_width,
-                font_name="Helvetica-Bold",
-                font_size=9,
-                min_font_size=7,
-                color=DARK,
-                align="right",
+                number_y,
+                text,
             )
 
-        # ----------------------------------------------------
-        # DATE
-        # ----------------------------------------------------
+            number_y -= CONTACT_LINE_HEIGHT
 
-        date_y = (
-            top
-            - INVOICE_DATE_OFFSET
-        )
+        # ====================================================
+        # DATE D'ÉMISSION
+        # ====================================================
+
+        date_y = invoice_date_y(data)
 
         _draw_fitted_text(
             c,
-            "Date",
+            "Date d'émission",
             CONTENT_LEFT,
             date_y,
             title_width,
             font_name="Helvetica-Bold",
             font_size=8,
-            min_font_size=8,
+            min_font_size=7,
         )
 
         _draw_fitted_text(
@@ -649,17 +833,13 @@ def draw_invoice_info(c, w, h, data):
             align="right",
         )
 
-        # ----------------------------------------------------
+        # ====================================================
         # SÉPARATEUR
-        # ----------------------------------------------------
+        # ====================================================
 
-        separator_y = (
-            top
-            - INVOICE_SEPARATOR_OFFSET
-        )
+        separator_y = date_y - 3 * mm
 
         c.setStrokeColor(LINE)
-
         c.setLineWidth(0.6)
 
         c.line(
@@ -672,7 +852,7 @@ def draw_invoice_info(c, w, h, data):
     finally:
 
         c.restoreState()
-
+        
 
 # ============================================================
 # 8. INFORMATIONS CLIENT ET VENDEUR
@@ -680,38 +860,30 @@ def draw_invoice_info(c, w, h, data):
 
 def draw_client_vendor(c, w, h, data):
     """
-    Affiche le client et le vendeur dans
-    deux colonnes proportionnelles.
+    Affiche les informations du client
+    et uniquement le nom du vendeur.
 
-    Aucun changement des informations
-    enregistrées dans Django.
+    Le numéro interne de vente
+    n'est pas affiché sur la facture.
     """
 
     c.saveState()
 
     try:
 
-        y_title = (
-            h
-            - CLIENT_VENDOR_OFFSET
-        )
+        y_title = client_vendor_title_y(data)
 
-        # ----------------------------------------------------
+        # ====================================================
         # DIMENSIONS DES COLONNES
-        # ----------------------------------------------------
+        # ====================================================
 
         available_width = (
-            CONTENT_WIDTH
-            - CLIENT_VENDOR_GAP
+            CONTENT_WIDTH - CLIENT_VENDOR_GAP
         )
 
-        left_width = (
-            available_width * 0.55
-        )
+        left_width = available_width * 0.55
 
-        right_width = (
-            available_width - left_width
-        )
+        right_width = available_width - left_width
 
         left_x = CONTENT_LEFT
 
@@ -721,9 +893,9 @@ def draw_client_vendor(c, w, h, data):
             + CLIENT_VENDOR_GAP
         )
 
-        # ----------------------------------------------------
+        # ====================================================
         # TITRE CLIENT
-        # ----------------------------------------------------
+        # ====================================================
 
         _draw_fitted_text(
             c,
@@ -737,75 +909,9 @@ def draw_client_vendor(c, w, h, data):
             color=GOLD_DARK,
         )
 
-        # ----------------------------------------------------
-        # NOM DU CLIENT
-        # ----------------------------------------------------
-
-        client_name = safe(
-            data.get("client_name")
-            or "Client non renseigné"
-        )
-
-        _draw_fitted_text(
-            c,
-            client_name,
-            left_x,
-            y_title - 6 * mm,
-            left_width,
-            font_name="Helvetica-Bold",
-            font_size=9,
-            min_font_size=7.5,
-        )
-
-        # ----------------------------------------------------
-        # TÉLÉPHONE DU CLIENT
-        # ----------------------------------------------------
-
-        client_phone = _phone_display(
-            data.get("client_phone")
-        )
-
-        if client_phone:
-
-            _draw_fitted_text(
-                c,
-                f"Tél. : {client_phone}",
-                left_x,
-                y_title - 11 * mm,
-                left_width,
-                font_size=8,
-                min_font_size=7,
-            )
-
-        # ----------------------------------------------------
-        # ADRESSE DU CLIENT
-        # ----------------------------------------------------
-
-        client_address = safe(
-            data.get("client_address")
-        ).strip()
-
-        if client_address:
-
-            address_offset = (
-                16 * mm
-                if client_phone
-                else 11 * mm
-            )
-
-            _draw_fitted_text(
-                c,
-                f"Adresse : {client_address}",
-                left_x,
-                y_title - address_offset,
-                left_width,
-                font_size=8,
-                min_font_size=7,
-            )
-
-        # ----------------------------------------------------
+        # ====================================================
         # TITRE VENDEUR
-        # ----------------------------------------------------
+        # ====================================================
 
         _draw_fitted_text(
             c,
@@ -819,45 +925,78 @@ def draw_client_vendor(c, w, h, data):
             color=GOLD_DARK,
         )
 
-        # ----------------------------------------------------
-        # NOM DU VENDEUR
-        # ----------------------------------------------------
+        # ====================================================
+        # DONNÉES CLIENT ET VENDEUR
+        # ====================================================
 
-        vendor_name = safe(
-            data.get("vendor")
-            or "-"
+        client_lines, vendor_lines = (
+            _client_vendor_lines(data)
         )
 
-        _draw_fitted_text(
-            c,
-            vendor_name,
-            right_x,
-            y_title - 6 * mm,
-            right_width,
-            font_name="Helvetica-Bold",
-            font_size=9,
-            min_font_size=7.5,
+        client_name = safe(
+            data.get("client_name")
+            or "Client non renseigné"
         )
 
-        # ----------------------------------------------------
-        # NUMÉRO DE VENTE
-        # ----------------------------------------------------
+        client_name_lines = _wrap_header_text(
+            client_name,
+            "Helvetica-Bold",
+            9,
+            left_width,
+        )
 
-        sale_no = safe(
-            data.get("sale_no")
-        ).strip()
+        # ====================================================
+        # INFORMATIONS CLIENT
+        # ====================================================
 
-        if sale_no:
+        y = y_title - 6 * mm
 
-            _draw_fitted_text(
-                c,
-                f"Vente : {sale_no}",
-                right_x,
-                y_title - 11 * mm,
-                right_width,
-                font_size=8,
-                min_font_size=7,
+        c.setFillColor(DARK)
+
+        for index, text in enumerate(client_lines):
+
+            if index < len(client_name_lines):
+
+                c.setFont(
+                    "Helvetica-Bold",
+                    9,
+                )
+
+            else:
+
+                c.setFont(
+                    "Helvetica",
+                    8,
+                )
+
+            c.drawString(
+                left_x,
+                y,
+                text,
             )
+
+            y -= CLIENT_LINE_HEIGHT
+
+        # ====================================================
+        # INFORMATIONS VENDEUR
+        # ====================================================
+
+        y = y_title - 6 * mm
+
+        c.setFont(
+            "Helvetica-Bold",
+            9,
+        )
+
+        for text in vendor_lines:
+
+            c.drawString(
+                right_x,
+                y,
+                text,
+            )
+
+            y -= CLIENT_LINE_HEIGHT
 
     finally:
 

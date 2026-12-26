@@ -1296,9 +1296,17 @@ class Facture(models.Model):
         unique=True,
     )
 
-    numero_facture = models.CharField(
-        max_length=32,
+    numero_proforma = models.CharField(
+        max_length=50,
         editable=False,
+        null=True,
+        blank=True,
+    )
+
+    numero_facture = models.CharField(
+        max_length=50,
+        editable=False,
+        null=True,
         blank=True,
     )
 
@@ -1322,6 +1330,13 @@ class Facture(models.Model):
 
     date_creation = models.DateTimeField(
         auto_now_add=True,
+    )
+    
+    date_emission = models.DateTimeField(
+        null=True,
+        blank=True,
+        editable=False,
+        verbose_name="Date d'émission",
     )
 
     # =========================================================
@@ -1473,6 +1488,9 @@ class Facture(models.Model):
             models.Index(
                 fields=["commande_client"],
             ),
+            models.Index(
+                fields=["bijouterie", "date_emission"],
+            ),
         ]
 
         constraints = [
@@ -1509,6 +1527,13 @@ class Facture(models.Model):
                 fields=["bijouterie", "numero_facture"],
                 name="uniq_invoice_per_shop",
             ),
+            models.UniqueConstraint(
+                fields=[
+                    "bijouterie",
+                    "numero_proforma",
+                ],
+                name="uniq_proforma_per_shop",
+            ),
         ]
 
     # =========================================================
@@ -1517,7 +1542,7 @@ class Facture(models.Model):
 
     def __str__(self):
         return (
-            self.numero_facture
+            self.numero_document
             or f"Facture #{self.pk or 'N/A'}"
         )
 
@@ -1593,23 +1618,80 @@ class Facture(models.Model):
     # NUMÉROTATION
     # =========================================================
 
+    # =========================================================
+    # NUMÉROTATION CHRONOLOGIQUE ET CONTINUE
+    # =========================================================
+
     @staticmethod
-    def generer_numero_unique(bijouterie) -> str:
-        if not bijouterie:
-            raise ValueError(
-                "La bijouterie est obligatoire "
-                "pour générer le numéro de facture."
+    def generer_numero_unique(
+        bijouterie,
+        document_type,
+        date_document=None,
+    ) -> str:
+        """
+        Génère un numéro continu par bijouterie
+        et par type de document.
+
+        PRO-RUF-20261225-000001
+        FAC-RUF-20261225-000001
+
+        À appeler dans la transaction métier principale.
+        """
+
+        if not bijouterie or not bijouterie.pk:
+            raise ValidationError({
+                "bijouterie": (
+                    "Une bijouterie enregistrée "
+                    "est obligatoire."
+                )
+            })
+
+        prefixes = {
+            InvoiceCounter.TYPE_PROFORMA: "PRO",
+            InvoiceCounter.TYPE_FACTURE: "FAC",
+        }
+
+        if document_type not in prefixes:
+            raise ValidationError({
+                "document_type": (
+                    "Type de document invalide."
+                )
+            })
+
+        with transaction.atomic():
+
+            bijouterie = (
+                type(bijouterie).objects
+                .select_for_update()
+                .get(pk=bijouterie.pk)
             )
 
-        seq = InvoiceCounter.next_for_today(
-            bijouterie
-        )
+            if not bijouterie.code:
+                raise ValidationError({
+                    "bijouterie": (
+                        "La bijouterie ne possède pas "
+                        "de code permanent."
+                    )
+                })
 
-        day = timezone.localdate().strftime(
-            "%Y%m%d"
-        )
+            seq = InvoiceCounter.next_number(
+                bijouterie=bijouterie,
+                document_type=document_type,
+            )
 
-        return f"FAC-{day}-{seq:04d}"
+            if date_document is None:
+                date_document = timezone.localdate()
+
+            day = date_document.strftime("%Y%m%d")
+
+            prefixe = prefixes[document_type]
+
+            return (
+                f"{prefixe}-"
+                f"{bijouterie.code}-"
+                f"{day}-"
+                f"{seq:06d}"
+            )
 
     # =========================================================
     # CALCUL HT DE LA VENTE
@@ -1715,13 +1797,17 @@ class Facture(models.Model):
     # SAVE
     # =========================================================
 
+    @transaction.atomic
     def save(self, *args, **kwargs):
         """
-        Sauvegarde sécurisée :
-        - Numérotation automatique.
+        Sauvegarde sécurisée des documents RIO-GOLD.
+
+        - Numérotation continue par bijouterie.
+        - Compteurs proforma et facture indépendants.
         - Calcul de la TVA uniquement à la création.
         - Conservation des montants historiques.
-        - Protection des factures verrouillées.
+        - Conversion sécurisée après paiement intégral.
+        - Protection des documents verrouillés.
         """
 
         update_fields = kwargs.get("update_fields")
@@ -1729,47 +1815,15 @@ class Facture(models.Model):
         if update_fields is not None:
             update_fields = set(update_fields)
 
-        champs_figes = {
-            "bijouterie_id",
-            "vente_id",
-            "montant_ht",
-            "appliquer_tva",
-            "taux_tva",
-            "montant_tva",
-            "frais_transaction",
-            "montant_total",
-            "numero_facture",
-        }
+            if not update_fields:
+                return
 
-        if not self._state.adding:
-            old = Facture.objects.get(pk=self.pk)
+        # =====================================================
+        # 1. CRÉATION
+        # =====================================================
 
-            # Interdire la modification des valeurs historiques.
-            for champ in champs_figes:
-                if getattr(self, champ) != getattr(old, champ):
-                    raise ValidationError({
-                        champ: (
-                            "Ce champ ne peut plus être modifié "
-                            "après la création de la facture."
-                        )
-                    })
+        if self._state.adding:
 
-            if old.is_locked:
-                transition_finale = (
-                    update_fields == {"type_facture"}
-                    and old.type_facture == self.TYPE_PROFORMA
-                    and self.type_facture == self.TYPE_FACTURE
-                    and old.status == self.STAT_PAYE
-                    and old.stock_consumed
-                    and old.reste_a_payer == ZERO
-                )
-
-                if not transition_finale:
-                    raise ValidationError(
-                        "Facture verrouillée."
-                    )
-
-        else:
             if not self.bijouterie_id:
                 raise ValidationError({
                     "bijouterie": (
@@ -1777,14 +1831,215 @@ class Facture(models.Model):
                     )
                 })
 
-            if not self.numero_facture:
-                self.numero_facture = (
-                    self.generer_numero_unique(
-                        self.bijouterie
+            if self.type_facture != self.TYPE_PROFORMA:
+                raise ValidationError({
+                    "type_facture": (
+                        "Un nouveau document doit être "
+                        "créé sous forme de proforma."
                     )
-                )
+                })
 
+            if (
+                self.numero_proforma
+                or self.numero_facture
+                or self.date_emission
+            ):
+                raise ValidationError({
+                    "facture": (
+                        "La numérotation est exclusivement "
+                        "gérée par le serveur."
+                    )
+                })
+
+            if (
+                self.status != self.STAT_NON_PAYE
+                or self.stock_consumed
+                or self.is_locked
+                or self.integrity_hash
+                or self.signed_at
+                or self.locked_at
+                or self.qr_code_image
+                or self.facture_pdf
+            ):
+                raise ValidationError({
+                    "facture": (
+                        "État initial de la proforma invalide."
+                    )
+                })
+
+            # Calcul financier uniquement à la création.
             self.recalculer_totaux()
+
+            # Génération du numéro proforma.
+            self.numero_proforma = (
+                self.generer_numero_unique(
+                    bijouterie=self.bijouterie,
+                    document_type=InvoiceCounter.TYPE_PROFORMA,
+                )
+            )
+
+            self.numero_facture = None
+            self.date_emission = None
+
+            self.full_clean()
+
+            return super().save(*args, **kwargs)
+
+        # =====================================================
+        # 2. VERROUILLAGE DE L'ENREGISTREMENT EXISTANT
+        # =====================================================
+
+        old = (
+            Facture.objects
+            .select_for_update()
+            .get(pk=self.pk)
+        )
+
+        # =====================================================
+        # 3. PROTECTION DES FACTURES VERROUILLÉES
+        # =====================================================
+
+        if old.is_locked:
+            raise ValidationError(
+                "Cette facture est définitivement verrouillée."
+            )
+
+        # =====================================================
+        # 4. PROTECTION DES DONNÉES HISTORIQUES
+        # =====================================================
+
+        champs_figes = {
+            "uuid",
+            "bijouterie_id",
+            "vente_id",
+            "date_creation",
+            "numero_proforma",
+            "montant_ht",
+            "appliquer_tva",
+            "taux_tva",
+            "montant_tva",
+            "frais_transaction",
+            "montant_total",
+        }
+
+        for champ in champs_figes:
+
+            if getattr(self, champ) != getattr(old, champ):
+
+                raise ValidationError({
+                    champ: (
+                        "Ce champ ne peut plus être modifié "
+                        "après la création du document."
+                    )
+                })
+
+        # =====================================================
+        # 5. IDENTIFICATION DE LA TRANSITION
+        # =====================================================
+
+        transition_finale = (
+            old.type_facture == self.TYPE_PROFORMA
+            and self.type_facture == self.TYPE_FACTURE
+        )
+
+        # =====================================================
+        # 6. CONVERSION PROFORMA VERS FACTURE
+        # =====================================================
+
+        if transition_finale:
+
+            champs_conversion = {
+                "numero_facture",
+                "date_emission",
+                "type_facture",
+            }
+
+            if update_fields != champs_conversion:
+                raise ValidationError({
+                    "facture": (
+                        "Les champs de conversion sont invalides."
+                    )
+                })
+
+            if (
+                old.status != self.STAT_PAYE
+                or not old.est_reglee()
+            ):
+                raise ValidationError({
+                    "paiement": (
+                        "Le paiement intégral est obligatoire."
+                    )
+                })
+
+            if not old.stock_consumed:
+                raise ValidationError({
+                    "stock": (
+                        "La consommation du stock "
+                        "doit être confirmée."
+                    )
+                })
+
+            if not old.numero_proforma:
+                raise ValidationError({
+                    "numero_proforma": (
+                        "Le numéro proforma est obligatoire."
+                    )
+                })
+
+            if (
+                old.numero_facture
+                or old.date_emission
+                or old.integrity_hash
+                or old.signed_at
+                or old.qr_code_image
+                or old.facture_pdf
+            ):
+                raise ValidationError({
+                    "facture": (
+                        "Le document possède déjà "
+                        "des données de finalisation."
+                    )
+                })
+
+            if not self.numero_facture:
+                raise ValidationError({
+                    "numero_facture": (
+                        "Le numéro définitif est obligatoire."
+                    )
+                })
+
+            if not self.date_emission:
+                raise ValidationError({
+                    "date_emission": (
+                        "La date d'émission est obligatoire."
+                    )
+                })
+
+        # =====================================================
+        # 7. MISE À JOUR ORDINAIRE
+        # =====================================================
+
+        else:
+
+            champs_proteges = {
+                "numero_facture",
+                "date_emission",
+                "type_facture",
+            }
+
+            for champ in champs_proteges:
+
+                if getattr(self, champ) != getattr(old, champ):
+
+                    raise ValidationError({
+                        champ: (
+                            "Modification du document interdite."
+                        )
+                    })
+
+        # =====================================================
+        # 8. VALIDATION ET ENREGISTREMENT
+        # =====================================================
 
         self.full_clean()
 
@@ -1841,6 +2096,25 @@ class Facture(models.Model):
             montant_total=self.montant_total,
             total_paye=self.total_paye,
         )
+        
+    @property
+    def numero_document(self):
+        """
+        Retourne le numéro du document courant.
+
+        Proforma : numéro proforma.
+        Facture définitive : numéro facture.
+
+        Compatibilité avec les anciennes proformas.
+        """
+
+        if self.type_facture == self.TYPE_PROFORMA:
+            return (
+                self.numero_proforma
+                or self.numero_facture
+            )
+
+        return self.numero_facture
 
     @staticmethod
     def recompute_facture_status(facture):

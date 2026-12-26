@@ -14,7 +14,7 @@ from sale.services.facture_hash_service import verify_facture_hash
 from sale.services.montant_service import (calculer_montant_bijou,
                                            calculer_montant_prestation,
                                            calculer_total_vente,
-                                           calculer_tva_facture, money,
+                                           calculer_tva_facture, dec, money,
                                            positive_int)
 from sale.services.pdf_amount_validation import validate_pdf_amount
 
@@ -126,6 +126,51 @@ def _verifier_montant(
 
     return valeur
 
+def validate_pdf_weight(
+    value,
+    field_name: str = "poids",
+) -> Decimal:
+    """
+    Valide le poids historique d'un bijou.
+
+    - Strictement positif.
+    - Maximum trois décimales significatives.
+    - Aucun arrondi implicite.
+    """
+
+    try:
+        poids = dec(
+            value,
+            field=field_name,
+        )
+
+        if poids <= ZERO:
+            raise ValueError(
+                f"{field_name} doit être "
+                "strictement positif."
+            )
+
+        poids_normalise = poids.quantize(
+            Decimal("0.001")
+        )
+
+        if poids != poids_normalise:
+            raise ValueError(
+                f"{field_name} ne peut pas dépasser "
+                "trois décimales."
+            )
+
+        return poids_normalise
+
+    except ValidationError as exc:
+        raise ValueError(
+            "; ".join(exc.messages)
+        ) from exc
+
+    except InvalidOperation as exc:
+        raise ValueError(
+            f"{field_name} : poids hors limites."
+        ) from exc
 
 # ============================================================
 # 3. HELPERS D'AFFICHAGE
@@ -235,15 +280,39 @@ def _valider_facture_definitive(facture) -> None:
             "au moins un bijou."
         )
 
+    # ========================================================
+    # VALIDATION DE LA NUMÉROTATION ET DES DATES
+    # ========================================================
+
     if not _texte(facture.numero_facture):
         raise ValueError(
-            "Le numéro de facture est obligatoire."
+            "Le numéro de facture définitive est obligatoire."
         )
 
     if facture.date_creation is None:
         raise ValueError(
             "La date de création est obligatoire."
         )
+
+    # Compatibilité avec les anciennes factures.
+
+    if facture.numero_proforma or facture.date_emission:
+
+        if not _texte(facture.numero_proforma):
+            raise ValueError(
+                "Le numéro proforma est obligatoire."
+            )
+
+        if facture.date_emission is None:
+            raise ValueError(
+                "La date d'émission est obligatoire."
+            )
+
+        if facture.date_emission < facture.date_creation:
+            raise ValueError(
+                "La date d'émission ne peut pas être "
+                "antérieure à la date de création."
+            )
 
     if (
         facture.status != Facture.STAT_PAYE
@@ -456,7 +525,7 @@ def _build_bijoux_lines(vente) -> list[dict]:
         # 2. POIDS HISTORIQUE
         # ====================================================
 
-        poids = validate_pdf_quantity(
+        poids = validate_pdf_weight(
             vp.poids_unitaire_vente,
             f"{prefixe}.poids_unitaire_vente",
         )
@@ -599,7 +668,7 @@ def _build_bijoux_lines(vente) -> list[dict]:
             "type_ligne": "bijou",
             "label": produit_nom,
 
-            "poids": str(poids),
+            "poids": format(poids, "f").rstrip("0").rstrip("."),
             "qty": quantite,
 
             "prix_gramme": prix_gramme,
@@ -1127,7 +1196,7 @@ def build_facture_pdf_data(
                 None,
             )
         )
-
+        
         shop_address = _texte(
             getattr(
                 bijouterie,
@@ -1181,14 +1250,20 @@ def build_facture_pdf_data(
         )
 
         # ====================================================
-        # 9. DATE
+        # 9. DATE D'ÉMISSION DE LA FACTURE
         # ====================================================
 
-        date_creation = _date_locale(
-            facture.date_creation
+        date_document = _date_locale(
+            facture.date_emission
+            or facture.date_creation
         )
 
-        date_txt = date_creation.strftime(
+        if date_document is None:
+            raise ValueError(
+                "La date du document est obligatoire."
+            )
+
+        date_txt = date_document.strftime(
             "%d/%m/%Y %H:%M"
         )
 
@@ -1200,6 +1275,11 @@ def build_facture_pdf_data(
             "shop_name": shop_name,
             "shop_phone": shop_phone,
             "shop_ninea": shop_ninea,
+            "shop_rccm": (bijouterie.rccm or "").strip(),
+
+            "shop_rccm_location": (
+                bijouterie.lieu_immatriculation_rccm or ""
+            ).strip(),
             "shop_address": shop_address,
 
             "title": "FACTURE",

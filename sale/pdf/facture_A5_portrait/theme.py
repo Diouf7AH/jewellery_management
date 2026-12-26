@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Optional
 
@@ -60,33 +59,42 @@ CONTENT_TOP = (
 
 CONTENT_BOTTOM = MARGIN_BOTTOM
 
-
 # ============================================================
 # 4. DIMENSIONS GRAPHIQUES
 # ============================================================
 
-SECTION_GAP = 4 * mm
+SECTION_GAP = 3 * mm
+
+# Hauteur réservée au pied de chaque page.
+PAGE_FOOTER_HEIGHT = 11 * mm
 
 COLUMN_PADDING = 2 * mm
 
+# Tableau des produits
 TABLE_HEADER_HEIGHT = 8 * mm
 
 TABLE_ROW_HEIGHT = 7 * mm
 
 TABLE_ROW_DETAIL_HEIGHT = 9 * mm
 
-QR_SIZE = 25 * mm
+# Logo RIO-GOLD
+LOGO_WIDTH = 45 * mm
 
-LOGO_WIDTH = 35 * mm
+LOGO_HEIGHT = 40 * mm
 
-LOGO_HEIGHT = 30 * mm
+# QR code
+QR_SIZE = 28 * mm
 
-RECAP_TITLE_OFFSET = 43 * mm
+# Position du titre de la facture
+RECAP_TITLE_OFFSET = 50 * mm
 
-# Seuil provisoire de sécurité.
-# Sera ajusté après la correction de bottom.py.
-BOTTOM_RESERVED_HEIGHT = 90 * mm
+# Récapitulatif financier
+TOTALS_ROW_HEIGHT = 6 * mm
 
+TOTALS_BOTTOM = 48 * mm
+
+# Hauteur minimale du bas de facture
+BOTTOM_RESERVED_HEIGHT = 80 * mm
 
 # ============================================================
 # 5. COULEURS RIO-GOLD
@@ -133,13 +141,12 @@ def safe(value) -> str:
 
 def money_fcfa(value) -> str:
     """
-    Formate un montant financier en FCFA.
+    Formate un montant en FCFA sans perdre
+    sa précision financière.
 
-    Aucun montant invalide ne doit être
-    remplacé silencieusement par zéro.
-
-    L'arrondi à l'unité concerne uniquement
-    l'affichage du montant dans le PDF.
+    Exemples :
+        150000    -> 150 000 FCFA
+        150000.50 -> 150 000,50 FCFA
     """
 
     montant = validate_pdf_amount(
@@ -147,15 +154,19 @@ def money_fcfa(value) -> str:
         "montant_affichage",
     )
 
-    montant = montant.quantize(
-        Decimal("1"),
-        rounding=ROUND_HALF_UP,
-    )
+    if montant == montant.to_integral_value():
 
-    return (
-        f"{montant:,.0f}".replace(",", " ")
-        + " FCFA"
-    )
+        texte = f"{montant:,.0f}".replace(",", " ")
+
+    else:
+
+        texte = (
+            f"{montant:,.2f}"
+            .replace(",", " ")
+            .replace(".", ",")
+        )
+
+    return f"{texte} FCFA"
 
 
 # ============================================================
@@ -379,4 +390,7 @@ __all__ = [
 
     "RECAP_TITLE_OFFSET",
     "BOTTOM_RESERVED_HEIGHT",
+    "TOTALS_ROW_HEIGHT",
+    "TOTALS_BOTTOM",
+    "PAGE_FOOTER_HEIGHT",
 ]

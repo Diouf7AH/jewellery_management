@@ -18,6 +18,38 @@ from vendor.models import Vendor
 from .models import (Client, ClientBijouterie, Facture, ModePaiement, Vente,
                      VenteAutre, VenteProduit)
 
+# ============================================================
+# RÉFÉRENCE DU DOCUMENT POUR LES RÉPONSES API
+# ============================================================
+
+def get_numero_document(facture):
+    """
+    Retourne la référence à afficher dans Angular.
+
+    Proforma :
+        numero_proforma.
+
+    Facture définitive :
+        numero_facture.
+
+    Ancienne proforma :
+        ancien numero_facture.
+
+    Cette fonction ne modifie aucune donnée
+    et ne génère aucun numéro.
+    """
+
+    if facture is None:
+        return None
+
+    if facture.type_facture == Facture.TYPE_PROFORMA:
+
+        return (
+            facture.numero_proforma
+            or facture.numero_facture
+        )
+
+    return facture.numero_facture
 
 # ---- store serializers light ----
 class BijouterieSerializer(serializers.ModelSerializer):
@@ -1312,6 +1344,8 @@ class FactureSerializer(serializers.ModelSerializer):
     uuid = serializers.UUIDField(
         read_only=True,
     )
+    
+    numero_facture = serializers.SerializerMethodField()
 
     # ========================================================
     # INFORMATIONS DE LA BIJOUTERIE
@@ -1498,6 +1532,14 @@ class FactureSerializer(serializers.ModelSerializer):
             "uuid": str(vente.uuid),
             "numero_vente": vente.numero_vente,
         }
+        
+    # ========================================================
+    # RÉFÉRENCE DU DOCUMENT
+    # ========================================================
+
+    def get_numero_facture(self, obj):
+
+        return get_numero_document(obj)
 
     # ========================================================
     # CLIENT
@@ -1619,7 +1661,7 @@ class FactureListSerializer(serializers.ModelSerializer):
     """
 
     uuid = serializers.UUIDField(read_only=True)
-
+    numero_facture = serializers.SerializerMethodField()
     bijouterie = serializers.SerializerMethodField()
     vente = serializers.SerializerMethodField()
     client = serializers.SerializerMethodField()
@@ -1729,6 +1771,14 @@ class FactureListSerializer(serializers.ModelSerializer):
         }
 
     # ========================================================
+    # RÉFÉRENCE DU DOCUMENT
+    # ========================================================
+
+    def get_numero_facture(self, obj):
+
+        return get_numero_document(obj)
+    
+    # ========================================================
     # CLIENT
     # ========================================================
 
@@ -1792,49 +1842,6 @@ class FactureListSerializer(serializers.ModelSerializer):
 
         return f"{reste:.2f}"
 
-
-# class VenteListSerializer(serializers.ModelSerializer):
-#     client = serializers.SerializerMethodField()
-#     produits = VenteProduitSerializer(source="lignes", many=True, read_only=True)
-#     facture = serializers.SerializerMethodField()
-#     uuid = serializers.UUIDField(read_only=True)
-
-#     class Meta:
-#         model = Vente
-#         fields = [
-#             "id",
-#             "uuid",
-#             "numero_vente",
-#             "created_at",
-#             "montant_total",
-#             "client",
-#             "facture",
-#             "produits",
-#         ]
-#         ref_name = "VenteList_V2"
-
-#     def get_client(self, obj):
-#         c = getattr(obj, "client", None)
-#         return {
-#             "prenom": c.prenom,
-#             "nom": c.nom,
-#             "telephone": c.telephone,
-#         } if c else None
-
-#     def get_facture(self, obj):
-#         facture = getattr(obj, "facture_vente", None)
-#         if not facture:
-#             return None
-
-#         return {
-#             "id": facture.id,
-#             "numero_facture": facture.numero_facture,
-#             "type_facture": facture.type_facture,
-#             "status": facture.status,
-#             "montant_ht": str(facture.montant_ht),
-#             "montant_tva": str(facture.montant_tva),
-#             "montant_total": str(facture.montant_total),
-#         }
 
 class VenteListSerializer(serializers.ModelSerializer):
     """
@@ -1929,6 +1936,10 @@ class VenteListSerializer(serializers.ModelSerializer):
     # FACTURE
     # ========================================================
 
+    # ========================================================
+    # FACTURE
+    # ========================================================
+
     def get_facture(self, obj):
 
         facture = getattr(
@@ -1941,9 +1952,12 @@ class VenteListSerializer(serializers.ModelSerializer):
             return None
 
         return {
+
             "id": facture.pk,
 
-            "numero_facture": facture.numero_facture,
+            "numero_facture": get_numero_document(
+                facture
+            ),
 
             "type_facture": facture.type_facture,
 
@@ -2125,7 +2139,12 @@ class VenteDetailSerializer(serializers.ModelSerializer):
     # FACTURE
     # ========================================================
 
+    # ========================================================
+    # FACTURE
+    # ========================================================
+
     def get_facture(self, obj):
+
         facture = getattr(
             obj,
             "facture_vente",
@@ -2136,17 +2155,30 @@ class VenteDetailSerializer(serializers.ModelSerializer):
             return None
 
         return {
+
             "id": facture.pk,
-            "uuid": str(facture.uuid),
-            "numero_facture": facture.numero_facture,
-            "type_facture": facture.type_facture,
+
+            "uuid": str(
+                facture.uuid
+            ),
+
+            "numero_facture": get_numero_document(
+                facture
+            ),
+
+            "type_facture": (
+                facture.type_facture
+            ),
+
             "status": facture.status,
 
             "montant_ht": str(
                 facture.montant_ht
             ),
 
-            "appliquer_tva": facture.appliquer_tva,
+            "appliquer_tva": (
+                facture.appliquer_tva
+            ),
 
             "taux_tva": self._str_or_none(
                 facture.taux_tva
@@ -2173,8 +2205,12 @@ class VenteDetailSerializer(serializers.ModelSerializer):
             ),
 
             "est_reglee": facture.est_reglee(),
+
             "is_locked": facture.is_locked,
-            "stock_consumed": facture.stock_consumed,
+
+            "stock_consumed": (
+                facture.stock_consumed
+            ),
         }
 
     # ========================================================
@@ -2509,7 +2545,11 @@ class PaiementMultiModeSerializer(serializers.Serializer):
         required=True,
         allow_blank=False,
         trim_whitespace=True,
-        help_text="Numéro de la facture à régler.",
+        help_text=(
+            "Numéro de proforma ou numéro "
+            "de facture utilisé pour identifier "
+            "le document à régler."
+        ),
     )
 
     # ========================================================
@@ -3119,7 +3159,13 @@ class FactureProformaResponseSerializer(serializers.Serializer):
         help_text="UUID utilisé pour télécharger le PDF A5."
     )
 
-    numero_facture = serializers.CharField()
+    numero_facture = serializers.CharField(
+        help_text=(
+            "Référence du document. "
+            "Pour une proforma, contient "
+            "le numéro de proforma."
+        ),
+    )
 
     type_facture = serializers.CharField()
 
