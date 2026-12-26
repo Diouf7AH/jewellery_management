@@ -148,10 +148,6 @@ def recuperer_ou_creer_fournisseur(
         fournisseur_data.get("nom") or ""
     ).strip()
 
-    prenom = (
-        fournisseur_data.get("prenom") or ""
-    ).strip()
-
     address = (
         fournisseur_data.get("address") or ""
     ).strip()
@@ -168,7 +164,6 @@ def recuperer_ou_creer_fournisseur(
 
     for champ, valeur in (
         ("nom", nom),
-        ("prenom", prenom),
         ("address", address),
     ):
 
@@ -192,7 +187,6 @@ def recuperer_ou_creer_fournisseur(
             telephone=telephone,
             defaults={
                 "nom": nom,
-                "prenom": prenom,
                 "address": address,
             },
         )

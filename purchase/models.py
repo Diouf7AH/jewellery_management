@@ -28,12 +28,6 @@ class Fournisseur(models.Model):
         null=True,
     )
 
-    prenom = models.CharField(
-        max_length=100,
-        blank=True,
-        null=True,
-    )
-
     address = models.CharField(
         max_length=100,
         blank=True,
@@ -64,18 +58,17 @@ class Fournisseur(models.Model):
     )
 
     def __str__(self):
+
         parts = [
             p
             for p in [
                 self.nom,
-                self.prenom,
                 self.telephone,
             ]
             if p
         ]
 
         return " ".join(parts) or f"Fournisseur #{self.pk}"
-
     def _gen_unique_slug(self) -> str:
         max_length = 30
 

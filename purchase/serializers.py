@@ -30,7 +30,6 @@ class FournisseurMiniSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "nom",
-            "prenom",
             "telephone",
         ]
         read_only_fields = fields
@@ -49,7 +48,6 @@ class FournisseurOutSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "nom",
-            "prenom",
             "telephone",
             "address",
             "slug",
@@ -668,14 +666,6 @@ class FournisseurPatchSerializer(serializers.Serializer):
         trim_whitespace=True,
     )
 
-    prenom = serializers.CharField(
-        max_length=150,
-        required=False,
-        allow_blank=True,
-        allow_null=True,
-        trim_whitespace=True,
-    )
-
     telephone = serializers.CharField(
         max_length=30,
         required=False,
@@ -740,7 +730,6 @@ class FournisseurSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "nom",
-            "prenom",
             "telephone",
             "address",
             "slug",
@@ -800,14 +789,6 @@ class FournisseurInlineSerializer(serializers.Serializer):
         trim_whitespace=True,
     )
 
-    prenom = serializers.CharField(
-        max_length=100,
-        required=False,
-        allow_blank=True,
-        allow_null=True,
-        trim_whitespace=True,
-        default="",
-    )
 
     telephone = serializers.CharField(
         max_length=30,

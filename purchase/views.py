@@ -509,7 +509,7 @@ class AchatDashboardView(APIView):
                 ),
             })
 
-        # =====================================================
+                # =====================================================
         # 11. TOP 5 FOURNISSEURS
         # =====================================================
 
@@ -518,7 +518,6 @@ class AchatDashboardView(APIView):
             .values(
                 "fournisseur_id",
                 "fournisseur__nom",
-                "fournisseur__prenom",
                 "fournisseur__telephone",
             )
             .annotate(
@@ -542,27 +541,16 @@ class AchatDashboardView(APIView):
 
         for row in top_fournisseurs_qs:
 
-            fournisseur_nom = " ".join(
-                part
-                for part in [
-                    row["fournisseur__prenom"],
-                    row["fournisseur__nom"],
-                ]
-                if part
+            fournisseur_nom = (
+                (row["fournisseur__nom"] or "").strip()
+                or row["fournisseur__telephone"]
+                or "N/A"
             )
-
-            if not fournisseur_nom:
-                fournisseur_nom = (
-                    row["fournisseur__telephone"]
-                    or "N/A"
-                )
 
             top_fournisseurs.append({
                 "fournisseur_id": row["fournisseur_id"],
                 "fournisseur": fournisseur_nom,
-                "telephone": row[
-                    "fournisseur__telephone"
-                ],
+                "telephone": row["fournisseur__telephone"],
                 "total_achats": row["total_achats"],
                 "montant_total": row["montant_total"],
             })
@@ -961,13 +949,11 @@ class FournisseurListView(APIView):
         if search:
             fournisseurs = fournisseurs.filter(
                 Q(nom__icontains=search)
-                | Q(prenom__icontains=search)
                 | Q(telephone__icontains=search)
             )
 
         fournisseurs = fournisseurs.order_by(
             "nom",
-            "prenom",
             "id",
         )
 
@@ -3367,315 +3353,6 @@ class AchatListView(ListAPIView):
         )
         
 
-# class ArrivageMetaUpdateView(APIView):
-#     """
-#     Met à jour uniquement les informations documentaires
-#     d'un arrivage.
-
-#     Achat :
-#     - description ;
-#     - frais_transport ;
-#     - frais_douane ;
-#     - fournisseur.
-
-#     Lot :
-#     - description ;
-#     - received_at.
-
-#     Cette vue ne modifie jamais :
-#     - Stock ;
-#     - VendorStock ;
-#     - InventoryMovement ;
-#     - les quantités des ProduitLine.
-#     """
-
-#     permission_classes = [
-#         IsAuthenticated,
-#         IsAdminOrManager,
-#     ]
-#     http_method_names = [
-#         "patch",
-#         "options",
-#     ]
-
-#     @swagger_auto_schema(
-#         operation_id="arrivageMetaUpdate",
-#         operation_summary=(
-#             "Mettre à jour les métadonnées d'un arrivage"
-#         ),
-#         operation_description=(
-#             "Permet de corriger ou compléter les informations "
-#             "documentaires d'un arrivage.\n\n"
-#             "Champs modifiables côté achat :\n"
-#             "- `description` ;\n"
-#             "- `frais_transport` ;\n"
-#             "- `frais_douane` ;\n"
-#             "- `fournisseur` par identifiant ou téléphone.\n\n"
-#             "Champs modifiables côté lot :\n"
-#             "- `description` ;\n"
-#             "- `received_at`.\n\n"
-#             "Cette opération ne modifie ni le stock ni les "
-#             "mouvements d'inventaire."
-#         ),
-#         request_body=ArrivageMetaUpdateInSerializer,
-#         responses={
-#             200: ArrivageCreateResponseSerializer,
-#             400: openapi.Response(
-#                 description="Données invalides."
-#             ),
-#             401: openapi.Response(
-#                 description="Authentification requise."
-#             ),
-#             403: openapi.Response(
-#                 description="Accès refusé."
-#             ),
-#             404: openapi.Response(
-#                 description="Lot ou fournisseur introuvable."
-#             ),
-#         },
-#         tags=["Achats / Arrivages"],
-#         manual_parameters=[
-#             openapi.Parameter(
-#                 "lot_id",
-#                 in_=openapi.IN_PATH,
-#                 type=openapi.TYPE_INTEGER,
-#                 description="Identifiant du lot concerné.",
-#                 required=True,
-#             ),
-#         ],
-#     )
-#     @transaction.atomic
-#     def patch(self, request, lot_id: int, *args, **kwargs):
-#         # =====================================================
-#         # Périmètre utilisateur
-#         # Admin : tous les lots
-#         # Manager : lots de ses bijouteries uniquement
-#         # =====================================================
-
-#         queryset = (
-#             Lot.objects
-#             .select_related(
-#                 "achat",
-#                 "achat__fournisseur",
-#                 "achat__bijouterie",
-#             )
-#             .prefetch_related(
-#                 "lignes",
-#                 "lignes__produit",
-#             )
-#         )
-
-#         queryset = scope_queryset_by_bijouterie(
-#             queryset,
-#             user=request.user,
-#             field="achat__bijouterie_id",
-#         )
-
-#         lot = get_object_or_404(
-#             queryset,
-#             pk=lot_id,
-#         )
-
-#         achat: Achat = lot.achat
-
-#         # =====================================================
-#         # Validation
-#         # =====================================================
-
-#         serializer = ArrivageMetaUpdateInSerializer(
-#             data=request.data,
-#             partial=True,
-#         )
-#         serializer.is_valid(raise_exception=True)
-
-#         validated_data = serializer.validated_data
-
-#         achat_data = validated_data.get("achat")
-#         lot_data = validated_data.get("lot")
-
-#         # =====================================================
-#         # Mise à jour Achat
-#         # =====================================================
-
-#         update_achat_fields = []
-
-#         if achat_data is not None:
-#             if "description" in achat_data:
-#                 achat.description = (
-#                     achat_data.get("description") or ""
-#                 )
-#                 update_achat_fields.append("description")
-
-#             if "frais_transport" in achat_data:
-#                 achat.frais_transport = achat_data[
-#                     "frais_transport"
-#                 ]
-#                 update_achat_fields.append("frais_transport")
-
-#             if "frais_douane" in achat_data:
-#                 achat.frais_douane = achat_data[
-#                     "frais_douane"
-#                 ]
-#                 update_achat_fields.append("frais_douane")
-
-#             if "fournisseur" in achat_data:
-#                 fournisseur_data = (
-#                     achat_data.get("fournisseur")
-#                 )
-
-#                 if fournisseur_data:
-#                     fournisseur = self._resolve_fournisseur(
-#                         fournisseur_data
-#                     )
-
-#                     if achat.fournisseur_id != fournisseur.id:
-#                         achat.fournisseur = fournisseur
-#                         update_achat_fields.append(
-#                             "fournisseur"
-#                         )
-
-#             if update_achat_fields:
-#                 achat.full_clean()
-
-#                 achat.save(
-#                     update_fields=list(
-#                         dict.fromkeys(update_achat_fields)
-#                     )
-#                 )
-
-#         # =====================================================
-#         # Mise à jour Lot
-#         # =====================================================
-
-#         update_lot_fields = []
-
-#         if lot_data is not None:
-#             if "description" in lot_data:
-#                 lot.description = (
-#                     lot_data.get("description") or ""
-#                 )
-#                 update_lot_fields.append("description")
-
-#             if "received_at" in lot_data:
-#                 lot.received_at = lot_data["received_at"]
-#                 update_lot_fields.append("received_at")
-
-#             if update_lot_fields:
-#                 lot.full_clean()
-
-#                 lot.save(
-#                     update_fields=list(
-#                         dict.fromkeys(update_lot_fields)
-#                     )
-#                 )
-
-#         # =====================================================
-#         # Recalcul financier
-#         # Seulement si les frais de l'achat ont changé
-#         # =====================================================
-
-#         financial_fields = {
-#             "frais_transport",
-#             "frais_douane",
-#         }
-
-#         if financial_fields.intersection(
-#             update_achat_fields
-#         ):
-#             achat.update_total(save=True)
-
-#         # =====================================================
-#         # Réponse actualisée
-#         # =====================================================
-
-#         lot.refresh_from_db()
-#         achat.refresh_from_db()
-
-#         payload = {
-#             "achat": achat,
-#             "lots": [lot],
-#         }
-
-#         output = ArrivageCreateResponseSerializer(
-#             payload
-#         )
-
-#         return Response(
-#             output.data,
-#             status=status.HTTP_200_OK,
-#         )
-
-#     def _resolve_fournisseur(
-#             self,
-#             fournisseur_data,
-#         ) -> Fournisseur:
-#             """
-#             Résout le fournisseur selon les règles suivantes :
-
-#             - si `id` est fourni : récupère le fournisseur existant ;
-#             - sinon : le téléphone est obligatoire ;
-#             - le téléphone sert de clé métier ;
-#             - si le téléphone existe déjà, le fournisseur est mis à jour ;
-#             - sinon, un nouveau fournisseur est créé.
-#             """
-
-#             fournisseur_id = fournisseur_data.get("id")
-
-#             if fournisseur_id:
-#                 return get_object_or_404(
-#                     Fournisseur,
-#                     pk=fournisseur_id,
-#                 )
-
-#             telephone = (
-#                 fournisseur_data.get("telephone")
-#                 or ""
-#             ).strip()
-
-#             if not telephone:
-#                 raise ValidationError({
-#                     "fournisseur": {
-#                         "telephone": (
-#                             "Le téléphone du fournisseur est obligatoire."
-#                         )
-#                     }
-#                 })
-
-#             nom = (
-#                 fournisseur_data.get("nom")
-#                 or ""
-#             ).strip()
-
-#             if not nom:
-#                 raise ValidationError({
-#                     "fournisseur": {
-#                         "nom": (
-#                             "Le nom du fournisseur est obligatoire."
-#                         )
-#                     }
-#                 })
-
-#             defaults = {
-#                 "nom": nom,
-#                 "prenom": (
-#                     fournisseur_data.get("prenom")
-#                     or ""
-#                 ).strip(),
-#                 "address": (
-#                     fournisseur_data.get("address")
-#                     or ""
-#                 ).strip(),
-#             }
-
-#             fournisseur, _created = (
-#                 Fournisseur.objects.update_or_create(
-#                     telephone=telephone,
-#                     defaults=defaults,
-#                 )
-#             )
-
-#             return fournisseur
-
 
 class ArrivageMetaUpdateView(APIView):
     """
@@ -4091,10 +3768,6 @@ class ArrivageMetaUpdateView(APIView):
 
         defaults = {
             "nom": nom,
-            "prenom": (
-                fournisseur_data.get("prenom")
-                or ""
-            ).strip(),
             "address": (
                 fournisseur_data.get("address")
                 or ""
