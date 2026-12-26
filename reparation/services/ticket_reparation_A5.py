@@ -382,6 +382,9 @@ def _pied_de_page(canvas, document):
 # ============================================================
 # GÉNÉRATION DU BON DE DÉPÔT A5
 # ============================================================
+# ============================================================
+# GÉNÉRATION DU BON DE DÉPÔT A5
+# ============================================================
 
 def generer_ticket_depot_pdf(reparation) -> bytes:
     """
@@ -704,16 +707,22 @@ def generer_ticket_depot_pdf(reparation) -> bytes:
 
     conditions = [
 
-        "Ce bon confirme la réception des bijoux "
+        "Ce document confirme la réception des bijoux "
         "décrits ci-dessus.",
 
-        "La date de récupération prévue est indicative.",
+        "La date prévue de récupération est indicative.",
 
-        "Présentez ce bon et payez intégralement "
-        "avant la remise des bijoux.",
+        "Veuillez présenter ce bon lors de la "
+        "récupération de vos bijoux.",
 
-        "Un reçu est délivré après encaissement. "
-        "Ce bon ne constitue pas un reçu.",
+        "Le paiement intégral de la prestation est "
+        "obligatoire avant la remise des bijoux.",
+
+        "Un reçu de paiement est délivré après "
+        "l'encaissement intégral.",
+
+        "Ce bon de dépôt ne constitue pas "
+        "un reçu de paiement.",
     ]
 
     for condition in conditions:

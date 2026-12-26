@@ -1090,7 +1090,7 @@ class ReparationCreateAPIView(GenericAPIView):
 
                     type=openapi.TYPE_ARRAY,
 
-                    items=openapi.Schema(
+                    items=openapi.Items(
 
                         type=openapi.TYPE_OBJECT,
 
@@ -1333,7 +1333,6 @@ class ReparationCreateAPIView(GenericAPIView):
         )
 
         return response
-    
     
 # ============================================================
 # DÉTAIL D'UNE PRESTATION DE NETTOYAGE OU DE RÉPARATION
