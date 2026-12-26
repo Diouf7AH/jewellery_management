@@ -270,7 +270,6 @@ def annoter_stocks_vendeur(
         | Q(quantite_vendue_annee__gt=0)
     )
 
-
 # ============================================================
 # CALCUL DES TOTAUX AVANT PAGINATION
 # ============================================================
@@ -281,11 +280,11 @@ def calculer_totaux_produits(
     is_vendor=False,
 ):
     """
-    Calcule les totaux sur l'ensemble des produits
-    correspondant aux filtres sélectionnés.
+    Calcule les totaux des produits filtrés
+    avant pagination.
 
-    Le queryset doit être limité aux données
-    autorisées pour l'utilisateur connecté.
+    Utilise des alias distincts pour éviter
+    les conflits avec les annotations SQL.
     """
 
     if is_vendor:
@@ -306,7 +305,7 @@ def calculer_totaux_produits(
         )
 
     aggregations = {
-        champ: Coalesce(
+        f"total_{champ}": Coalesce(
             Sum(
                 champ,
                 output_field=BigIntegerField(),
@@ -317,6 +316,11 @@ def calculer_totaux_produits(
         for champ in champs
     }
 
-    return queryset.aggregate(
+    resultats = queryset.aggregate(
         **aggregations,
     )
+
+    return {
+        champ: resultats[f"total_{champ}"]
+        for champ in champs
+    }
