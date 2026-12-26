@@ -1022,7 +1022,6 @@ class ReparationCreateAPIView(GenericAPIView):
             required=[
                 "type_prestation",
                 "bijouterie_id",
-                "vendeur_id",
                 "bijoux",
             ],
 
@@ -1041,6 +1040,10 @@ class ReparationCreateAPIView(GenericAPIView):
 
                 "vendeur_id": openapi.Schema(
                     type=openapi.TYPE_INTEGER,
+                    description=(
+                        "Obligatoire pour un administrateur ou un manager. "
+                        "Automatiquement récupéré pour un vendeur connecté."
+                    ),
                     example=2,
                 ),
 

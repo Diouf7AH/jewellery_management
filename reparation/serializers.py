@@ -269,6 +269,7 @@ class ReparationCreateSerializer(serializers.Serializer):
 
     vendeur_id = serializers.IntegerField(
         min_value=1,
+        required=False,
     )
 
     client_id = serializers.IntegerField(
@@ -425,9 +426,9 @@ class ReparationCreateSerializer(serializers.Serializer):
                 client_data=validated_data.get(
                     "client"
                 ),
-                vendeur_id=validated_data[
+                vendeur_id=validated_data.get(
                     "vendeur_id"
-                ],
+                ),
                 date_prevue=validated_data.get(
                     "date_prevue"
                 ),

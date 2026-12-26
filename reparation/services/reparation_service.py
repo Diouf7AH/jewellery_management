@@ -777,8 +777,8 @@ def _preparer_bijoux(
 def creer_reparation(
     *,
     bijouterie_id,
-    vendeur_id,
     bijoux_data,
+    vendeur_id=None,
     client_id=None,
     client_data=None,
     type_prestation=Reparation.TypePrestation.REPARATION,
@@ -833,28 +833,103 @@ def creer_reparation(
         roles_autorises=ROLES_CREATION,
     )
 
-    # ========================================================
+        # ========================================================
     # 3. RÉCUPÉRATION DU VENDEUR
     # ========================================================
 
-    try:
+    role = (
+        get_role_name(user) or ""
+    ).strip().lower()
 
-        vendeur = (
-            Vendor.objects
-            .select_related("user")
-            .get(pk=vendeur_id)
+    # --------------------------------------------------------
+    # CAS 1 : VENDEUR CONNECTÉ
+    # --------------------------------------------------------
+
+    if role == ROLE_VENDOR:
+
+        vendeur = getattr(
+            user,
+            "staff_vendor_profile",
+            None,
         )
 
-    except Vendor.DoesNotExist:
+        if vendeur is None:
+
+            raise ValidationError({
+                "vendeur": (
+                    "Profil vendeur introuvable."
+                )
+            })
+
+        # Interdire la création au nom d'un autre vendeur.
+
+        if (
+            vendeur_id is not None
+            and vendeur_id != vendeur.pk
+        ):
+
+            raise ValidationError({
+                "vendeur_id": (
+                    "Vous ne pouvez pas créer une prestation "
+                    "au nom d'un autre vendeur."
+                )
+            })
+
+        if vendeur.user_id != user.pk:
+
+            raise ValidationError({
+                "vendeur": (
+                    "Profil vendeur invalide."
+                )
+            })
+
+    # --------------------------------------------------------
+    # CAS 2 : ADMINISTRATEUR OU MANAGER
+    # --------------------------------------------------------
+
+    elif role in (
+        ROLE_ADMIN,
+        ROLE_MANAGER,
+    ):
+
+        if vendeur_id is None:
+
+            raise ValidationError({
+                "vendeur_id": (
+                    "Veuillez sélectionner un vendeur."
+                )
+            })
+
+        try:
+
+            vendeur = (
+                Vendor.objects
+                .select_related("user")
+                .get(pk=vendeur_id)
+            )
+
+        except Vendor.DoesNotExist:
+
+            raise ValidationError({
+                "vendeur_id": (
+                    "Vendeur introuvable."
+                )
+            })
+
+    # --------------------------------------------------------
+    # AUTRES RÔLES
+    # --------------------------------------------------------
+
+    else:
 
         raise ValidationError({
-            "vendeur_id": (
-                "Vendeur introuvable."
+            "permission": (
+                "Vous ne pouvez pas créer une prestation."
             )
         })
 
     # --------------------------------------------------------
-    # VÉRIFIER L'APPARTENANCE À LA BIJOUTERIE
+    # VÉRIFICATION DE LA BIJOUTERIE
     # --------------------------------------------------------
 
     if vendeur.bijouterie_id != bijouterie.pk:
@@ -867,7 +942,7 @@ def creer_reparation(
         })
 
     # --------------------------------------------------------
-    # VÉRIFIER L'ACTIVATION DU VENDEUR
+    # VÉRIFICATION DE L'ACTIVATION DU VENDEUR
     # --------------------------------------------------------
 
     if (
@@ -880,25 +955,6 @@ def creer_reparation(
                 "Vendeur désactivé ou non vérifié."
             )
         })
-
-    # --------------------------------------------------------
-    # VÉRIFIER L'IDENTITÉ DU VENDEUR CONNECTÉ
-    # --------------------------------------------------------
-
-    role = (
-        get_role_name(user) or ""
-    ).strip().lower()
-
-    if role == ROLE_VENDOR:
-
-        if vendeur.user_id != user.pk:
-
-            raise ValidationError({
-                "vendeur_id": (
-                    "Vous ne pouvez pas créer une prestation "
-                    "au nom d'un autre vendeur."
-                )
-            })
 
     # ========================================================
     # 4. RÉCUPÉRATION OU CRÉATION DU CLIENT
