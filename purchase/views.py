@@ -34,9 +34,13 @@ from .serializers import (AchatDetailSerializer, AchatOutSerializer,
                           ArrivageCreateInSerializer,
                           ArrivageCreateResponseSerializer,
                           ArrivageMetaUpdateInSerializer,
+                          FournisseurOutSerializer,
+                          FournisseurRechercheSerializer,
                           FournisseurSerializer, LotListSerializer)
 from .services.etiquettes import (build_code_etiquette,
                                   build_etiquette_produit_png)
+from .services.fournisseur_service import (rechercher_fournisseur,
+                                           recuperer_ou_creer_fournisseur)
 from .services.qr_code_service import build_qr_content
 from .utils import generate_numero_lot
 
@@ -636,6 +640,154 @@ class AchatDashboardView(APIView):
             status=status.HTTP_200_OK,
         )
 
+
+# ============================================================
+# RECHERCHE EXACTE D'UN FOURNISSEUR
+# ============================================================
+
+class FournisseurRechercheAPIView(APIView):
+    """
+    Recherche un fournisseur par téléphone.
+
+    Utilisée avant la création d'un arrivage.
+
+    - Fournisseur existant : retourne ses informations.
+    - Fournisseur inexistant : retourne existe=False.
+
+    Aucune création ni modification du fournisseur.
+    """
+
+    renderer_classes = [UserRenderer]
+
+    permission_classes = [
+        IsStaffAuthenticated,
+        IsAdminOrManager,
+    ]
+
+    http_method_names = [
+        "get",
+        "options",
+    ]
+
+    @swagger_auto_schema(
+        operation_id="rechercherFournisseur",
+        operation_summary=(
+            "Rechercher un fournisseur par téléphone"
+        ),
+        operation_description=(
+            "Recherche exacte après normalisation "
+            "du numéro de téléphone.\n\n"
+            "Si le fournisseur existe, ses informations "
+            "sont retournées.\n\n"
+            "Sinon, Angular peut afficher le formulaire "
+            "de création d'un nouveau fournisseur."
+        ),
+        query_serializer=FournisseurRechercheSerializer,
+        responses={
+            200: openapi.Response(
+                description="Résultat de la recherche.",
+                schema=openapi.Schema(
+                    type=openapi.TYPE_OBJECT,
+                    properties={
+                        "existe": openapi.Schema(
+                            type=openapi.TYPE_BOOLEAN,
+                        ),
+                        "telephone": openapi.Schema(
+                            type=openapi.TYPE_STRING,
+                        ),
+                        "fournisseur": openapi.Schema(
+                            type=openapi.TYPE_OBJECT,
+                            x_nullable=True,
+                        ),
+                        "message": openapi.Schema(
+                            type=openapi.TYPE_STRING,
+                        ),
+                    },
+                ),
+            ),
+            400: "Téléphone invalide.",
+            401: "Authentification requise.",
+            403: "Accès refusé.",
+        },
+        tags=["Fournisseurs"],
+    )
+    def get(self, request):
+
+        # ====================================================
+        # VALIDATION DU TÉLÉPHONE
+        # ====================================================
+
+        serializer = FournisseurRechercheSerializer(
+            data=request.query_params,
+        )
+
+        serializer.is_valid(
+            raise_exception=True,
+        )
+
+        telephone = serializer.validated_data[
+            "telephone"
+        ]
+
+        # ====================================================
+        # RECHERCHE DU FOURNISSEUR
+        # ====================================================
+
+        fournisseur = rechercher_fournisseur(
+            telephone=telephone,
+        )
+
+        # ====================================================
+        # FOURNISSEUR INEXISTANT
+        # ====================================================
+
+        if fournisseur is None:
+
+            response = Response(
+                {
+                    "existe": False,
+                    "telephone": telephone,
+                    "fournisseur": None,
+                    "message": (
+                        "Fournisseur inexistant. "
+                        "Veuillez renseigner ses informations."
+                    ),
+                },
+                status=status.HTTP_200_OK,
+            )
+
+            response["Cache-Control"] = "no-store"
+
+            return response
+
+        # ====================================================
+        # FOURNISSEUR EXISTANT
+        # ====================================================
+
+        fournisseur_serializer = (
+            FournisseurOutSerializer(
+                fournisseur,
+                context={
+                    "request": request,
+                },
+            )
+        )
+
+        response = Response(
+            {
+                "existe": True,
+                "telephone": telephone,
+                "fournisseur": (
+                    fournisseur_serializer.data
+                ),
+                "message": "Fournisseur trouvé.",
+            },
+            status=status.HTTP_200_OK,
+        )
+
+        response["Cache-Control"] = "no-store"
+
+        return response
 
 
 class FournisseurGetView(APIView):
@@ -1281,36 +1433,14 @@ class ArrivageCreateView(APIView):
         # 6. FOURNISSEUR
         # ====================================================
 
-        fournisseur_data = data["fournisseur"]
-
-        telephone = (
-            fournisseur_data["telephone"] or ""
-        ).strip()
-
-        if not telephone:
-            raise serializers.ValidationError({
-                "fournisseur": {
-                    "telephone": (
-                        "Le téléphone est obligatoire."
-                    )
-                }
-            })
-
-        fournisseur, _ = Fournisseur.objects.update_or_create(
-            telephone=telephone,
-            defaults={
-                "nom": (
-                    fournisseur_data.get("nom") or ""
-                ),
-                "prenom": (
-                    fournisseur_data.get("prenom") or ""
-                ),
-                "address": (
-                    fournisseur_data.get("address") or ""
-                ),
-            },
+        fournisseur = recuperer_ou_creer_fournisseur(
+            fournisseur_id=data.get(
+                "fournisseur_id"
+            ),
+            fournisseur_data=data.get(
+                "fournisseur"
+            ),
         )
-
         # ====================================================
         # 7. CRÉATION DE L'ACHAT
         # ====================================================

@@ -2,8 +2,10 @@
 
 from decimal import ROUND_HALF_UP, Decimal
 
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
+from backend.utils.telephone import normaliser_telephone
 from purchase.services.qr_code_service import build_qr_content
 from store.models import Produit
 
@@ -54,6 +56,39 @@ class FournisseurOutSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = fields
 # end fournisseur----------------------------------------------------
+
+
+# ============================================================
+# RECHERCHE DU FOURNISSEUR PAR TÉLÉPHONE
+# ============================================================
+
+class FournisseurRechercheSerializer(serializers.Serializer):
+    """
+    Validation du numéro de téléphone utilisé
+    pour rechercher un fournisseur existant.
+    """
+
+    telephone = serializers.CharField(
+        max_length=30,
+        required=True,
+        allow_blank=False,
+        trim_whitespace=True,
+    )
+
+    def validate_telephone(self, value):
+
+        try:
+
+            return normaliser_telephone(
+                value,
+                obligatoire=True,
+            )
+
+        except DjangoValidationError as exc:
+
+            raise serializers.ValidationError(
+                exc.messages
+            )
 
 
 # Produit ------------------------------------------------------------
@@ -741,23 +776,32 @@ class FournisseurSerializer(serializers.ModelSerializer):
         return value
     
 
+
+# ============================================================
+# NOUVEAU FOURNISSEUR — CRÉATION D'ARRIVAGE
+# ============================================================
+
 class FournisseurInlineSerializer(serializers.Serializer):
     """
-    Fournisseur transmis lors de la création d'un arrivage.
+    Informations du fournisseur transmises
+    lors de la création d'un arrivage.
 
-    Le téléphone est la clé métier utilisée pour rechercher
-    ou créer le fournisseur.
+    Le téléphone constitue la clé métier unique.
+
+    Si le fournisseur existe déjà, le backend
+    doit le récupérer sans créer de doublon
+    ni modifier automatiquement ses informations.
     """
 
     nom = serializers.CharField(
-        max_length=150,
+        max_length=100,
         required=True,
         allow_blank=False,
         trim_whitespace=True,
     )
 
     prenom = serializers.CharField(
-        max_length=150,
+        max_length=100,
         required=False,
         allow_blank=True,
         allow_null=True,
@@ -774,6 +818,7 @@ class FournisseurInlineSerializer(serializers.Serializer):
     )
 
     address = serializers.CharField(
+        max_length=100,
         required=False,
         allow_blank=True,
         allow_null=True,
@@ -781,31 +826,57 @@ class FournisseurInlineSerializer(serializers.Serializer):
         default="",
     )
 
+    # ========================================================
+    # VALIDATION DU NOM
+    # ========================================================
+
     def validate_nom(self, value):
+
         value = (value or "").strip()
 
         if not value:
+
             raise serializers.ValidationError(
                 "Le nom du fournisseur est obligatoire."
             )
 
         return value
 
+    # ========================================================
+    # VALIDATION DU PRÉNOM
+    # ========================================================
+
     def validate_prenom(self, value):
+
         return (value or "").strip()
+
+    # ========================================================
+    # NORMALISATION DU TÉLÉPHONE
+    # ========================================================
 
     def validate_telephone(self, value):
-        value = (value or "").strip()
 
-        if not value:
-            raise serializers.ValidationError(
-                "Le téléphone du fournisseur est obligatoire."
+        try:
+
+            return normaliser_telephone(
+                value,
+                obligatoire=True,
             )
 
-        return value
+        except DjangoValidationError as exc:
+
+            raise serializers.ValidationError(
+                exc.messages
+            )
+
+    # ========================================================
+    # VALIDATION DE L'ADRESSE
+    # ========================================================
 
     def validate_address(self, value):
+
         return (value or "").strip()
+
 
 # ============================================================
 # 1. LIGNE D'UN LOT
@@ -895,34 +966,66 @@ class LotInSerializer(serializers.Serializer):
         return lignes
 
 
-
- # ============================================================
-# 3. CRÉATION D'ARRIVAGE
+# ============================================================
+# CRÉATION D'ARRIVAGE
 # ============================================================
 
 class ArrivageCreateInSerializer(serializers.Serializer):
     """
     Création d'un arrivage fournisseur.
 
-    Achat
-      ↓
-    Lots
-      ↓
-    ProduitLine
-      ↓
-    Stock magasin
-      ↓
-    PURCHASE_IN
+    Deux possibilités :
+
+    1. Fournisseur existant :
+        fournisseur_id
+
+    2. Nouveau fournisseur :
+        fournisseur
+
+    Architecture conservée :
+
+        Fournisseur
+            ↓
+        Achat
+            ↓
+        Lots
+            ↓
+        ProduitLine
+            ↓
+        Stock magasin
+            ↓
+        PURCHASE_IN
     """
+
+    # ========================================================
+    # BIJOUTERIE
+    # ========================================================
 
     bijouterie_id = serializers.IntegerField(
         min_value=1,
         required=True,
     )
 
-    fournisseur = FournisseurInlineSerializer(
-        required=True,
+    # ========================================================
+    # FOURNISSEUR EXISTANT
+    # ========================================================
+
+    fournisseur_id = serializers.IntegerField(
+        min_value=1,
+        required=False,
     )
+
+    # ========================================================
+    # NOUVEAU FOURNISSEUR
+    # ========================================================
+
+    fournisseur = FournisseurInlineSerializer(
+        required=False,
+    )
+
+    # ========================================================
+    # INFORMATIONS DE L'ACHAT
+    # ========================================================
 
     reference_commande = serializers.CharField(
         required=False,
@@ -940,6 +1043,10 @@ class ArrivageCreateInSerializer(serializers.Serializer):
         default="",
     )
 
+    # ========================================================
+    # FRAIS
+    # ========================================================
+
     frais_transport = serializers.DecimalField(
         max_digits=12,
         decimal_places=2,
@@ -956,17 +1063,74 @@ class ArrivageCreateInSerializer(serializers.Serializer):
         default=Decimal("0.00"),
     )
 
+    # ========================================================
+    # LOTS ET PRODUITS
+    # ========================================================
+
     lots = LotInSerializer(
         many=True,
         allow_empty=False,
         required=True,
     )
 
+    # ========================================================
+    # VALIDATIONS INDIVIDUELLES
+    # ========================================================
+
     def validate_reference_commande(self, value):
+
         return value.strip() if value else ""
 
     def validate_description(self, value):
+
         return value.strip() if value else ""
+
+    # ========================================================
+    # VALIDATION GLOBALE DU FOURNISSEUR
+    # ========================================================
+
+    def validate(self, attrs):
+
+        fournisseur_id = attrs.get(
+            "fournisseur_id"
+        )
+
+        fournisseur = attrs.get(
+            "fournisseur"
+        )
+
+        # Interdire les deux possibilités simultanément.
+
+        if (
+            fournisseur_id is not None
+            and fournisseur is not None
+        ):
+
+            raise serializers.ValidationError({
+                "fournisseur": (
+                    "Veuillez sélectionner un fournisseur "
+                    "existant ou renseigner un nouveau "
+                    "fournisseur, mais pas les deux."
+                )
+            })
+
+        # Un fournisseur est obligatoire.
+
+        if (
+            fournisseur_id is None
+            and fournisseur is None
+        ):
+
+            raise serializers.ValidationError({
+                "fournisseur": (
+                    "Veuillez sélectionner un fournisseur "
+                    "existant ou renseigner les informations "
+                    "d'un nouveau fournisseur."
+                )
+            })
+
+        return attrs
+
 
 # ============================================================
 # PATCH Arrivage (métadonnées uniquement)

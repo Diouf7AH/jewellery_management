@@ -274,6 +274,8 @@ urlpatterns = [
     # END STORE
     
     #FOURNISEUR
+    path(
+    "fournisseur/recherche",achat_views.purchase_views.FournisseurRechercheAPIView.as_view(),name="fournisseur_recherche",),
     path('fournisseur/get-one/<int:pk>', achat_views.FournisseurGetView.as_view(), name='fournisseur_get_one'),
     path('fournisseur/update/<int:pk>', achat_views.FournisseurUpdateView.as_view(), name='fournisseur_update_one'),
     path('fournisseur/list', achat_views.FournisseurListView.as_view(), name='fournisseur-list'),
