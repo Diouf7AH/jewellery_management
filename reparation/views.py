@@ -2,7 +2,6 @@
 # ============================================================
 # DJANGO
 # ============================================================
-
 from dateutil.relativedelta import relativedelta
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db.models import Q
@@ -16,6 +15,7 @@ from drf_yasg.utils import swagger_auto_schema
 from rest_framework import generics, status
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.generics import GenericAPIView
+from rest_framework.parsers import JSONParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -34,7 +34,8 @@ from reparation.models import Reparation
 from reparation.serializers import (PaiementReparationCreateSerializer,
                                     ReparationCreateSerializer,
                                     ReparationDetailSerializer,
-                                    ReparationListSerializer)
+                                    ReparationListSerializer,
+                                    get_reparation_create_data)
 from reparation.services.paiement_reparation_service import payer_reparation
 from reparation.services.recu_paiement import generer_recu_paiement_pdf
 from reparation.services.reparation_service import (
@@ -898,27 +899,25 @@ class ReparationClientRechercheAPIView(APIView):
 
         return response
     
-    
+
+# ============================================================
+# CRÉATION D'UN NETTOYAGE OU D'UNE RÉPARATION
+# ============================================================
+
 class ReparationCreateAPIView(GenericAPIView):
     """
-    Enregistre une prestation de nettoyage
-    ou de réparation.
+    Enregistre une prestation de nettoyage ou de réparation.
 
-    Composition :
-    - Nettoyage : une seule ligne descriptive globale.
-    - Réparation : une ligne par bijou.
+    Nettoyage :
+        Une seule ligne descriptive avec un prix global.
 
-    Rôles autorisés :
-    - Administrateur.
-    - Manager.
-    - Vendeur.
+    Réparation :
+        Une ou plusieurs lignes descriptives.
 
-    Règles métier :
-    - Client identifié lors du dépôt.
-    - Statut initial EN_COURS.
-    - Aucun paiement à la création.
-    - Aucune Vente, VenteAutre ou Facture.
-    - Bon de dépôt PDF A5 disponible après création.
+    Une seule photo globale facultative par dossier.
+
+    Aucun paiement, aucune vente et aucune facture
+    ne sont créés lors du dépôt.
     """
 
     permission_classes = [
@@ -927,6 +926,11 @@ class ReparationCreateAPIView(GenericAPIView):
     ]
 
     serializer_class = ReparationCreateSerializer
+
+    parser_classes = [
+        JSONParser,
+        MultiPartParser,
+    ]
 
     http_method_names = [
         "post",
@@ -938,6 +942,7 @@ class ReparationCreateAPIView(GenericAPIView):
     # ========================================================
 
     @swagger_auto_schema(
+
         operation_id="reparationCreate",
 
         operation_summary=(
@@ -945,63 +950,185 @@ class ReparationCreateAPIView(GenericAPIView):
         ),
 
         operation_description=(
+
             "Enregistre une prestation de nettoyage "
             "ou de réparation.\n\n"
 
             "### Types de prestations\n"
-            "- nettoyage : une seule ligne descriptive "
+
+            "- Nettoyage : une seule ligne descriptive "
             "avec un prix global.\n"
-            "- reparation : une ligne par bijou "
-            "avec un prix individuel.\n\n"
+
+            "- Réparation : une ou plusieurs lignes "
+            "avec description et prix.\n\n"
+
+            "### Photo globale\n"
+
+            "- Une seule photo pour tous les bijoux.\n"
+
+            "- Photo facultative.\n"
+
+            "- Formats JPEG, PNG et WebP.\n"
+
+            "- Taille maximale : 5 Mo.\n\n"
+
+            "### Formats de requête\n"
+
+            "- application/json : création sans photo.\n"
+
+            "- multipart/form-data : champ texte data "
+            "contenant le JSON et fichier photo.\n\n"
 
             "### Rôles autorisés\n"
-            "- Administrateur : toutes les bijouteries "
-            "autorisées.\n"
-            "- Manager : uniquement ses bijouteries.\n"
-            "- Vendeur : uniquement sa bijouterie.\n"
-            "- Caissier : accès interdit.\n"
-            "- Acheteur : accès interdit.\n\n"
+
+            "- Administrateur : accès global.\n"
+
+            "- Manager : ses bijouteries.\n"
+
+            "- Vendeur : sa bijouterie.\n"
+
+            "- Caissier et acheteur : accès interdit.\n\n"
+
+            "### Client\n"
+
+            "- Téléphone obligatoire.\n"
+
+            "- Client existant via client_id.\n"
+
+            "- Recherche ou création via l'objet client.\n"
+
+            "- Association à la bijouterie.\n\n"
 
             "### Fonctionnement\n"
-            "- Vérification des données transmises.\n"
-            "- Vérification des permissions utilisateur.\n"
-            "- Vérification de la bijouterie.\n"
-            "- Recherche préalable du client par téléphone.\n"
-            "- Téléphone obligatoire pour toute prestation.\n"
-            "- Réutilisation d'un client existant via client_id.\n"
-            "- Création d'un nouveau client via l'objet client.\n"
-            "- Association du client à la bijouterie.\n"
-            "- Création atomique du client et de la prestation.\n"
-            "- Création du dossier de prestation.\n"
-            "- Enregistrement des lignes.\n"
-            "- Calcul du montant total.\n"
-            "- Affectation automatique du statut en_cours.\n"
+
+            "- Création atomique du dossier.\n"
+
+            "- Calcul automatique du montant total.\n"
+
+            "- Statut initial en_cours.\n"
+
             "- Aucun paiement à la création.\n"
-            "- Aucune facture ni proforma.\n"
-            "- Retour de l'URL du bon de dépôt PDF A5.\n\n"
 
-            "### Statuts de la prestation\n"
-            "- en_cours : prestation enregistrée "
-            "et non payée.\n"
-            "- pret_paye : prestation terminée "
-            "et intégralement payée.\n\n"
-
-            "Le passage au statut pret_paye est effectué "
-            "exclusivement par le service de paiement.\n\n"
-
-            "Le bon de dépôt PDF est généré à la demande."
+            "- Bon de dépôt PDF A5 disponible."
         ),
 
-        request_body=ReparationCreateSerializer,
+        # Documentation JSON sans fichier.
+        # Le multipart est expliqué dans la description.
+
+        request_body=openapi.Schema(
+
+            type=openapi.TYPE_OBJECT,
+
+            required=[
+                "type_prestation",
+                "bijouterie_id",
+                "vendeur_id",
+                "bijoux",
+            ],
+
+            properties={
+
+                "type_prestation": openapi.Schema(
+                    type=openapi.TYPE_STRING,
+                    enum=Reparation.TypePrestation.values,
+                    example="reparation",
+                ),
+
+                "bijouterie_id": openapi.Schema(
+                    type=openapi.TYPE_INTEGER,
+                    example=1,
+                ),
+
+                "vendeur_id": openapi.Schema(
+                    type=openapi.TYPE_INTEGER,
+                    example=2,
+                ),
+
+                "client_id": openapi.Schema(
+                    type=openapi.TYPE_INTEGER,
+                    description="Client existant associé à la bijouterie.",
+                    example=5,
+                ),
+
+                "client": openapi.Schema(
+
+                    type=openapi.TYPE_OBJECT,
+
+                    description=(
+                        "À utiliser à la place de client_id."
+                    ),
+
+                    required=[
+                        "prenom",
+                        "nom",
+                        "telephone",
+                    ],
+
+                    properties={
+
+                        "prenom": openapi.Schema(
+                            type=openapi.TYPE_STRING,
+                        ),
+
+                        "nom": openapi.Schema(
+                            type=openapi.TYPE_STRING,
+                        ),
+
+                        "telephone": openapi.Schema(
+                            type=openapi.TYPE_STRING,
+                        ),
+                    },
+                ),
+
+                "date_prevue": openapi.Schema(
+                    type=openapi.TYPE_STRING,
+                    format="date",
+                    x_nullable=True,
+                ),
+
+                "bijoux": openapi.Schema(
+
+                    type=openapi.TYPE_ARRAY,
+
+                    items=openapi.Schema(
+
+                        type=openapi.TYPE_OBJECT,
+
+                        properties={
+
+                            "description_bijou": openapi.Schema(
+                                type=openapi.TYPE_STRING,
+                                example=(
+                                    "Réparation du fermoir "
+                                    "du collier"
+                                ),
+                            ),
+
+                            "prix_reparation": openapi.Schema(
+                                type=openapi.TYPE_STRING,
+                                example="5000.00",
+                            ),
+                        },
+
+                        required=[
+                            "description_bijou",
+                            "prix_reparation",
+                        ],
+                    ),
+                ),
+            },
+        ),
 
         responses={
 
             201: openapi.Response(
+
                 description=(
                     "Prestation enregistrée avec succès."
                 ),
 
                 schema=openapi.Schema(
+
                     type=openapi.TYPE_OBJECT,
 
                     properties={
@@ -1013,22 +1140,18 @@ class ReparationCreateAPIView(GenericAPIView):
 
                         "message": openapi.Schema(
                             type=openapi.TYPE_STRING,
-                            example=(
-                                "Nettoyage enregistré "
-                                "avec succès."
-                            ),
                         ),
 
                         "reparation": openapi.Schema(
                             type=openapi.TYPE_OBJECT,
                             description=(
-                                "Dossier complet "
-                                "de la prestation "
-                                "au statut en_cours."
+                                "Dossier complet avec bijoux "
+                                "et photo globale."
                             ),
                         ),
 
                         "ticket": openapi.Schema(
+
                             type=openapi.TYPE_OBJECT,
 
                             properties={
@@ -1043,16 +1166,13 @@ class ReparationCreateAPIView(GenericAPIView):
                                     example="application/pdf",
                                 ),
 
-                                "type_prestation": (
-                                    openapi.Schema(
-                                        type=openapi.TYPE_STRING,
-                                        enum=(
-                                            Reparation
-                                            .TypePrestation
-                                            .values
-                                        ),
-                                        example="nettoyage",
-                                    )
+                                "type_prestation": openapi.Schema(
+                                    type=openapi.TYPE_STRING,
+                                    enum=(
+                                        Reparation
+                                        .TypePrestation
+                                        .values
+                                    ),
                                 ),
 
                                 "url": openapi.Schema(
@@ -1060,10 +1180,8 @@ class ReparationCreateAPIView(GenericAPIView):
                                     format="uri",
                                 ),
 
-                                "numero_reparation": (
-                                    openapi.Schema(
-                                        type=openapi.TYPE_STRING,
-                                    )
+                                "numero_reparation": openapi.Schema(
+                                    type=openapi.TYPE_STRING,
                                 ),
                             },
                         ),
@@ -1083,11 +1201,19 @@ class ReparationCreateAPIView(GenericAPIView):
     def post(self, request, *args, **kwargs):
 
         # ====================================================
-        # 1. VALIDER LES DONNÉES
+        # 1. RÉCUPÉRATION DES DONNÉES
+        # ====================================================
+
+        data = get_reparation_create_data(
+            request,
+        )
+
+        # ====================================================
+        # 2. VALIDATION
         # ====================================================
 
         serializer = self.get_serializer(
-            data=request.data,
+            data=data,
         )
 
         serializer.is_valid(
@@ -1095,7 +1221,7 @@ class ReparationCreateAPIView(GenericAPIView):
         )
 
         # ====================================================
-        # 2. CRÉER LA PRESTATION
+        # 3. CRÉATION DU DOSSIER
         # ====================================================
 
         try:
@@ -1115,12 +1241,13 @@ class ReparationCreateAPIView(GenericAPIView):
             ) from exc
 
         # ====================================================
-        # 3. CONSTRUIRE L'URL DU BON DE DÉPÔT PDF A5
+        # 4. URL DU BON DE DÉPÔT PDF
         # ====================================================
 
         ticket_url = request.build_absolute_uri(
             reverse(
                 "reparation_ticket_depot",
+
                 kwargs={
                     "pk": reparation.pk,
                 },
@@ -1128,16 +1255,18 @@ class ReparationCreateAPIView(GenericAPIView):
         )
 
         # ====================================================
-        # 4. SÉRIALISER LE DOSSIER COMPLET
+        # 5. SÉRIALISATION DU DOSSIER
         # ====================================================
 
         resultat = ReparationDetailSerializer(
+
             reparation,
+
             context=self.get_serializer_context(),
         )
 
         # ====================================================
-        # 5. MESSAGE DE CONFIRMATION
+        # 6. MESSAGE DE CONFIRMATION
         # ====================================================
 
         if (
@@ -1158,10 +1287,11 @@ class ReparationCreateAPIView(GenericAPIView):
             )
 
         # ====================================================
-        # 6. PRÉPARER LA RÉPONSE ANGULAR
+        # 7. RÉPONSE ANGULAR
         # ====================================================
 
         response = Response(
+
             {
                 "success": True,
 
@@ -1191,20 +1321,20 @@ class ReparationCreateAPIView(GenericAPIView):
         )
 
         # ====================================================
-        # 7. PROTECTION DES DONNÉES DU CLIENT
+        # 8. PROTECTION DES DONNÉES
         # ====================================================
 
         response["Cache-Control"] = (
             "private, no-store, max-age=0"
         )
 
-        # ====================================================
-        # 8. RETOURNER LA RÉPONSE
-        # ====================================================
+        response["X-Content-Type-Options"] = (
+            "nosniff"
+        )
 
         return response
-
-
+    
+    
 # ============================================================
 # DÉTAIL D'UNE PRESTATION DE NETTOYAGE OU DE RÉPARATION
 # ============================================================

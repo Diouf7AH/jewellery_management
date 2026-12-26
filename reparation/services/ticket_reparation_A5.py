@@ -102,22 +102,6 @@ def _montant(valeur):
     )
 
 
-def _poids(valeur):
-
-    if valeur is None:
-        return "-"
-
-    poids = _decimal(valeur)
-
-    if poids <= 0:
-
-        raise ValidationError(
-            "Le poids doit être supérieur à zéro."
-        )
-
-    return f"{poids:.3f} g"
-
-
 def _date(valeur):
 
     if valeur is None:
@@ -191,7 +175,7 @@ def _creer_styles():
             leading=13,
             alignment=TA_CENTER,
             textColor=COULEUR_PRINCIPALE,
-            spaceAfter=8,
+            spaceAfter=4,
         ),
 
         "centre": ParagraphStyle(
@@ -226,8 +210,8 @@ def _creer_styles():
             fontSize=9,
             leading=12,
             textColor=COULEUR_PRINCIPALE,
-            spaceBefore=7,
-            spaceAfter=5,
+            spaceBefore=3,
+            spaceAfter=3,
         ),
 
         "total": ParagraphStyle(
@@ -275,18 +259,17 @@ def _tableau_informations(lignes, styles):
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
             ("LEFTPADDING", (0, 0), (-1, -1), 4),
             ("RIGHTPADDING", (0, 0), (-1, -1), 4),
-            ("TOPPADDING", (0, 0), (-1, -1), 3),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ("TOPPADDING", (0, 0), (-1, -1), 2),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
             ("LINEBELOW", (0, -1), (-1, -1),
-             0.4, COULEUR_BORDURE),
+            0.4, COULEUR_BORDURE),
         ])
     )
 
     return tableau
 
-
 # ============================================================
-# BLOC D'UN BIJOU
+# BLOC D'UN BIJOU À RÉPARER
 # ============================================================
 
 def _bloc_bijou(bijou, numero, styles):
@@ -301,26 +284,15 @@ def _bloc_bijou(bijou, numero, styles):
     )
 
     informations = [
-        ("Type de bijou", getattr(bijou, "type_bijou", None)),
+
         (
             "Description",
-            getattr(bijou, "description_bijou", None),
+            bijou.description_bijou,
         ),
-        ("Poids", _poids(getattr(bijou, "poids", None))),
-        ("Pureté", getattr(bijou, "purete", None)),
-        (
-            "État à la réception",
-            getattr(bijou, "etat_reception", None),
-        ),
-        (
-            "Travail demandé",
-            getattr(bijou, "travail_demande", None),
-        ),
+
         (
             "Prix de réparation",
-            _montant(
-                getattr(bijou, "prix_reparation", None)
-            ),
+            _montant(bijou.prix_reparation),
         ),
     ]
 
@@ -331,7 +303,9 @@ def _bloc_bijou(bijou, numero, styles):
         )
     )
 
-    elements.append(Spacer(1, 4 * mm))
+    elements.append(
+        Spacer(1, 3 * mm),
+    )
 
     return KeepTogether(elements)
 
@@ -352,19 +326,15 @@ def _bloc_nettoyage(ligne, styles):
     )
 
     informations = [
+
         (
             "Description",
-            getattr(ligne, "description_bijou", None),
+            ligne.description_bijou,
         ),
-        (
-            "Travail demandé",
-            "Nettoyage",
-        ),
+
         (
             "Prix global",
-            _montant(
-                getattr(ligne, "prix_reparation", None)
-            ),
+            _montant(ligne.prix_reparation),
         ),
     ]
 
@@ -375,7 +345,9 @@ def _bloc_nettoyage(ligne, styles):
         )
     )
 
-    elements.append(Spacer(1, 4 * mm))
+    elements.append(
+        Spacer(1, 3 * mm),
+    )
 
     return KeepTogether(elements)
 
@@ -407,64 +379,53 @@ def _pied_de_page(canvas, document):
     )
 
     canvas.restoreState()
-
-
 # ============================================================
-# GÉNÉRATION DU TICKET A5
+# GÉNÉRATION DU BON DE DÉPÔT A5
 # ============================================================
+
 def generer_ticket_depot_pdf(reparation) -> bytes:
     """
-    Génère un bon de dépôt au format A5 pour
-    une prestation de nettoyage ou de réparation.
+    Génère un bon de nettoyage ou de réparation A5.
 
     Nettoyage :
-    - Une seule ligne descriptive.
-    - Prix global convenu.
+        Une description et un prix global.
 
     Réparation :
-    - Une ligne détaillée par bijou.
-    - Type, description, poids et pureté.
-    - État à la réception.
-    - Travail demandé.
-    - Prix individuel.
+        Une description et un prix par ligne.
 
-    Le bon est disponible dès la création du dossier
-    et peut être réimprimé après paiement.
-
-    Aucun paiement n'est enregistré.
-    Aucun changement de statut.
-    Aucun objet Vente, VenteAutre ou Facture créé.
-
-    Retour :
-        bytes : contenu du PDF.
+    La photo globale reste dans le dossier numérique.
     """
 
-    # --------------------------------------------------------
-    # 1. Vérifier la réparation
-    # --------------------------------------------------------
+    # ========================================================
+    # 1. VALIDATION DU DOSSIER
+    # ========================================================
 
     if reparation is None:
+
         raise ValidationError(
             "Le dossier de prestation est introuvable."
         )
-
-    # Déterminer le type de bon.
 
     if (
         reparation.type_prestation
         == Reparation.TypePrestation.NETTOYAGE
     ):
+
         titre_document = "BON DE NETTOYAGE"
+
         est_nettoyage = True
 
     elif (
         reparation.type_prestation
         == Reparation.TypePrestation.REPARATION
     ):
+
         titre_document = "BON DE RÉPARATION"
+
         est_nettoyage = False
 
     else:
+
         raise ValidationError({
             "type_prestation": (
                 "Type de prestation invalide."
@@ -479,49 +440,63 @@ def generer_ticket_depot_pdf(reparation) -> bytes:
     )
 
     if not bijoux:
+
         raise ValidationError(
-            "Impossible de générer le ticket : "
-            "aucun bijou n'est enregistré."
+            "Aucun bijou n'est enregistré dans ce dossier."
         )
 
-    # Vérification du montant total
+    # Vérification du montant total.
+
     reparation.verifier_total_bijoux()
 
-    # --------------------------------------------------------
-    # 2. Préparer le PDF
-    # --------------------------------------------------------
+    # ========================================================
+    # 2. PRÉPARATION DU DOCUMENT PDF
+    # ========================================================
 
     buffer = BytesIO()
 
     document = SimpleDocTemplate(
+
         buffer,
+
         pagesize=A5,
+
         rightMargin=MARGE_DROITE,
+
         leftMargin=MARGE_GAUCHE,
+
         topMargin=MARGE_HAUT,
+
         bottomMargin=MARGE_BAS,
+
         title=(
             f"{titre_document} - "
             f"{reparation.numero_reparation}"
         ),
-        author="Rio-Gold",
+
+        author="RIO-GOLD",
     )
 
     styles = _creer_styles()
 
     elements = []
 
-    # --------------------------------------------------------
-    # 3. En-tête bijouterie
-    # --------------------------------------------------------
-
     bijouterie = reparation.bijouterie
+
     client = reparation.client
+
+    # ========================================================
+    # 3. EN-TÊTE DE LA BIJOUTERIE
+    # ========================================================
 
     elements.append(
         Paragraph(
             _html(
-                getattr(bijouterie, "nom", "RIO-GOLD")
+                getattr(
+                    bijouterie,
+                    "nom",
+                    "RIO-GOLD",
+                )
             ),
             styles["titre"],
         )
@@ -537,12 +512,16 @@ def generer_ticket_depot_pdf(reparation) -> bytes:
     elements.append(
         Paragraph(
             "Téléphone : "
-            + _html(_telephone_bijouterie(bijouterie)),
+            + _html(
+                _telephone_bijouterie(bijouterie)
+            ),
             styles["centre"],
         )
     )
 
-    elements.append(Spacer(1, 4 * mm))
+    elements.append(
+        Spacer(1, 4 * mm)
+    )
 
     elements.append(
         HRFlowable(
@@ -552,11 +531,13 @@ def generer_ticket_depot_pdf(reparation) -> bytes:
         )
     )
 
-    elements.append(Spacer(1, 3 * mm))
+    elements.append(
+        Spacer(1, 3 * mm)
+    )
 
-        # --------------------------------------------------------
-    # 4. Informations du dossier
-    # --------------------------------------------------------
+    # ========================================================
+    # 4. INFORMATIONS DU DOSSIER
+    # ========================================================
 
     elements.append(
         Paragraph(
@@ -566,14 +547,17 @@ def generer_ticket_depot_pdf(reparation) -> bytes:
     )
 
     informations_dossier = [
+
         (
             "N° dossier",
             reparation.numero_reparation,
         ),
+
         (
             "Date de dépôt",
             _date(reparation.date_depot),
         ),
+
         (
             "Date prévue",
             _date(reparation.date_prevue),
@@ -581,8 +565,12 @@ def generer_ticket_depot_pdf(reparation) -> bytes:
     ]
 
     if not est_nettoyage:
+
         informations_dossier.append(
-            ("Nombre de bijoux", len(bijoux))
+            (
+                "Nombre de bijoux",
+                len(bijoux),
+            )
         )
 
     elements.append(
@@ -592,9 +580,9 @@ def generer_ticket_depot_pdf(reparation) -> bytes:
         )
     )
 
-    # --------------------------------------------------------
-    # 5. Informations du client
-    # --------------------------------------------------------
+    # ========================================================
+    # 5. INFORMATIONS DU CLIENT
+    # ========================================================
 
     elements.append(
         Paragraph(
@@ -603,25 +591,29 @@ def generer_ticket_depot_pdf(reparation) -> bytes:
         )
     )
 
+    informations_client = [
+
+        (
+            "Nom complet",
+            _nom_client(client),
+        ),
+
+        (
+            "Téléphone",
+            getattr(client, "telephone", None),
+        ),
+    ]
+
     elements.append(
         _tableau_informations(
-            [
-                (
-                    "Nom complet",
-                    _nom_client(client),
-                ),
-                (
-                    "Téléphone",
-                    getattr(client, "telephone", None),
-                ),
-            ],
+            informations_client,
             styles,
         )
     )
 
-    # --------------------------------------------------------
-    # 6. Détails des bijoux
-    # --------------------------------------------------------
+    # ========================================================
+    # 6. BIJOUX DÉPOSÉS
+    # ========================================================
 
     elements.append(
         Paragraph(
@@ -633,6 +625,7 @@ def generer_ticket_depot_pdf(reparation) -> bytes:
     if est_nettoyage:
 
         if len(bijoux) != 1:
+
             raise ValidationError({
                 "bijoux": (
                     "Un nettoyage doit contenir "
@@ -649,11 +642,13 @@ def generer_ticket_depot_pdf(reparation) -> bytes:
 
     else:
 
-        for index, bijou in enumerate(bijoux, start=1):
+        for index, bijou in enumerate(
+            bijoux,
+            start=1,
+        ):
 
             numero = (
-                getattr(bijou, "numero_ligne", None)
-                or index
+                bijou.numero_ligne or index
             )
 
             elements.append(
@@ -664,9 +659,9 @@ def generer_ticket_depot_pdf(reparation) -> bytes:
                 )
             )
 
-    # --------------------------------------------------------
-    # 7. Montant total convenu
-    # --------------------------------------------------------
+    # ========================================================
+    # 7. MONTANT TOTAL CONVENU
+    # ========================================================
 
     elements.append(
         HRFlowable(
@@ -676,23 +671,29 @@ def generer_ticket_depot_pdf(reparation) -> bytes:
         )
     )
 
-    elements.append(Spacer(1, 3 * mm))
+    elements.append(
+        Spacer(1, 3 * mm)
+    )
 
     elements.append(
         Paragraph(
             "MONTANT TOTAL CONVENU : "
             + _html(
-                _montant(reparation.prix_convenu)
+                _montant(
+                    reparation.prix_convenu
+                )
             ),
             styles["total"],
         )
     )
 
-    elements.append(Spacer(1, 5 * mm))
+    elements.append(
+        Spacer(1, 5 * mm)
+    )
 
-    # --------------------------------------------------------
-    # 8. Informations importantes
-    # --------------------------------------------------------
+    # ========================================================
+    # 8. CONDITIONS DE DÉPÔT
+    # ========================================================
 
     elements.append(
         Paragraph(
@@ -702,22 +703,17 @@ def generer_ticket_depot_pdf(reparation) -> bytes:
     )
 
     conditions = [
-        "Ce document confirme la réception des bijoux "
+
+        "Ce bon confirme la réception des bijoux "
         "décrits ci-dessus.",
 
-        "La date prévue de récupération est indicative.",
+        "La date de récupération prévue est indicative.",
 
-        "Veuillez présenter ce bon lors de la "
-        "récupération de vos bijoux.",
+        "Présentez ce bon et payez intégralement "
+        "avant la remise des bijoux.",
 
-        "Le paiement intégral de la prestation est "
-        "obligatoire avant la remise des bijoux.",
-
-        "Un reçu de paiement est délivré après "
-        "l'encaissement intégral.",
-
-        "Ce bon de dépôt ne constitue pas "
-        "un reçu de paiement.",
+        "Un reçu est délivré après encaissement. "
+        "Ce bon ne constitue pas un reçu.",
     ]
 
     for condition in conditions:
@@ -729,51 +725,74 @@ def generer_ticket_depot_pdf(reparation) -> bytes:
             )
         )
 
-    elements.append(Spacer(1, 9 * mm))
+    elements.append(
+        Spacer(1, 6 * mm)
+    )
 
-    # --------------------------------------------------------
-    # 9. Signatures
-    # --------------------------------------------------------
+    # ========================================================
+    # 9. SIGNATURES
+    # ========================================================
 
     signatures = Table(
+
         [
             [
                 Paragraph(
                     "<b>Signature du client</b>",
                     styles["centre"],
                 ),
+
                 Paragraph(
                     "<b>Signature de la bijouterie</b>",
                     styles["centre"],
                 ),
             ],
+
             ["", ""],
         ],
+
         colWidths=[
             LARGEUR_CONTENU / 2,
             LARGEUR_CONTENU / 2,
         ],
+
         rowHeights=[
-            10 * mm,
-            17 * mm,
+            8 * mm,
+            15 * mm,
         ],
     )
 
     signatures.setStyle(
         TableStyle([
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("LINEBELOW", (0, 1), (0, 1),
-             0.6, COULEUR_SECONDAIRE),
-            ("LINEBELOW", (1, 1), (1, 1),
-             0.6, COULEUR_SECONDAIRE),
+
+            (
+                "LINEBELOW",
+                (0, 1),
+                (0, 1),
+                0.6,
+                COULEUR_SECONDAIRE,
+            ),
+
+            (
+                "LINEBELOW",
+                (1, 1),
+                (1, 1),
+                0.6,
+                COULEUR_SECONDAIRE,
+            ),
+
             ("LEFTPADDING", (0, 0), (-1, -1), 5),
+
             ("RIGHTPADDING", (0, 0), (-1, -1), 5),
         ])
     )
 
     elements.append(signatures)
 
-    elements.append(Spacer(1, 5 * mm))
+    elements.append(
+        Spacer(1, 5 * mm)
+    )
 
     elements.append(
         Paragraph(
@@ -782,18 +801,22 @@ def generer_ticket_depot_pdf(reparation) -> bytes:
         )
     )
 
-    # --------------------------------------------------------
-    # 10. Construire le PDF
-    # --------------------------------------------------------
+    # ========================================================
+    # 10. GÉNÉRATION DU DOCUMENT
+    # ========================================================
 
-    document.build(
-        elements,
-        onFirstPage=_pied_de_page,
-        onLaterPages=_pied_de_page,
-    )
+    try:
 
-    pdf = buffer.getvalue()
+        document.build(
+            elements,
 
-    buffer.close()
+            onFirstPage=_pied_de_page,
 
-    return pdf
+            onLaterPages=_pied_de_page,
+        )
+
+        return buffer.getvalue()
+
+    finally:
+
+        buffer.close()

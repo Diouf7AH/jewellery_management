@@ -57,13 +57,15 @@ class ReparationCounter(models.Model):
 
 class Reparation(models.Model):
     """
-    Dossier de nettoyage ou de réparation.
+    Dossier de nettoyage ou de réparation Rio-Gold.
 
     Nettoyage :
         Une seule ligne descriptive regroupant tous les bijoux.
 
     Réparation :
-        Une ligne par bijou.
+        Une ou plusieurs lignes descriptives.
+
+    Une seule photo globale pour tous les bijoux déposés.
 
     Le paiement concerne le dossier complet.
     La restitution concerne tous les bijoux du dossier.
@@ -74,7 +76,9 @@ class Reparation(models.Model):
     # ========================================================
 
     class TypePrestation(models.TextChoices):
+
         NETTOYAGE = "nettoyage", "Nettoyage"
+
         REPARATION = "reparation", "Réparation"
 
     # ========================================================
@@ -82,8 +86,14 @@ class Reparation(models.Model):
     # ========================================================
 
     class Statut(models.TextChoices):
+
         EN_COURS = "en_cours", "En cours"
+
         PRET_PAYE = "pret_paye", "Prêt et payé"
+
+    # ========================================================
+    # IDENTIFICATION
+    # ========================================================
 
     uuid = models.UUIDField(
         default=uuid.uuid4,
@@ -98,13 +108,16 @@ class Reparation(models.Model):
         db_index=True,
     )
 
-    # Type de prestation
     type_prestation = models.CharField(
         max_length=20,
         choices=TypePrestation.choices,
         default=TypePrestation.REPARATION,
         db_index=True,
     )
+
+    # ========================================================
+    # RELATIONS
+    # ========================================================
 
     bijouterie = models.ForeignKey(
         "store.Bijouterie",
@@ -118,20 +131,34 @@ class Reparation(models.Model):
         related_name="reparations",
     )
 
-    # Vendeur ayant reçu les bijoux.
-    # Référence historique immuable.
     vendeur = models.ForeignKey(
         "vendor.Vendor",
         on_delete=models.PROTECT,
         related_name="reparations",
     )
 
-    # Total de tous les bijoux du dossier.
-    # Calculé par le service métier.
+    # ========================================================
+    # PHOTO GLOBALE DES BIJOUX
+    # ========================================================
+
+    photo = models.ImageField(
+        upload_to="reparation/photos/%Y/%m/",
+        null=True,
+        blank=True,
+    )
+
+    # ========================================================
+    # MONTANT TOTAL
+    # ========================================================
+
     prix_convenu = models.DecimalField(
         max_digits=14,
         decimal_places=2,
     )
+
+    # ========================================================
+    # DATES
+    # ========================================================
 
     date_depot = models.DateTimeField(
         default=timezone.now,
@@ -143,12 +170,20 @@ class Reparation(models.Model):
         blank=True,
     )
 
+    # ========================================================
+    # STATUT
+    # ========================================================
+
     statut = models.CharField(
         max_length=20,
         choices=Statut.choices,
         default=Statut.EN_COURS,
         db_index=True,
     )
+
+    # ========================================================
+    # RESTITUTION
+    # ========================================================
 
     date_restitution = models.DateTimeField(
         null=True,
@@ -163,7 +198,12 @@ class Reparation(models.Model):
         related_name="reparations_restituees",
     )
 
+    # ========================================================
+    # CONTRAINTES ET INDEX
+    # ========================================================
+
     class Meta:
+
         ordering = ["-date_depot"]
 
         constraints = [
@@ -178,56 +218,89 @@ class Reparation(models.Model):
                 fields=["bijouterie", "statut"],
                 name="idx_rep_shop_statut",
             ),
+
             models.Index(
                 fields=["bijouterie", "date_depot"],
                 name="idx_rep_shop_depot",
             ),
         ]
 
+    # ========================================================
+    # REPRÉSENTATION
+    # ========================================================
+
     def __str__(self):
+
         return (
             self.numero_reparation
             or "Nouvelle réparation"
         )
 
+    # ========================================================
+    # MONTANT TOTAL DES BIJOUX
+    # ========================================================
+
     @property
     def montant_total_bijoux(self):
-        """Somme des prix des bijoux du dossier."""
+        """
+        Retourne la somme des prix des lignes du dossier.
+        """
 
         if not self.pk:
+
             return ZERO
 
         total = self.bijoux.aggregate(
-            total=Sum("prix_reparation")
+            total=Sum("prix_reparation"),
         )["total"]
 
         return total if total is not None else ZERO
 
+    # ========================================================
+    # NOMBRE DE LIGNES
+    # ========================================================
+
     @property
     def nombre_bijoux(self):
-        """Nombre de bijoux du dossier."""
+        """
+        Retourne le nombre de lignes du dossier.
+
+        Pour un nettoyage, une seule ligne peut représenter
+        plusieurs bijoux.
+        """
 
         if not self.pk:
+
             return 0
 
         return self.bijoux.count()
 
+    # ========================================================
+    # PAIEMENT EFFECTUÉ
+    # ========================================================
+
     @property
     def paiement_effectue(self):
-        """Indique si un paiement existe."""
+        """
+        Indique si un paiement existe.
+        """
 
         if not self.pk:
+
             return False
 
         return PaiementReparation.objects.filter(
-            reparation_id=self.pk
+            reparation_id=self.pk,
         ).exists()
+
+    # ========================================================
+    # RESTITUTION EFFECTUÉE
+    # ========================================================
 
     @property
     def est_restituee(self):
         """
-        Indique si une restitution physique
-        a été historiquement enregistrée.
+        Indique si les bijoux ont été restitués.
         """
 
         return (
@@ -235,63 +308,80 @@ class Reparation(models.Model):
             and self.restitue_par_id is not None
         )
 
+    # ========================================================
+    # VÉRIFICATION DES BIJOUX ET DU MONTANT TOTAL
+    # ========================================================
+
     def verifier_total_bijoux(self):
         """
-        Vérifie la composition et le montant du dossier.
+        Vérifie la composition du dossier et son montant.
 
         Nettoyage :
             Exactement une ligne descriptive.
 
         Réparation :
-            Au moins une ligne de bijou.
-
-        À appeler après création des lignes et
-        avant paiement ou restitution.
+            Au moins une ligne descriptive.
         """
 
         if not self.pk:
+
             raise ValidationError(
                 "Le dossier doit être enregistré."
             )
 
         nombre_lignes = self.bijoux.count()
 
-        # ====================================================
+        # ----------------------------------------------------
         # NETTOYAGE
-        # ====================================================
+        # ----------------------------------------------------
 
-        if self.type_prestation == self.TypePrestation.NETTOYAGE:
+        if (
+            self.type_prestation
+            == self.TypePrestation.NETTOYAGE
+        ):
+
             if nombre_lignes != 1:
+
                 raise ValidationError({
                     "bijoux": (
-                        "Un dossier de nettoyage doit contenir "
-                        "exactement une ligne descriptive."
+                        "Un dossier de nettoyage doit "
+                        "contenir exactement une ligne "
+                        "descriptive."
                     )
                 })
 
-        # ====================================================
+        # ----------------------------------------------------
         # RÉPARATION
-        # ====================================================
+        # ----------------------------------------------------
 
-        elif self.type_prestation == self.TypePrestation.REPARATION:
+        elif (
+            self.type_prestation
+            == self.TypePrestation.REPARATION
+        ):
+
             if nombre_lignes < 1:
+
                 raise ValidationError({
                     "bijoux": (
-                        "Un dossier de réparation doit contenir "
-                        "au moins un bijou."
+                        "Un dossier de réparation doit "
+                        "contenir au moins un bijou."
                     )
                 })
 
         else:
+
             raise ValidationError({
-                "type_prestation": "Type de prestation invalide."
+                "type_prestation": (
+                    "Type de prestation invalide."
+                )
             })
 
-        # ====================================================
+        # ----------------------------------------------------
         # VÉRIFICATION DU MONTANT
-        # ====================================================
+        # ----------------------------------------------------
 
         if self.montant_total_bijoux != self.prix_convenu:
+
             raise ValidationError({
                 "prix_convenu": (
                     "Le montant du dossier ne correspond "
@@ -301,14 +391,19 @@ class Reparation(models.Model):
 
         return True
 
+    # ========================================================
+    # VALIDATIONS
+    # ========================================================
+
     def clean(self):
+
         super().clean()
 
         errors = {}
 
-        # ========================================================
+        # ====================================================
         # 1. VÉRIFICATION DU VENDEUR À LA CRÉATION
-        # ========================================================
+        # ====================================================
 
         if (
             self._state.adding
@@ -326,9 +421,9 @@ class Reparation(models.Model):
                     "à cette bijouterie."
                 )
 
-        # ========================================================
-        # 2. ASSOCIATION DU CLIENT À LA BIJOUTERIE
-        # ========================================================
+        # ====================================================
+        # 2. ASSOCIATION CLIENT / BIJOUTERIE
+        # ====================================================
 
         if (
             self._state.adding
@@ -337,8 +432,11 @@ class Reparation(models.Model):
         ):
 
             association = ClientBijouterie.objects.filter(
+
                 client_id=self.client_id,
+
                 bijouterie_id=self.bijouterie_id,
+
             ).exists()
 
             if not association:
@@ -348,9 +446,9 @@ class Reparation(models.Model):
                     "à cette bijouterie."
                 )
 
-        # ========================================================
-        # 3. VÉRIFICATION DU PRIX
-        # ========================================================
+        # ====================================================
+        # 3. VÉRIFICATION DU PRIX CONVENU
+        # ====================================================
 
         if (
             self.prix_convenu is None
@@ -361,9 +459,9 @@ class Reparation(models.Model):
                 "Le prix convenu doit être positif."
             )
 
-        # ========================================================
+        # ====================================================
         # 4. VÉRIFICATION DES DATES
-        # ========================================================
+        # ====================================================
 
         if (
             self.date_prevue
@@ -374,12 +472,12 @@ class Reparation(models.Model):
 
             errors["date_prevue"] = (
                 "La date prévue ne peut pas "
-                "précéder le dépôt."
+                "précéder la date de dépôt."
             )
 
-        # ========================================================
-        # 5. VÉRIFICATION DU PAIEMENT
-        # ========================================================
+        # ====================================================
+        # 5. RÉCUPÉRATION DU PAIEMENT
+        # ====================================================
 
         paiement = None
 
@@ -387,13 +485,15 @@ class Reparation(models.Model):
 
             paiement = (
                 PaiementReparation.objects
-                .filter(reparation_id=self.pk)
+                .filter(
+                    reparation_id=self.pk,
+                )
                 .first()
             )
 
-        # ========================================================
+        # ====================================================
         # 6. PROTECTION DES DONNÉES HISTORIQUES
-        # ========================================================
+        # ====================================================
 
         if self.pk:
 
@@ -406,6 +506,7 @@ class Reparation(models.Model):
                     "client_id",
                     "type_prestation",
                     "prix_convenu",
+                    "photo",
                     "statut",
                     "date_restitution",
                     "restitue_par_id",
@@ -415,6 +516,10 @@ class Reparation(models.Model):
 
             if ancien:
 
+                # --------------------------------------------
+                # PROTECTION DES RELATIONS
+                # --------------------------------------------
+
                 for champ in (
                     "vendeur_id",
                     "bijouterie_id",
@@ -423,10 +528,16 @@ class Reparation(models.Model):
 
                     if getattr(self, champ) != ancien[champ]:
 
-                        errors[champ.removesuffix("_id")] = (
+                        errors[
+                            champ.removesuffix("_id")
+                        ] = (
                             "Cette référence historique "
                             "ne peut pas être modifiée."
                         )
+
+                # --------------------------------------------
+                # PROTECTION DU TYPE DE PRESTATION
+                # --------------------------------------------
 
                 if (
                     self.type_prestation
@@ -438,7 +549,9 @@ class Reparation(models.Model):
                         "être modifié après enregistrement."
                     )
 
-                # Protection du prix après paiement.
+                # --------------------------------------------
+                # PROTECTION DU PRIX APRÈS PAIEMENT
+                # --------------------------------------------
 
                 if (
                     paiement is not None
@@ -451,11 +564,44 @@ class Reparation(models.Model):
                         "après paiement."
                     )
 
-                # Interdiction de réouvrir un dossier payé.
+                # --------------------------------------------
+                # PROTECTION DE LA PHOTO APRÈS PAIEMENT
+                # --------------------------------------------
 
                 if (
-                    ancien["statut"] == self.Statut.PRET_PAYE
-                    and self.statut != self.Statut.PRET_PAYE
+                    paiement is not None
+
+                    or ancien["statut"]
+                    == self.Statut.PRET_PAYE
+                ):
+
+                    photo_modifiee = (
+                        (self.photo.name or "")
+                        != (ancien["photo"] or "")
+
+                        or (
+                            self.photo
+                            and not self.photo._committed
+                        )
+                    )
+
+                    if photo_modifiee:
+
+                        errors["photo"] = (
+                            "Impossible de modifier "
+                            "la photo après paiement."
+                        )
+
+                # --------------------------------------------
+                # INTERDICTION DE RÉOUVRIR UN DOSSIER PAYÉ
+                # --------------------------------------------
+
+                if (
+                    ancien["statut"]
+                    == self.Statut.PRET_PAYE
+
+                    and self.statut
+                    != self.Statut.PRET_PAYE
                 ):
 
                     errors["statut"] = (
@@ -463,8 +609,9 @@ class Reparation(models.Model):
                         "ne peut pas être réouverte."
                     )
 
-                # Protection des anciennes informations
-                # de restitution.
+                # --------------------------------------------
+                # PROTECTION DE LA RESTITUTION
+                # --------------------------------------------
 
                 if (
                     self.date_restitution
@@ -486,22 +633,22 @@ class Reparation(models.Model):
                         "ne peut pas être modifiée."
                     )
 
-        # ========================================================
-        # 7. COHÉRENCE DU STATUT EN_COURS
-        # ========================================================
+        # ====================================================
+        # 7. COHÉRENCE DU STATUT EN COURS
+        # ====================================================
 
         if self.statut == self.Statut.EN_COURS:
 
             if paiement is not None:
 
                 errors["statut"] = (
-                    "Une prestation payée ne peut pas "
-                    "rester en cours."
+                    "Une prestation payée "
+                    "ne peut pas rester en cours."
                 )
 
-        # ========================================================
-        # 8. COHÉRENCE DU STATUT PRET_PAYE
-        # ========================================================
+        # ====================================================
+        # 8. COHÉRENCE DU STATUT PRÊT ET PAYÉ
+        # ====================================================
 
         elif self.statut == self.Statut.PRET_PAYE:
 
@@ -538,14 +685,15 @@ class Reparation(models.Model):
                 "Statut de prestation invalide."
             )
 
-        # ========================================================
+        # ====================================================
         # 9. PROTECTION À LA CRÉATION
-        # ========================================================
+        # ====================================================
 
         if self._state.adding:
 
             if (
                 self.date_restitution is not None
+
                 or self.restitue_par_id is not None
             ):
 
@@ -554,17 +702,23 @@ class Reparation(models.Model):
                     "ne sont pas autorisées à la création."
                 )
 
-        # ========================================================
+        # ====================================================
         # 10. RETOURNER LES ERREURS
-        # ========================================================
+        # ====================================================
 
         if errors:
 
             raise ValidationError(errors)
 
+    # ========================================================
+    # ENREGISTREMENT
+    # ========================================================
+
     def save(self, *args, **kwargs):
 
         if self._state.adding:
+
+            # Numéro obligatoire.
 
             if not self.numero_reparation:
 
@@ -575,12 +729,14 @@ class Reparation(models.Model):
                     )
                 })
 
+            # Statut initial obligatoire.
+
             if self.statut != self.Statut.EN_COURS:
 
                 raise ValidationError({
                     "statut": (
-                        "Une nouvelle prestation doit "
-                        "être en cours."
+                        "Une nouvelle prestation "
+                        "doit être en cours."
                     )
                 })
 
@@ -588,6 +744,10 @@ class Reparation(models.Model):
 
         return super().save(*args, **kwargs)
 
+
+# ============================================================
+# BIJOUX D'UN NETTOYAGE OU D'UNE RÉPARATION
+# ============================================================
 # ============================================================
 # BIJOUX D'UN NETTOYAGE OU D'UNE RÉPARATION
 # ============================================================
@@ -597,12 +757,12 @@ class ReparationBijou(models.Model):
     Ligne d'un dossier de nettoyage ou de réparation.
 
     Nettoyage :
-        Une seule ligne descriptive regroupant les bijoux,
-        avec un prix global.
+        Une seule ligne descriptive avec un prix global.
 
     Réparation :
-        Une ligne par bijou avec ses caractéristiques,
-        son poids, sa pureté, son travail et son prix.
+        Une ou plusieurs lignes descriptives.
+
+    La photo globale est enregistrée dans Reparation.
     """
 
     reparation = models.ForeignKey(
@@ -613,34 +773,7 @@ class ReparationBijou(models.Model):
 
     numero_ligne = models.PositiveIntegerField()
 
-    type_bijou = models.CharField(
-        max_length=100,
-        blank=True,
-    )
-
     description_bijou = models.TextField()
-
-    poids = models.DecimalField(
-        max_digits=12,
-        decimal_places=3,
-        null=True,
-        blank=True,
-    )
-
-    purete = models.CharField(
-        max_length=30,
-        blank=True,
-    )
-
-    etat_reception = models.TextField(
-        blank=True,
-    )
-
-    travail_demande = models.TextField()
-
-    # travail_effectue = models.TextField(
-    #     blank=True,
-    # )
 
     prix_reparation = models.DecimalField(
         max_digits=14,
@@ -652,6 +785,7 @@ class ReparationBijou(models.Model):
     # ========================================================
 
     class Meta:
+
         ordering = ["numero_ligne"]
 
         constraints = [
@@ -659,40 +793,23 @@ class ReparationBijou(models.Model):
                 fields=["reparation", "numero_ligne"],
                 name="uniq_reparation_bijou_ligne",
             ),
+
             models.CheckConstraint(
                 condition=Q(numero_ligne__gt=0),
                 name="reparation_bijou_ligne_positive",
             ),
+
             models.CheckConstraint(
                 condition=Q(prix_reparation__gt=0),
                 name="reparation_bijou_prix_positif",
             ),
-            models.CheckConstraint(
-                condition=(
-                    Q(poids__isnull=True)
-                    | Q(poids__gt=0)
-                ),
-                name="reparation_bijou_poids_positif",
-            ),
         ]
 
-    # ========================================================
-    # REPRÉSENTATION
-    # ========================================================
-
     def __str__(self):
-        if (
-            self.reparation.type_prestation
-            == Reparation.TypePrestation.NETTOYAGE
-        ):
-            return (
-                f"{self.reparation.numero_reparation} "
-                "- Nettoyage"
-            )
 
         return (
             f"{self.reparation.numero_reparation} "
-            f"- Bijou {self.numero_ligne}"
+            f"- Ligne {self.numero_ligne}"
         )
 
     # ========================================================
@@ -700,13 +817,12 @@ class ReparationBijou(models.Model):
     # ========================================================
 
     def clean(self):
+
         super().clean()
 
         errors = {}
 
-        # ----------------------------------------------------
-        # 1. VALIDATIONS COMMUNES
-        # ----------------------------------------------------
+        # Numéro de ligne.
 
         if (
             self.numero_ligne is None
@@ -716,42 +832,43 @@ class ReparationBijou(models.Model):
                 "Le numéro de ligne doit être positif."
             )
 
+        # Description.
+
+        if not (self.description_bijou or "").strip():
+
+            errors["description_bijou"] = (
+                "La description est obligatoire."
+            )
+
+        # Prix.
+
         if (
             self.prix_reparation is None
             or self.prix_reparation <= ZERO
         ):
             errors["prix_reparation"] = (
-                "Le prix de la prestation doit être positif."
+                "Le prix doit être positif."
             )
 
-        if (
-            self.poids is not None
-            and self.poids <= ZERO
-        ):
-            errors["poids"] = (
-                "Le poids doit être positif."
-            )
-
-        if not (self.description_bijou or "").strip():
-            errors["description_bijou"] = (
-                "La description est obligatoire."
-            )
-
-        # ----------------------------------------------------
-        # 2. PROTECTION DES RÉFÉRENCES HISTORIQUES
-        # ----------------------------------------------------
-
-        ancien = None
+        # Protection des références historiques.
 
         if self.pk:
-            ancien = type(self).objects.filter(
-                pk=self.pk
-            ).first()
+
+            ancien = (
+                type(self).objects
+                .filter(pk=self.pk)
+                .values(
+                    "reparation_id",
+                    "numero_ligne",
+                )
+                .first()
+            )
 
             if ancien:
+
                 if (
                     self.reparation_id
-                    != ancien.reparation_id
+                    != ancien["reparation_id"]
                 ):
                     errors["reparation"] = (
                         "Impossible de déplacer une ligne "
@@ -760,18 +877,17 @@ class ReparationBijou(models.Model):
 
                 if (
                     self.numero_ligne
-                    != ancien.numero_ligne
+                    != ancien["numero_ligne"]
                 ):
                     errors["numero_ligne"] = (
                         "Le numéro de ligne est immuable."
                     )
 
-        if self.reparation_id:
-            reparation = self.reparation
+        # Validation du dossier.
 
-            # ------------------------------------------------
-            # 3. VALIDATIONS DU NETTOYAGE
-            # ------------------------------------------------
+        if self.reparation_id:
+
+            reparation = self.reparation
 
             if (
                 reparation.type_prestation
@@ -779,158 +895,54 @@ class ReparationBijou(models.Model):
             ):
 
                 if self.numero_ligne != 1:
+
                     errors["numero_ligne"] = (
                         "Un nettoyage doit utiliser "
                         "uniquement la ligne numéro 1."
                     )
 
-                lignes_existantes = type(self).objects.filter(
-                    reparation_id=self.reparation_id
+                lignes = type(self).objects.filter(
+                    reparation_id=self.reparation_id,
                 )
 
                 if self.pk:
-                    lignes_existantes = (
-                        lignes_existantes.exclude(
-                            pk=self.pk
-                        )
-                    )
 
-                if lignes_existantes.exists():
+                    lignes = lignes.exclude(pk=self.pk)
+
+                if lignes.exists():
+
                     errors["reparation"] = (
-                        "Un dossier de nettoyage ne peut "
-                        "contenir qu'une seule ligne descriptive."
+                        "Un nettoyage ne peut contenir "
+                        "qu'une seule ligne descriptive."
                     )
-
-                # Informations individuelles non autorisées.
-
-                if (self.type_bijou or "").strip():
-                    errors["type_bijou"] = (
-                        "Le type de bijou n'est pas demandé "
-                        "pour un nettoyage."
-                    )
-
-                if self.poids is not None:
-                    errors["poids"] = (
-                        "Le poids n'est pas demandé "
-                        "pour un nettoyage."
-                    )
-
-                if (self.purete or "").strip():
-                    errors["purete"] = (
-                        "La pureté n'est pas demandée "
-                        "pour un nettoyage."
-                    )
-
-                if (self.etat_reception or "").strip():
-                    errors["etat_reception"] = (
-                        "L'état individuel à la réception "
-                        "n'est pas demandé pour un nettoyage."
-                    )
-
-                if self.travail_demande != "Nettoyage":
-                    errors["travail_demande"] = (
-                        "Le travail demandé doit être Nettoyage."
-                    )
-
-            # ------------------------------------------------
-            # 4. VALIDATIONS DE LA RÉPARATION
-            # ------------------------------------------------
 
             elif (
                 reparation.type_prestation
-                == Reparation.TypePrestation.REPARATION
+                != Reparation.TypePrestation.REPARATION
             ):
 
-                if not (self.type_bijou or "").strip():
-                    errors["type_bijou"] = (
-                        "Le type de bijou est obligatoire."
-                    )
-
-                if self.poids is None or self.poids <= ZERO:
-                    errors["poids"] = (
-                        "Le poids du bijou est obligatoire "
-                        "et doit être positif."
-                    )
-
-                if not (self.purete or "").strip():
-                    errors["purete"] = (
-                        "La pureté du bijou est obligatoire."
-                    )
-
-                if not (self.etat_reception or "").strip():
-                    errors["etat_reception"] = (
-                        "L'état du bijou à la réception "
-                        "est obligatoire."
-                    )
-
-                if not (self.travail_demande or "").strip():
-                    errors["travail_demande"] = (
-                        "Le travail demandé est obligatoire."
-                    )
-
-            else:
                 errors["reparation"] = (
-                    "Le type de prestation est invalide."
+                    "Type de prestation invalide."
                 )
 
-            # ------------------------------------------------
-            # 5. PROTECTION DES DOSSIERS PAYÉS
-            # ------------------------------------------------
+            # Protection après paiement.
 
             if (
                 reparation.statut
                 == Reparation.Statut.PRET_PAYE
+
+                or PaiementReparation.objects.filter(
+                    reparation_id=self.reparation_id,
+                ).exists()
             ):
 
                 errors["reparation"] = (
-                    "Impossible de modifier les lignes "
-                    "d'une prestation payée."
+                    "Impossible d'ajouter ou de modifier "
+                    "une ligne après paiement."
                 )
 
-            # ------------------------------------------------
-            # 6. PROTECTION APRÈS PAIEMENT
-            # ------------------------------------------------
-
-            paiement_existe = (
-                PaiementReparation.objects.filter(
-                    reparation_id=self.reparation_id
-                ).exists()
-            )
-
-            if paiement_existe:
-
-                if self._state.adding:
-                    errors["reparation"] = (
-                        "Impossible d'ajouter une ligne "
-                        "après paiement."
-                    )
-
-                elif ancien:
-
-                    champs_proteges = (
-                        "type_bijou",
-                        "description_bijou",
-                        "poids",
-                        "purete",
-                        "etat_reception",
-                        "travail_demande",
-                        # "travail_effectue",
-                        "prix_reparation",
-                    )
-
-                    modification = any(
-                        getattr(self, champ)
-                        != getattr(ancien, champ)
-                        for champ in champs_proteges
-                    )
-
-                    if modification:
-                        errors["reparation"] = (
-                            "Impossible de modifier une ligne "
-                            "après paiement."
-                        )
-
         if errors:
+
             raise ValidationError(errors)
 
     # ========================================================
@@ -938,19 +950,6 @@ class ReparationBijou(models.Model):
     # ========================================================
 
     def save(self, *args, **kwargs):
-
-        if self.reparation_id:
-            if (
-                self.reparation.type_prestation
-                == Reparation.TypePrestation.NETTOYAGE
-            ):
-                self.travail_demande = "Nettoyage"
-
-                if kwargs.get("update_fields") is not None:
-                    kwargs["update_fields"] = (
-                        set(kwargs["update_fields"])
-                        | {"travail_demande"}
-                    )
 
         self.full_clean()
 
@@ -962,21 +961,14 @@ class ReparationBijou(models.Model):
 
     def delete(self, *args, **kwargs):
 
-        reparation = self.reparation
-
         if (
-            reparation.statut
+            self.reparation.statut
             == Reparation.Statut.PRET_PAYE
+
+            or PaiementReparation.objects.filter(
+                reparation_id=self.reparation_id,
+            ).exists()
         ):
-
-            raise ValidationError(
-                "Impossible de supprimer une ligne "
-                "d'une prestation payée."
-            )
-
-        if PaiementReparation.objects.filter(
-            reparation_id=self.reparation_id,
-        ).exists():
 
             raise ValidationError(
                 "Impossible de supprimer une ligne "
@@ -984,7 +976,6 @@ class ReparationBijou(models.Model):
             )
 
         return super().delete(*args, **kwargs)
-
 
 
 # ============================================================

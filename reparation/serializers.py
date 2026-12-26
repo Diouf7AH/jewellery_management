@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from decimal import Decimal
 
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -11,71 +12,33 @@ from reparation.models import PaiementReparation, Reparation, ReparationBijou
 from reparation.services.reparation_service import creer_reparation
 
 # ============================================================
-# 1. BIJOU D'UNE RÉPARATION — LECTURE
+# BIJOU — LECTURE
 # ============================================================
 
 class ReparationBijouSerializer(serializers.ModelSerializer):
 
     class Meta:
+
         model = ReparationBijou
 
         fields = [
             "id",
             "numero_ligne",
-            "type_bijou",
             "description_bijou",
-            "poids",
-            "purete",
-            "etat_reception",
-            "travail_demande",
             "prix_reparation",
         ]
 
         read_only_fields = fields
 
-
 # ============================================================
-# 2. LIGNE DE RÉPARATION OU DE NETTOYAGE — CRÉATION
+# BIJOU — CRÉATION
 # ============================================================
 
 class ReparationBijouCreateSerializer(serializers.Serializer):
 
-    type_bijou = serializers.CharField(
-        max_length=100,
-        required=False,
-        allow_blank=True,
-        default="",
-    )
-
     description_bijou = serializers.CharField(
         allow_blank=False,
         trim_whitespace=True,
-    )
-
-    poids = serializers.DecimalField(
-        max_digits=12,
-        decimal_places=3,
-        required=False,
-        allow_null=True,
-    )
-
-    purete = serializers.CharField(
-        max_length=30,
-        required=False,
-        allow_blank=True,
-        default="",
-    )
-
-    etat_reception = serializers.CharField(
-        required=False,
-        allow_blank=True,
-        default="",
-    )
-
-    travail_demande = serializers.CharField(
-        required=False,
-        allow_blank=True,
-        default="",
     )
 
     prix_reparation = serializers.DecimalField(
@@ -84,21 +47,19 @@ class ReparationBijouCreateSerializer(serializers.Serializer):
         min_value=Decimal("0.01"),
     )
 
-    # ========================================================
-    # VALIDATION DU POIDS
-    # ========================================================
+    def to_internal_value(self, data):
 
-    def validate_poids(self, value):
+        if isinstance(data, dict) and "photo" in data:
 
-        if value is not None and value <= 0:
+            raise serializers.ValidationError({
+                "photo": (
+                    "La photo doit être renseignée "
+                    "au niveau du dossier."
+                )
+            })
 
-            raise serializers.ValidationError(
-                "Le poids doit être supérieur à zéro."
-            )
-
-        return value
-
-
+        return super().to_internal_value(data)
+    
 # ============================================================
 # 3. PAIEMENT — LECTURE
 # ============================================================
@@ -228,13 +189,17 @@ class ReparationListSerializer(serializers.ModelSerializer):
 
 
 # ============================================================
-# 5. RÉPARATION ET NETTOYAGE — DÉTAIL COMPLET
+# RÉPARATION ET NETTOYAGE — DÉTAIL COMPLET
 # ============================================================
 
 class ReparationDetailSerializer(ReparationListSerializer):
 
     bijoux = ReparationBijouSerializer(
         many=True,
+        read_only=True,
+    )
+
+    photo = serializers.ImageField(
         read_only=True,
     )
 
@@ -253,37 +218,19 @@ class ReparationDetailSerializer(ReparationListSerializer):
 
         fields = ReparationListSerializer.Meta.fields + [
             "bijoux",
+            "photo",
             "montant_total_bijoux",
             "paiement",
         ]
 
         read_only_fields = fields
 
-
-class ReparationClientCreateSerializer(serializers.Serializer):
-
-    prenom = serializers.CharField(
-        allow_blank=False,
-        trim_whitespace=True,
-    )
-
-    nom = serializers.CharField(
-        allow_blank=False,
-        trim_whitespace=True,
-    )
-
-    telephone = serializers.CharField(
-        allow_blank=False,
-        trim_whitespace=True,
-    )
-
-
 # ============================================================
-# 6. CRÉATION D'UN DOSSIER DE RÉPARATION OU DE NETTOYAGE
+# CLIENT — CRÉATION
 # ============================================================
 
 # ============================================================
-# CLIENT — CRÉATION POUR UNE PRESTATION
+# CLIENT — CRÉATION
 # ============================================================
 
 class ReparationClientCreateSerializer(serializers.Serializer):
@@ -306,6 +253,10 @@ class ReparationClientCreateSerializer(serializers.Serializer):
         trim_whitespace=True,
     )
 
+# ============================================================
+# CRÉATION D'UN NETTOYAGE OU D'UNE RÉPARATION
+# ============================================================
+
 class ReparationCreateSerializer(serializers.Serializer):
 
     type_prestation = serializers.ChoiceField(
@@ -313,6 +264,10 @@ class ReparationCreateSerializer(serializers.Serializer):
     )
 
     bijouterie_id = serializers.IntegerField(
+        min_value=1,
+    )
+
+    vendeur_id = serializers.IntegerField(
         min_value=1,
     )
 
@@ -325,11 +280,14 @@ class ReparationCreateSerializer(serializers.Serializer):
         required=False,
     )
 
-    vendeur_id = serializers.IntegerField(
-        min_value=1,
+    date_prevue = serializers.DateField(
+        required=False,
+        allow_null=True,
     )
 
-    date_prevue = serializers.DateField(
+    # Une seule photo globale.
+
+    photo = serializers.ImageField(
         required=False,
         allow_null=True,
     )
@@ -340,7 +298,35 @@ class ReparationCreateSerializer(serializers.Serializer):
     )
 
     # ========================================================
-    # VALIDATION DES DONNÉES
+    # VALIDATION DE LA PHOTO
+    # ========================================================
+
+    def validate_photo(self, value):
+
+        if value is None:
+
+            return value
+
+        if value.size > 5 * 1024 * 1024:
+
+            raise serializers.ValidationError(
+                "La photo ne doit pas dépasser 5 Mo."
+            )
+
+        if getattr(value.image, "format", None) not in (
+            "JPEG",
+            "PNG",
+            "WEBP",
+        ):
+
+            raise serializers.ValidationError(
+                "Formats autorisés : JPEG, PNG et WebP."
+            )
+
+        return value
+
+    # ========================================================
+    # VALIDATION DU DOSSIER
     # ========================================================
 
     def validate(self, attrs):
@@ -348,7 +334,10 @@ class ReparationCreateSerializer(serializers.Serializer):
         client_id = attrs.get("client_id")
         client = attrs.get("client")
 
+        # Client existant ou nouveau client.
+
         if client_id is None and client is None:
+
             raise serializers.ValidationError({
                 "client": (
                     "Veuillez sélectionner un client existant "
@@ -357,156 +346,33 @@ class ReparationCreateSerializer(serializers.Serializer):
             })
 
         if client_id is not None and client is not None:
+
             raise serializers.ValidationError({
                 "client": (
                     "Veuillez fournir client_id ou client, "
                     "mais pas les deux."
                 )
             })
-    
+
         type_prestation = attrs["type_prestation"]
         bijoux = attrs["bijoux"]
 
-        # ====================================================
-        # 1. NETTOYAGE
-        # ====================================================
+        # Nettoyage : une seule ligne descriptive.
 
         if (
             type_prestation
             == Reparation.TypePrestation.NETTOYAGE
+            and len(bijoux) != 1
         ):
 
-            if len(bijoux) != 1:
-
-                raise serializers.ValidationError({
-                    "bijoux": (
-                        "Un nettoyage doit contenir "
-                        "une seule ligne descriptive."
-                    )
-                })
-
-            ligne = bijoux[0]
-
-            erreurs = {}
-
-            # ------------------------------------------------
-            # Champs interdits pour un nettoyage
-            # ------------------------------------------------
-
-            for champ in (
-                "type_bijou",
-                "purete",
-                "etat_reception",
-            ):
-
-                if ligne.get(champ):
-
-                    erreurs[champ] = (
-                        "Ce champ ne doit pas être "
-                        "renseigné pour un nettoyage."
-                    )
-
-            # ------------------------------------------------
-            # Le poids ne doit pas être renseigné
-            # ------------------------------------------------
-
-            if ligne.get("poids") is not None:
-
-                erreurs["poids"] = (
-                    "Le poids ne doit pas être "
-                    "renseigné pour un nettoyage."
+            raise serializers.ValidationError({
+                "bijoux": (
+                    "Un nettoyage doit contenir "
+                    "une seule ligne descriptive."
                 )
+            })
 
-            # ------------------------------------------------
-            # Travail demandé
-            # ------------------------------------------------
-
-            if ligne.get("travail_demande") not in (
-                "",
-                "Nettoyage",
-            ):
-
-                erreurs["travail_demande"] = (
-                    "Le travail demandé doit être Nettoyage."
-                )
-
-            # ------------------------------------------------
-            # Retourner les erreurs
-            # ------------------------------------------------
-
-            if erreurs:
-
-                raise serializers.ValidationError({
-                    "bijoux": [erreurs]
-                })
-
-            # ------------------------------------------------
-            # Affectation automatique du travail demandé
-            # ------------------------------------------------
-
-            ligne["travail_demande"] = "Nettoyage"
-
-        # ====================================================
-        # 2. RÉPARATION
-        # ====================================================
-
-        elif (
-            type_prestation
-            == Reparation.TypePrestation.REPARATION
-        ):
-
-            erreurs_bijoux = []
-
-            for bijou in bijoux:
-
-                erreurs = {}
-
-                champs_obligatoires = (
-                    "type_bijou",
-                    "purete",
-                    "etat_reception",
-                    "travail_demande",
-                )
-
-                # --------------------------------------------
-                # Vérifier les champs obligatoires
-                # --------------------------------------------
-
-                for champ in champs_obligatoires:
-
-                    if not bijou.get(champ):
-
-                        erreurs[champ] = (
-                            "Ce champ est obligatoire "
-                            "pour une réparation."
-                        )
-
-                # --------------------------------------------
-                # Vérifier le poids
-                # --------------------------------------------
-
-                if bijou.get("poids") is None:
-
-                    erreurs["poids"] = (
-                        "Le poids est obligatoire "
-                        "pour une réparation."
-                    )
-
-                erreurs_bijoux.append(erreurs)
-
-            # ------------------------------------------------
-            # Retourner les erreurs de chaque bijou
-            # ------------------------------------------------
-
-            if any(erreurs_bijoux):
-
-                raise serializers.ValidationError({
-                    "bijoux": erreurs_bijoux
-                })
-
-        # ====================================================
-        # 3. VÉRIFICATION DU MONTANT TOTAL
-        # ====================================================
+        # Calcul du montant total.
 
         total = sum(
             (
@@ -516,70 +382,185 @@ class ReparationCreateSerializer(serializers.Serializer):
             Decimal("0.00"),
         )
 
-        if total <= Decimal("0.00"):
+        if not (
+            Decimal("0.00")
+            < total
+            < Decimal("1000000000000")
+        ):
 
             raise serializers.ValidationError({
                 "bijoux": (
-                    "Le montant total doit être positif."
+                    "Le montant total est invalide."
                 )
             })
 
         return attrs
 
-    # ========================================================
-    # CRÉATION DU DOSSIER
-    # ========================================================
-
     # ============================================================
-# CRÉATION DU DOSSIER
+    # CRÉATION DU DOSSIER
+    # ============================================================
+
+    def create(self, validated_data):
+
+        request = self.context.get("request")
+
+        if request is None:
+
+            raise serializers.ValidationError(
+                "Le contexte de la requête est obligatoire."
+            )
+
+        try:
+
+            return creer_reparation(
+                type_prestation=validated_data[
+                    "type_prestation"
+                ],
+                bijouterie_id=validated_data[
+                    "bijouterie_id"
+                ],
+                client_id=validated_data.get(
+                    "client_id"
+                ),
+                client_data=validated_data.get(
+                    "client"
+                ),
+                vendeur_id=validated_data[
+                    "vendeur_id"
+                ],
+                date_prevue=validated_data.get(
+                    "date_prevue"
+                ),
+                bijoux_data=validated_data["bijoux"],
+                user=request.user,
+            )
+
+        except DjangoValidationError as exc:
+
+            if hasattr(exc, "message_dict"):
+
+                raise serializers.ValidationError(
+                    exc.message_dict
+                ) from exc
+
+            raise serializers.ValidationError(
+                exc.messages
+            ) from exc
+
+
+# ============================================================
+# TRAITEMENT JSON ET MULTIPART
 # ============================================================
 
-def create(self, validated_data):
+def get_reparation_create_data(request):
+    """
+    JSON :
+        Création d'un dossier sans fichier.
 
-    request = self.context.get("request")
+    Multipart :
+        data : informations du dossier au format JSON.
+        photo : une seule photo globale facultative.
+    """
 
-    if request is None:
+    content_type = (
+        request.content_type or ""
+    ).split(";", 1)[0].strip().lower()
 
-        raise serializers.ValidationError(
-            "Le contexte de la requête est obligatoire."
-        )
+    # ========================================================
+    # 1. REQUÊTE JSON
+    # ========================================================
+
+    if content_type != "multipart/form-data":
+
+        return request.data
+
+    # ========================================================
+    # 2. RÉCUPÉRATION DES DONNÉES MULTIPART
+    # ========================================================
+
+    form = request.data
+
+    valeurs = form.getlist("data")
+
+    if (
+        len(valeurs) != 1
+        or not isinstance(valeurs[0], str)
+    ):
+
+        raise serializers.ValidationError({
+            "data": (
+                "Un seul champ data contenant "
+                "le JSON est obligatoire."
+            )
+        })
+
+    # ========================================================
+    # 3. CONVERSION DU JSON
+    # ========================================================
 
     try:
 
-        return creer_reparation(
-            type_prestation=validated_data[
-                "type_prestation"
-            ],
-            bijouterie_id=validated_data[
-                "bijouterie_id"
-            ],
-            client_id=validated_data.get(
-                "client_id"
-            ),
-            client_data=validated_data.get(
-                "client"
-            ),
-            vendeur_id=validated_data[
-                "vendeur_id"
-            ],
-            date_prevue=validated_data.get(
-                "date_prevue"
-            ),
-            bijoux_data=validated_data["bijoux"],
-            user=request.user,
-        )
+        data = json.loads(valeurs[0])
 
-    except DjangoValidationError as exc:
+    except (TypeError, ValueError) as exc:
 
-        if hasattr(exc, "message_dict"):
+        raise serializers.ValidationError({
+            "data": "Les données JSON sont invalides."
+        }) from exc
 
-            raise serializers.ValidationError(
-                exc.message_dict
-            ) from exc
+    if not isinstance(data, dict):
 
-        raise serializers.ValidationError(
-            exc.messages
-        ) from exc
+        raise serializers.ValidationError({
+            "data": "Un objet JSON est attendu."
+        })
+
+    # ========================================================
+    # 4. VÉRIFICATION DES CHAMPS AUTORISÉS
+    # ========================================================
+
+    if set(form.keys()) - {"data", "photo"}:
+
+        raise serializers.ValidationError({
+            "data": (
+                "Seuls les champs multipart "
+                "data et photo sont autorisés."
+            )
+        })
+
+    if data.get("photo") is not None:
+
+        raise serializers.ValidationError({
+            "photo": (
+                "Envoyez la photo comme fichier multipart."
+            )
+        })
+
+    # ========================================================
+    # 5. RÉCUPÉRATION DE LA PHOTO GLOBALE
+    # ========================================================
+
+    if "photo" in form:
+
+        fichiers = request.FILES.getlist("photo")
+
+        if (
+            len(fichiers) != 1
+            or len(form.getlist("photo")) != 1
+        ):
+
+            raise serializers.ValidationError({
+                "photo": (
+                    "Une seule photo globale est autorisée."
+                )
+            })
+
+        data["photo"] = fichiers[0]
+
+    # ========================================================
+    # 6. RETOURNER LES DONNÉES
+    # ========================================================
+
+    return data
 
 
 # ============================================================
