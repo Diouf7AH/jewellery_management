@@ -99,7 +99,7 @@ class PaiementReparationSerializer(serializers.ModelSerializer):
 
 
 # ============================================================
-# 4. RÉPARATION ET NETTOYAGE — LISTE DES DOSSIERS
+# RÉPARATION ET NETTOYAGE — LISTE DES DOSSIERS
 # ============================================================
 
 class ReparationListSerializer(serializers.ModelSerializer):
@@ -109,11 +109,14 @@ class ReparationListSerializer(serializers.ModelSerializer):
         read_only=True,
     )
 
+    created_by_nom_complet = serializers.SerializerMethodField()
+
     nombre_bijoux = serializers.SerializerMethodField()
 
     recu_paiement_disponible = serializers.SerializerMethodField()
 
     class Meta:
+
         model = Reparation
 
         fields = [
@@ -125,6 +128,11 @@ class ReparationListSerializer(serializers.ModelSerializer):
             "bijouterie_nom",
             "client",
             "vendeur",
+
+            # Créateur réel de la prestation.
+            "created_by",
+            "created_by_nom_complet",
+
             "nombre_bijoux",
             "prix_convenu",
             "date_depot",
@@ -136,13 +144,39 @@ class ReparationListSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
     # ========================================================
+    # NOM COMPLET DU CRÉATEUR
+    # ========================================================
+
+    def get_created_by_nom_complet(self, obj):
+
+        utilisateur = obj.created_by
+
+        if utilisateur is None:
+
+            return None
+
+        prenom = (
+            getattr(utilisateur, "first_name", "")
+            or getattr(utilisateur, "prenom", "")
+            or ""
+        ).strip()
+
+        nom = (
+            getattr(utilisateur, "last_name", "")
+            or getattr(utilisateur, "nom", "")
+            or ""
+        ).strip()
+
+        nom_complet = f"{prenom} {nom}".strip()
+
+        return nom_complet or None
+
+    # ========================================================
     # NOMBRE DE BIJOUX
     # ========================================================
 
     def get_nombre_bijoux(self, obj):
         """
-        Retourne le nombre de bijoux pour une réparation.
-
         Pour un nettoyage, une seule ligne descriptive
         peut représenter plusieurs bijoux.
         """
@@ -151,6 +185,7 @@ class ReparationListSerializer(serializers.ModelSerializer):
             obj.type_prestation
             == Reparation.TypePrestation.NETTOYAGE
         ):
+
             return None
 
         return obj.bijoux.count()
@@ -160,18 +195,9 @@ class ReparationListSerializer(serializers.ModelSerializer):
     # ========================================================
 
     def get_recu_paiement_disponible(self, obj):
-        """
-        Le reçu est disponible uniquement lorsque :
-
-        - Le dossier possède le statut PRET_PAYE.
-        - Un paiement est enregistré.
-        - Le montant payé correspond au prix convenu.
-
-        Les permissions d'accès au reçu sont contrôlées
-        dans les vues API.
-        """
 
         if obj.statut != Reparation.Statut.PRET_PAYE:
+
             return False
 
         try:
@@ -225,6 +251,7 @@ class ReparationDetailSerializer(ReparationListSerializer):
 
         read_only_fields = fields
 
+
 # ============================================================
 # CLIENT — CRÉATION
 # ============================================================
@@ -265,6 +292,7 @@ class ReparationCreateSerializer(serializers.Serializer):
 
     bijouterie_id = serializers.IntegerField(
         min_value=1,
+        required=False,
     )
 
     vendeur_id = serializers.IntegerField(
@@ -414,25 +442,37 @@ class ReparationCreateSerializer(serializers.Serializer):
         try:
 
             return creer_reparation(
+
                 type_prestation=validated_data[
                     "type_prestation"
                 ],
-                bijouterie_id=validated_data[
+
+                bijouterie_id=validated_data.get(
                     "bijouterie_id"
-                ],
-                client_id=validated_data.get(
-                    "client_id"
                 ),
-                client_data=validated_data.get(
-                    "client"
-                ),
+
                 vendeur_id=validated_data.get(
                     "vendeur_id"
                 ),
+
+                client_id=validated_data.get(
+                    "client_id"
+                ),
+
+                client_data=validated_data.get(
+                    "client"
+                ),
+
                 date_prevue=validated_data.get(
                     "date_prevue"
                 ),
+
+                photo=validated_data.get(
+                    "photo"
+                ),
+
                 bijoux_data=validated_data["bijoux"],
+
                 user=request.user,
             )
 

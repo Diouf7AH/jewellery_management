@@ -135,6 +135,21 @@ class Reparation(models.Model):
         "vendor.Vendor",
         on_delete=models.PROTECT,
         related_name="reparations",
+        null=True,
+        blank=True,
+    )
+    
+    # ========================================================
+    # UTILISATEUR AYANT ENREGISTRÉ LA PRESTATION
+    # ========================================================
+
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="reparations_creees",
+        null=True,
+        blank=True,
+        editable=False,
     )
 
     # ========================================================
@@ -400,6 +415,24 @@ class Reparation(models.Model):
         super().clean()
 
         errors = {}
+        
+        # ====================================================
+        # VÉRIFICATION DU CRÉATEUR
+        # ====================================================
+
+        if self._state.adding:
+
+            if not self.created_by_id:
+
+                errors["created_by"] = (
+                    "Le créateur de la prestation est obligatoire."
+                )
+
+            elif not self.created_by.is_active:
+
+                errors["created_by"] = (
+                    "Le compte du créateur est désactivé."
+                )
 
         # ====================================================
         # 1. VÉRIFICATION DU VENDEUR À LA CRÉATION
@@ -502,6 +535,7 @@ class Reparation(models.Model):
                 .filter(pk=self.pk)
                 .values(
                     "vendeur_id",
+                    "created_by_id"
                     "bijouterie_id",
                     "client_id",
                     "type_prestation",
@@ -522,6 +556,7 @@ class Reparation(models.Model):
 
                 for champ in (
                     "vendeur_id",
+                    "created_by_id",
                     "bijouterie_id",
                     "client_id",
                 ):

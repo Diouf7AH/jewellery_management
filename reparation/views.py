@@ -445,6 +445,7 @@ class ReparationListAPIView(generics.ListAPIView):
                 "bijouterie",
                 "client",
                 "vendeur",
+                "created_by",
                 "paiement",
             )
             .prefetch_related(
@@ -951,65 +952,19 @@ class ReparationCreateAPIView(GenericAPIView):
 
         operation_description=(
 
-            "Enregistre une prestation de nettoyage "
-            "ou de réparation.\n\n"
+            "### Identification du créateur\n"
 
-            "### Types de prestations\n"
+            "- Le créateur de la prestation est automatiquement "
+            "récupéré depuis le compte authentifié.\n"
 
-            "- Nettoyage : une seule ligne descriptive "
-            "avec un prix global.\n"
+            "- Le vendeur connecté utilise automatiquement "
+            "son profil et sa bijouterie.\n"
 
-            "- Réparation : une ou plusieurs lignes "
-            "avec description et prix.\n\n"
+            "- L'administrateur ou le manager peut créer "
+            "une prestation sans sélectionner de vendeur.\n"
 
-            "### Photo globale\n"
-
-            "- Une seule photo pour tous les bijoux.\n"
-
-            "- Photo facultative.\n"
-
-            "- Formats JPEG, PNG et WebP.\n"
-
-            "- Taille maximale : 5 Mo.\n\n"
-
-            "### Formats de requête\n"
-
-            "- application/json : création sans photo.\n"
-
-            "- multipart/form-data : champ texte data "
-            "contenant le JSON et fichier photo.\n\n"
-
-            "### Rôles autorisés\n"
-
-            "- Administrateur : accès global.\n"
-
-            "- Manager : ses bijouteries.\n"
-
-            "- Vendeur : sa bijouterie.\n"
-
-            "- Caissier et acheteur : accès interdit.\n\n"
-
-            "### Client\n"
-
-            "- Téléphone obligatoire.\n"
-
-            "- Client existant via client_id.\n"
-
-            "- Recherche ou création via l'objet client.\n"
-
-            "- Association à la bijouterie.\n\n"
-
-            "### Fonctionnement\n"
-
-            "- Création atomique du dossier.\n"
-
-            "- Calcul automatique du montant total.\n"
-
-            "- Statut initial en_cours.\n"
-
-            "- Aucun paiement à la création.\n"
-
-            "- Bon de dépôt PDF A5 disponible."
+            "- Le manager doit sélectionner une bijouterie "
+            "parmi celles auxquelles il est affecté.\n\n"
         ),
 
         # Documentation JSON sans fichier.
@@ -1021,7 +976,6 @@ class ReparationCreateAPIView(GenericAPIView):
 
             required=[
                 "type_prestation",
-                "bijouterie_id",
                 "bijoux",
             ],
 
@@ -1035,16 +989,18 @@ class ReparationCreateAPIView(GenericAPIView):
 
                 "bijouterie_id": openapi.Schema(
                     type=openapi.TYPE_INTEGER,
-                    example=1,
+                    description=(
+                        "Obligatoire pour un administrateur ou un manager. "
+                        "Automatiquement récupéré pour le vendeur connecté."
+                    ),
                 ),
 
                 "vendeur_id": openapi.Schema(
                     type=openapi.TYPE_INTEGER,
                     description=(
-                        "Obligatoire pour un administrateur ou un manager. "
-                        "Automatiquement récupéré pour un vendeur connecté."
+                        "Facultatif pour un administrateur ou un manager. "
+                        "Automatiquement récupéré pour le vendeur connecté."
                     ),
-                    example=2,
                 ),
 
                 "client_id": openapi.Schema(
@@ -1093,7 +1049,7 @@ class ReparationCreateAPIView(GenericAPIView):
 
                     type=openapi.TYPE_ARRAY,
 
-                    items=openapi.Items(
+                    items=openapi.Schema(
 
                         type=openapi.TYPE_OBJECT,
 
@@ -1148,8 +1104,9 @@ class ReparationCreateAPIView(GenericAPIView):
                         "reparation": openapi.Schema(
                             type=openapi.TYPE_OBJECT,
                             description=(
-                                "Dossier complet avec bijoux "
-                                "et photo globale."
+                                "Dossier complet avec le client, les bijoux, "
+                                "la photo globale, le créateur réel "
+                                "et le vendeur éventuel."
                             ),
                         ),
 
@@ -1522,6 +1479,7 @@ class ReparationDetailAPIView(generics.RetrieveAPIView):
                 "bijouterie",
                 "client",
                 "vendeur",
+                "created_by",
                 "restitue_par",
                 "paiement__mode_paiement",
                 "paiement__compte_depot",
@@ -1858,6 +1816,7 @@ class TicketDepotReparationAPIView(APIView):
                 "bijouterie",
                 "client",
                 "vendeur",
+                "created_by",
             )
             .prefetch_related(
                 "bijoux",
@@ -2581,6 +2540,7 @@ class RecuPaiementReparationAPIView(APIView):
                 "bijouterie",
                 "client",
                 "vendeur",
+                "created_by",
                 "restitue_par",
                 "paiement__mode_paiement",
                 "paiement__compte_depot",

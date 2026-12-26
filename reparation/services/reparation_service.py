@@ -776,8 +776,8 @@ def _preparer_bijoux(
 @transaction.atomic
 def creer_reparation(
     *,
-    bijouterie_id,
     bijoux_data,
+    bijouterie_id=None,
     vendeur_id=None,
     client_id=None,
     client_data=None,
@@ -805,45 +805,27 @@ def creer_reparation(
     ne sont créés lors du dépôt.
     """
 
+        # ========================================================
+    # 1. AUTHENTIFICATION ET RÔLE
     # ========================================================
-    # 1. VÉRIFICATION DE LA BIJOUTERIE
-    # ========================================================
 
-    try:
-
-        bijouterie = Bijouterie.objects.get(
-            pk=bijouterie_id,
-        )
-
-    except Bijouterie.DoesNotExist:
+    if (
+        user is None
+        or not user.is_authenticated
+        or not user.is_active
+    ):
 
         raise ValidationError({
-            "bijouterie_id": (
-                "Bijouterie introuvable."
-            )
+            "permission": "Authentification obligatoire."
         })
-
-    # ========================================================
-    # 2. VÉRIFICATION DES PERMISSIONS
-    # ========================================================
-
-    verifier_permission_reparation(
-        user=user,
-        bijouterie=bijouterie,
-        roles_autorises=ROLES_CREATION,
-    )
-
-        # ========================================================
-    # 3. RÉCUPÉRATION DU VENDEUR
-    # ========================================================
 
     role = (
         get_role_name(user) or ""
     ).strip().lower()
 
-    # --------------------------------------------------------
-    # CAS 1 : VENDEUR CONNECTÉ
-    # --------------------------------------------------------
+    # ========================================================
+    # 2. VENDEUR CONNECTÉ
+    # ========================================================
 
     if role == ROLE_VENDOR:
 
@@ -853,15 +835,29 @@ def creer_reparation(
             None,
         )
 
-        if vendeur is None:
+        if (
+            vendeur is None
+            or vendeur.user_id != user.pk
+            or not vendeur.verifie
+        ):
 
             raise ValidationError({
                 "vendeur": (
-                    "Profil vendeur introuvable."
+                    "Profil vendeur introuvable "
+                    "ou non vérifié."
                 )
             })
 
-        # Interdire la création au nom d'un autre vendeur.
+        if not vendeur.bijouterie_id:
+
+            raise ValidationError({
+                "bijouterie": (
+                    "Aucune bijouterie associée "
+                    "à votre profil vendeur."
+                )
+            })
+
+        # Protection contre l'usurpation d'un vendeur.
 
         if (
             vendeur_id is not None
@@ -875,84 +871,139 @@ def creer_reparation(
                 )
             })
 
-        if vendeur.user_id != user.pk:
+        # Protection contre l'accès à une autre bijouterie.
+
+        if (
+            bijouterie_id is not None
+            and bijouterie_id != vendeur.bijouterie_id
+        ):
 
             raise ValidationError({
-                "vendeur": (
-                    "Profil vendeur invalide."
+                "bijouterie_id": (
+                    "Vous ne pouvez pas créer une prestation "
+                    "dans une autre bijouterie."
                 )
             })
 
-    # --------------------------------------------------------
-    # CAS 2 : ADMINISTRATEUR OU MANAGER
-    # --------------------------------------------------------
+        # Récupération automatique.
+
+        vendeur_id = vendeur.pk
+
+        bijouterie_id = vendeur.bijouterie_id
+
+        bijouterie = vendeur.bijouterie
+
+        verifier_permission_reparation(
+            user=user,
+            bijouterie=bijouterie,
+            roles_autorises=ROLES_CREATION,
+        )
+
+        # ========================================================
+    # 3. ADMINISTRATEUR OU MANAGER
+    # ========================================================
 
     elif role in (
         ROLE_ADMIN,
         ROLE_MANAGER,
     ):
 
-        if vendeur_id is None:
+        # Bijouterie obligatoire.
+
+        if bijouterie_id is None:
 
             raise ValidationError({
-                "vendeur_id": (
-                    "Veuillez sélectionner un vendeur."
+                "bijouterie_id": (
+                    "Veuillez sélectionner une bijouterie."
                 )
             })
+
+        # ----------------------------------------------------
+        # RÉCUPÉRATION DE LA BIJOUTERIE
+        # ----------------------------------------------------
 
         try:
 
-            vendeur = (
-                Vendor.objects
-                .select_related("user")
-                .get(pk=vendeur_id)
+            bijouterie = Bijouterie.objects.get(
+                pk=bijouterie_id,
             )
 
-        except Vendor.DoesNotExist:
+        except Bijouterie.DoesNotExist:
 
             raise ValidationError({
-                "vendeur_id": (
-                    "Vendeur introuvable."
+                "bijouterie_id": (
+                    "Bijouterie introuvable."
                 )
             })
 
-    # --------------------------------------------------------
+        # ----------------------------------------------------
+        # VÉRIFICATION DES PERMISSIONS
+        # ----------------------------------------------------
+
+        verifier_permission_reparation(
+            user=user,
+            bijouterie=bijouterie,
+            roles_autorises=ROLES_CREATION,
+        )
+
+        # ----------------------------------------------------
+        # VENDEUR FACULTATIF
+        # ----------------------------------------------------
+
+        vendeur = None
+
+        if vendeur_id is not None:
+
+            try:
+
+                vendeur = (
+                    Vendor.objects
+                    .select_related("user")
+                    .get(pk=vendeur_id)
+                )
+
+            except Vendor.DoesNotExist:
+
+                raise ValidationError({
+                    "vendeur_id": (
+                        "Vendeur introuvable."
+                    )
+                })
+
+            # Vérification de la bijouterie du vendeur.
+
+            if vendeur.bijouterie_id != bijouterie.pk:
+
+                raise ValidationError({
+                    "vendeur_id": (
+                        "Le vendeur n'appartient pas "
+                        "à cette bijouterie."
+                    )
+                })
+
+            # Vérification de son activation.
+
+            if (
+                not vendeur.verifie
+                or not vendeur.user.is_active
+            ):
+
+                raise ValidationError({
+                    "vendeur_id": (
+                        "Vendeur désactivé ou non vérifié."
+                    )
+                })
+
+    # ========================================================
     # AUTRES RÔLES
-    # --------------------------------------------------------
+    # ========================================================
 
     else:
 
         raise ValidationError({
             "permission": (
-                "Vous ne pouvez pas créer une prestation."
-            )
-        })
-
-    # --------------------------------------------------------
-    # VÉRIFICATION DE LA BIJOUTERIE
-    # --------------------------------------------------------
-
-    if vendeur.bijouterie_id != bijouterie.pk:
-
-        raise ValidationError({
-            "vendeur_id": (
-                "Le vendeur n'appartient pas "
-                "à cette bijouterie."
-            )
-        })
-
-    # --------------------------------------------------------
-    # VÉRIFICATION DE L'ACTIVATION DU VENDEUR
-    # --------------------------------------------------------
-
-    if (
-        not vendeur.verifie
-        or not vendeur.user.is_active
-    ):
-
-        raise ValidationError({
-            "vendeur_id": (
-                "Vendeur désactivé ou non vérifié."
+                "Votre rôle ne permet pas "
+                "de créer une prestation."
             )
         })
 
@@ -961,14 +1012,11 @@ def creer_reparation(
     # ========================================================
 
     client = _recuperer_ou_creer_client(
-
         client_id=client_id,
-
         client_data=client_data,
     )
 
-    # Conserver la vérification de l'association existante
-    # lorsque le client est sélectionné par son identifiant.
+    # Vérification d'un client sélectionné par identifiant.
 
     if client_id is not None:
 
@@ -982,9 +1030,7 @@ def creer_reparation(
     # ========================================================
 
     _associer_client_bijouterie(
-
         client=client,
-
         bijouterie=bijouterie,
     )
 
@@ -1042,7 +1088,7 @@ def creer_reparation(
         f"{bijouterie.pk}"
     )
 
-    # ========================================================
+        # ========================================================
     # 8. CRÉATION DU DOSSIER
     # ========================================================
 
@@ -1056,9 +1102,15 @@ def creer_reparation(
 
         client=client,
 
+        # Vendeur automatique ou facultatif selon le rôle.
+
         vendeur=vendeur,
 
-        # Une seule photo pour tous les bijoux.
+        # Utilisateur ayant réellement créé la prestation.
+
+        created_by=user,
+
+        # Photo globale.
 
         photo=photo,
 
