@@ -1622,77 +1622,112 @@ class Facture(models.Model):
     # NUMÉROTATION CHRONOLOGIQUE ET CONTINUE
     # =========================================================
 
-    @staticmethod
-    def generer_numero_unique(
-        bijouterie,
-        document_type,
-        date_document=None,
-    ) -> str:
-        """
-        Génère un numéro continu par bijouterie
-        et par type de document.
+    # ============================================================
+# NUMÉROTATION CHRONOLOGIQUE ET CONTINUE
+# ============================================================
 
-        PRO-RUF-20261225-000001
-        FAC-RUF-20261225-000001
+@staticmethod
+def generer_numero_unique(
+    bijouterie,
+    document_type,
+    date_document=None,
+) -> str:
+    """
+    Génère un numéro chronologique et continu
+    par bijouterie et par type de document.
 
-        À appeler dans la transaction métier principale.
-        """
+    Exemples :
+        PRO-RUF-000001
+        FAC-RUF-000001
 
-        if not bijouterie or not bijouterie.pk:
+    Règles :
+        - Code permanent de la bijouterie.
+        - Compteur indépendant par bijouterie.
+        - Compteur indépendant par type de document.
+        - Aucune remise à zéro quotidienne ou annuelle.
+        - Incrémentation atomique.
+
+    Le paramètre date_document est conservé
+    pour la compatibilité des services existants.
+
+    À appeler dans la transaction métier principale.
+    """
+
+    # ========================================================
+    # 1. VALIDATION DE LA BIJOUTERIE
+    # ========================================================
+
+    if not bijouterie or not bijouterie.pk:
+
+        raise ValidationError({
+            "bijouterie": (
+                "Une bijouterie enregistrée "
+                "est obligatoire."
+            )
+        })
+
+    # ========================================================
+    # 2. PRÉFIXES DES DOCUMENTS
+    # ========================================================
+
+    prefixes = {
+        InvoiceCounter.TYPE_PROFORMA: "PRO",
+        InvoiceCounter.TYPE_FACTURE: "FAC",
+    }
+
+    if document_type not in prefixes:
+
+        raise ValidationError({
+            "document_type": (
+                "Type de document invalide."
+            )
+        })
+
+    # ========================================================
+    # 3. TRANSACTION ATOMIQUE
+    # ========================================================
+
+    with transaction.atomic():
+
+        bijouterie = (
+            type(bijouterie).objects
+            .select_for_update()
+            .get(pk=bijouterie.pk)
+        )
+
+        # ====================================================
+        # 4. VÉRIFICATION DU CODE PERMANENT
+        # ====================================================
+
+        if not bijouterie.code:
+
             raise ValidationError({
                 "bijouterie": (
-                    "Une bijouterie enregistrée "
-                    "est obligatoire."
+                    "La bijouterie ne possède pas "
+                    "de code permanent."
                 )
             })
 
-        prefixes = {
-            InvoiceCounter.TYPE_PROFORMA: "PRO",
-            InvoiceCounter.TYPE_FACTURE: "FAC",
-        }
+        # ====================================================
+        # 5. INCRÉMENTATION DU COMPTEUR
+        # ====================================================
 
-        if document_type not in prefixes:
-            raise ValidationError({
-                "document_type": (
-                    "Type de document invalide."
-                )
-            })
+        seq = InvoiceCounter.next_number(
+            bijouterie=bijouterie,
+            document_type=document_type,
+        )
 
-        with transaction.atomic():
+        # ====================================================
+        # 6. GÉNÉRATION DU NUMÉRO
+        # ====================================================
 
-            bijouterie = (
-                type(bijouterie).objects
-                .select_for_update()
-                .get(pk=bijouterie.pk)
-            )
+        prefixe = prefixes[document_type]
 
-            if not bijouterie.code:
-                raise ValidationError({
-                    "bijouterie": (
-                        "La bijouterie ne possède pas "
-                        "de code permanent."
-                    )
-                })
-
-            seq = InvoiceCounter.next_number(
-                bijouterie=bijouterie,
-                document_type=document_type,
-            )
-
-            if date_document is None:
-                date_document = timezone.localdate()
-
-            day = date_document.strftime("%Y%m%d")
-
-            prefixe = prefixes[document_type]
-
-            return (
-                f"{prefixe}-"
-                f"{bijouterie.code}-"
-                f"{day}-"
-                f"{seq:06d}"
-            )
-
+        return (
+            f"{prefixe}-"
+            f"{bijouterie.code}-"
+            f"{seq:06d}"
+        )
     # =========================================================
     # CALCUL HT DE LA VENTE
     # =========================================================
